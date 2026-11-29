@@ -62,7 +62,7 @@ class P0CorrectnessRegressionTests(unittest.TestCase):
             'p',
             '',
             json.dumps({'scope': 'private:10001'}),
-            platform_system=context_transport.foreground_system({}),
+            platform_system=context_transport.foreground_system(),
         )
         persona_msgs = [m for m in history if is_persona_reference(m)]
         self.assertEqual(len(persona_msgs), 1)
@@ -79,7 +79,7 @@ class P0CorrectnessRegressionTests(unittest.TestCase):
             'p',
             '',
             json.dumps({'scope': 'private:10001'}),
-            platform_system=context_transport.foreground_system({}),
+            platform_system=context_transport.foreground_system(),
         )
         persona_msgs_b = [m for m in history_b if is_persona_reference(m)]
         self.assertEqual(len(persona_msgs_b), 2)

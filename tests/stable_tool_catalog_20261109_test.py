@@ -10,6 +10,7 @@ from behavior import BehaviorStore
 from bot_pipeline import Work
 from autonomous_runtime import AutonomousRuntime
 import bilibili_tools,inner_tools,qq_actions,group_actions
+from bilibili_fixture import operation_metadata
 
 
 class StableCatalog(unittest.IsolatedAsyncioTestCase):
@@ -19,7 +20,7 @@ class StableCatalog(unittest.IsolatedAsyncioTestCase):
         self.store=BehaviorStore(self.root/'behavior.sqlite');self.addCleanup(self.store.close)
         self.settings={'root':str(self.root),'botId':'bot','tenantId':'tenant','generation':1,'revision':1,
                        'config':{'groups':['55555'],'behavior':{'ownerUin':'12345678','qqProfile':True,'qzone':True}}}
-        self.operations=[{'operation':op,'write':op in ('like','coin','comment'),'scope':'public.read' if op not in ('like','coin','comment','analyze') else 'like.write' if op in ('like','coin','comment') else 'media.analyze','args':{'type':'object','properties':{}}} for op in list(bilibili_tools.DESCRIPTIONS)[:35]]
+        self.operations=[{'operation':op,**operation_metadata()[op],'write':op in ('like','coin','comment'),'scope':'public.read' if op not in ('like','coin','comment','analyze') else 'like.write' if op in ('like','coin','comment') else 'media.analyze','args':{'type':'object','properties':{}}} for op in list(operation_metadata())[:35]]
         self.assertEqual(len(self.operations),35)
         (self.root/'ai').mkdir()
         self.bridge={'version':1,'botId':'bot','generation':1,'revision':1,'settingsRevision':1,'allowAutonomous':True,'url':'http://127.0.0.1:1','token':'fixture','operations':self.operations}
@@ -121,7 +122,9 @@ class StableCatalog(unittest.IsolatedAsyncioTestCase):
         with patch('bilibili_tools.aiohttp.ClientSession',side_effect=AssertionError('unauthorized network')):
             reply=json.loads(await tools['bilibili_like'].call(context))
             self.assertEqual(reply['receipt']['status'],'rejected')
-        reply=json.loads(await tools['hosted_qq_publish'].call(context,content='bad'))
+        self.assertNotIn('hosted_qq_publish',tools)
+        publish=next(tool for tool in qq_actions.tools(event,self.settings['config'],self.store.db,lambda:True,self.settings) if tool.name=='hosted_qq_publish')
+        reply=json.loads(await publish.call(context,content='bad'))
         self.assertEqual(reply['receipt']['status'],'rejected')
         reply=json.loads(await tools['hosted_qq_group_send'].call(context,group_id='55555',text='bad'))
         self.assertEqual(reply['receipt']['status'],'rejected')

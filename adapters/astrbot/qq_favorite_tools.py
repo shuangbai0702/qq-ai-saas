@@ -149,11 +149,9 @@ def context(event,db):
 def tools(event,cfg,db,root,current):
     b=cfg.get('behavior') or {}
     if not b.get('qqFavoriteSaveEnabled',True) and not b.get('memeEnabled',True):return []
-    initialize(db)
     lease=event.get_extra('_hosted_lease') or {}
     from astrbot.core.agent.tool import FunctionTool
     def source_context():return context(event,db)
-    source_ids=source_context()['source_ids']
     meanings={}
     async def details():
         nonlocal meanings
@@ -190,10 +188,14 @@ def tools(event,cfg,db,root,current):
         records=list(event.get_extra('_hosted_tool_results') or []);records.append({'tool':'hosted_qq_favorites','status':'returned','operation':'save','receipt':proof,'at':int(time.time()*1000)});event.set_extra('_hosted_tool_results',records[-8:])
         return json.dumps({'status':'confirmed','item':item(row),'meaning':('QQ收藏详情已确认已有此原图，无需重复添加。' if existing else 'QQ收藏详情已读回原图MD5，真实收藏成功。此操作保留原动图；可读取收藏并选择发表情。')},ensure_ascii=False)
     class Favorites(FunctionTool):
+        delegation={
+            'sources':{'group':'素材','description':'查询授权图片来源与收藏回执'},
+            'list':{'group':'素材','description':'查询真实QQ收藏及语义索引'}}
         @property
         def hosted_write_operations(self):return frozenset({'save'})
         async def call(self,context,operation,source_id='current',favorite_handle=''):
             if not current() or context.context.event is not event:return rejected('tool_preflight_rejected','未操作：配置或执行身份已变化。')
+            initialize(db)
             submitted=False;phase='source';digest=None;account=str(event.get_self_id())
             try:
                 if operation=='sources':
@@ -242,6 +244,7 @@ def tools(event,cfg,db,root,current):
                     event.set_extra('_hosted_tool_sticker',{'id':favorite_handle,'bytes':raw,'source':source,'digest':hashlib.md5(raw).hexdigest()})
                     return '已选定真实QQ收藏，将随本轮回复投递一次；成功与否以消息回执为准。'
                 if operation!='save' or not b.get('qqFavoriteSaveEnabled',True):return rejected('tool_preflight_rejected','未收藏：该操作未开放。')
+                source_ids=source_context()['source_ids']
                 scope=delivery_scope(event)
                 if source_id=='current':
                     native=getattr(event.message_obj,'raw_message',{})

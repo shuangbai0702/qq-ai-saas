@@ -4,8 +4,9 @@ No independent memory, collection inventory, provider or execution ledger lives
 here. QQ list retains its existing verified readback reconciliation; DSH cannot
 submit a write or choose a receipt to settle.
 """
-import asyncio,copy,hashlib,json
+import asyncio,copy
 from pathlib import Path
+from dsh_catalog import entry
 
 
 def _validate(settings,event,current,db,context):
@@ -18,12 +19,13 @@ def _validate(settings,event,current,db,context):
 
 def _material_tool(settings,event,db,social,scope):
     """Project the existing expression catalog, never the admin inbox/gallery."""
-    behavior=settings['config'].get('behavior') or {}
+    behavior=(settings.get('config') or {}).get('behavior') or {}
     if social is None or not behavior.get('memeEnabled',True) or social.closed:return None
     if social.db is not db or Path(social.root).resolve()!=Path(settings['root']).resolve():
         raise ValueError('dsh_material_owner_mismatch')
     from astrbot.core.agent.tool import FunctionTool
     class Materials(FunctionTool):
+        delegation={'group':'素材','description':'可用表情素材语义盘点'}
         async def call(self,context):
             if social.closed:raise ValueError('dsh_material_unavailable')
             rows=social.catalog(scope,packs=behavior.get('memePacks'),favorite_account=str(event.get_self_id()))
@@ -36,23 +38,31 @@ def _material_tool(settings,event,db,social,scope):
                      parameters={'type':'object','properties':{},'additionalProperties':False})
 
 
+def _registrations(settings,event,current,db,social,scope):
+    import execution_memory,qq_favorite_tools
+    result=[];caps=(settings.get('config') or {}).get('delegatedCapabilities') or {}
+    for tool in execution_memory.tools(settings,event,scope,current,event.get_extra('_hosted_internal_work')):
+        if tool.name=='hosted_recall_experience' and tool.active and caps.get('executionReview',True):result.append((tool.name,'execution_review',tool,None,tool.delegation))
+    for tool in qq_favorite_tools.tools(event,settings.get('config') or {},db,settings['root'],current):
+        if tool.name=='hosted_qq_favorites' and tool.active:
+            result.extend((tool.name+'.'+operation,'favorite_audit',tool,operation,tool.delegation[operation]) for operation in ('sources','list') if caps.get('favoriteAudit',True))
+    material=_material_tool(settings,event,db,social,scope)
+    if material is not None and caps.get('favoriteAudit',True):result.append((material.name,'favorite_audit',material,None,material.delegation))
+    return result
+
+
+def introductions(settings,event,current,db,social=None):
+    # Declaration factories do not read history or invoke their handlers.
+    return [{'id':row[0],'delegation':row[4]} for row in _registrations(settings,event,current,db,social,'')]
+
+
 def _bindings(settings,event,current,db,context,social=None):
     scope=_validate(settings,event,current,db,context)
-    import execution_memory,qq_favorite_tools
     def authorized():
-        # Original readers check this after each await, before readback may
-        # reconcile an existing unknown receipt in the canonical ledger.
+        # Original readers also validate after awaits before reconciling receipts.
         try:_validate(settings,event,current,db,context);return True
         except ValueError:return False
-    result=[]
-    for tool in execution_memory.tools(settings,event,scope,authorized,event.get_extra('_hosted_internal_work')):
-        if tool.name=='hosted_recall_experience' and tool.active:result.append((tool.name,'execution_review',tool,None))
-    for tool in qq_favorite_tools.tools(event,settings['config'],db,settings['root'],authorized):
-        if tool.name=='hosted_qq_favorites' and tool.active:
-            result.extend((tool.name+'.'+operation,'favorite_audit',tool,operation) for operation in ('sources','list'))
-    material=_material_tool(settings,event,db,social,scope)
-    if material is not None:result.append((material.name,'favorite_audit',material,None))
-    return result
+    return _registrations(settings,event,authorized,db,social,scope)
 
 
 def _parameters(tool,operation):
@@ -67,17 +77,13 @@ def _parameters(tool,operation):
 
 def catalog(settings,event,current,db,context,social=None):
     result=[]
-    for identifier,capability,tool,operation in _bindings(settings,event,current,db,context,social):
+    for identifier,capability,tool,operation,delegation in _bindings(settings,event,current,db,context,social):
         description=tool.description
         if operation=='sources':
             description='只读查询当前Work授权的QQ图片来源、近期图片元数据及本会话收藏写入回执；不访问QQ网络，不提供其他平台素材库存。'
         elif operation=='list':
             description='只读查询当前登录QQ的真实收藏及既有语义索引：句柄、meaning、avoid、rawText、selection_disabled和本会话保存时间；未标注项不猜语义。原后端以真实QQ详情核查历史未知写入，不提交收藏或发送操作。'
-        definition={'name':identifier.replace('.','_'),'description':description,
-                    'parameters':_parameters(tool,operation),'output':{'schema':{}}}
-        version=hashlib.sha256(json.dumps(definition,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
-        result.append({'id':identifier,'capability':capability,'effect':'read','available':True,
-                       'version':version,'definition':definition})
+        result.append(entry(identifier,capability,'read',description,_parameters(tool,operation),delegation))
     return result
 
 
@@ -85,7 +91,7 @@ async def execute(settings,event,current,db,context,item_id,args,social=None):
     bindings=_bindings(settings,event,current,db,context,social)
     selected=next((entry for entry in bindings if entry[0]==item_id),None)
     if selected is None:raise ValueError('dsh_read_operation_unavailable')
-    _,_,tool,operation=selected
+    _,_,tool,operation,_=selected
     import jsonschema
     jsonschema.validate(args,_parameters(tool,operation))
     arguments=dict(args)

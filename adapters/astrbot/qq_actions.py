@@ -261,6 +261,9 @@ def tools(event,cfg,db,current,settings=None):
     descriptions['publish']+='。带图时先查历史并查看候选图，再用明确选中的qh_来源填写image_sources，按数组顺序发布原图；不接受当前图或近期图等自动选择规则。省略则纯文字；要求带图而未找到来源时停止，附图失败不降级。平台授权的自主空间任务按当前任务授权执行；工具可见不授予其他发言者主人权限'
     class QQTool(FunctionTool):
         @property
+        def delegation(self):
+            return {'group':'QQ','description':{'hosted_qq_publish':'获授权发布文字或带图说说','hosted_qq_view':'查看自己空间说说'}[self.name]}
+        @property
         def hosted_effect(self):return self.name!='hosted_qq_view'
         @property
         def hosted_result_detail(self):return self.hosted_effect

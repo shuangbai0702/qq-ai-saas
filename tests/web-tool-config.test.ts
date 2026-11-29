@@ -14,4 +14,7 @@ test('authenticated tool edits preserve legacy defaults, CAS, tenancy and isolat
  assert.equal((await app.inject({method:'PUT',url,cookies,payload})).statusCode,409);assert.equal(tools,1);
  const [audit]=await db.query("SELECT detail FROM audit_events WHERE bot_id=$1 AND event='config.saved'",[id]);assert.equal(audit.detail.source,'authenticated_web_config');assert.ok(audit.detail.actorId);assert.equal(audit.detail.credentialChanged,false);
  const personaSaved=await app.inject({method:'PUT',url,cookies,payload:{...payload,expectedRevision:2,config:{...payload.config,systemPrompt:'new persona'}}});assert.equal(personaSaved.statusCode,200,personaSaved.body);assert.equal(persona,1);assert.equal(tools,1);
+ const config={...payload.config,systemPrompt:'new persona',behavior:{...payload.config.behavior,qzone:false,qzoneVisibility:'self'}};
+ const space=await app.inject({method:'PUT',url,cookies,payload:{...payload,expectedRevision:3,config}});assert.equal(space.statusCode,200,space.body);assert.equal(space.json().applied,true);assert.equal(tools,2);assert.equal(persona,1);
+ const mixed=await app.inject({method:'PUT',url,cookies,payload:{...payload,expectedRevision:4,config:{...config,behavior:{...config.behavior,qzone:true,ownerUin:'12345678'}}}});assert.equal(mixed.statusCode,200,mixed.body);assert.equal(tools,2,'tool apply cannot accept unrelated owner change');
 });

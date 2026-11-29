@@ -15,7 +15,7 @@ class ReadBridge(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()
         self.settings={'root':self.temp.name,'botId':'bot','tenantId':'tenant','generation':1,'revision':1,'config':{'behavior':{}}}
-        self.db=sqlite3.connect(':memory:');BotPipeline(self.db)
+        self.db=sqlite3.connect(':memory:');BotPipeline(self.db);qq_favorite_tools.initialize(self.db)
         self.work=SimpleNamespace(bot_id='bot',scope='private:12345',subject='12345',event_id='event')
         self.db.execute("INSERT INTO pipeline_events(scope,subject,event,at,source,stage,status,reason) VALUES(?,?,?,?,'message','model','received','')",(self.work.scope,self.work.subject,self.work.event_id,time.time()));self.db.commit()
         self.extra={'_hosted_pipeline':self.work,'_hosted_lease':{'generation':1}}

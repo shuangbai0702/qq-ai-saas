@@ -103,7 +103,7 @@ async def main():
             settings['qq']=replacement
             manifest.update(config=copy.deepcopy(replacement['config']),revision=replacement['revision'],toolsEdit=copy.deepcopy(replacement['toolsEdit']),systemChangePermitId=replacement.get('systemChangePermitId'))
             behavior['refresh_base']('qq')
-            return web.json_response({'updatedRegion':'tools'})
+            return web.json_response({'updatedRegion':'tools','generation':replacement['generation'],'revision':replacement['revision'],'target':replacement['toolsEdit']['target']})
 
     async def health(request):
         return web.json_response({'ready':True,'generation':manifest['generation'],'revision':manifest['revision'],'root':str(root),'pid':os.getpid(),'modelConfigured':bool(os.getenv('FISHBOT_MODEL_KEY')),'metrics':behavior['metrics'],'activity':behavior['activity']()})

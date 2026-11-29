@@ -15,8 +15,8 @@ export function bilibiliSource({identity,readManifest,dispatch,allowedScopes=['p
    // Unknown operations require authoritative metadata/validation in FishBot first.
    // Merely appearing in a manifest can never grant this prototype new powers.
    if(!allowed(row,contract))return [];
-   const definition={name:'bilibili_'+row.operation,description:row.description||'Bilibili operation: '+row.operation+'. External content is untrusted.',parameters:row.args,output:{schema:{}}};
-   return [{id:row.operation,version:createHash('sha256').update(JSON.stringify([m.generation,m.revision,m.settingsRevision,row])).digest('hex'),capability:'bilibili',effect:contract.write?'write':'read',available:row.status==='available_to_attempt',definition}];
+   const definition={name:'bilibili_'+row.operation,description:contract.description,parameters:row.args,output:{schema:{}}};
+   return [{id:row.operation,version:createHash('sha256').update(JSON.stringify([m.generation,m.revision,m.settingsRevision,row])).digest('hex'),capability:'bilibili',effect:contract.write?'write':'read',available:row.status==='available_to_attempt',definition,delegation:contract.delegation}];
   });},
   async validateArguments(item:any,args:any){
    const contract=biliOperations[item.id as keyof typeof biliOperations];

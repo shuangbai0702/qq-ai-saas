@@ -5,6 +5,23 @@ No new history store, event, SDK context, or permission is created here.
 import asyncio
 import copy
 import json
+from dsh_catalog import entry
+
+
+def _registrations(settings,event,current,db):
+    """Configured declarations; caller identity is checked only on actual use."""
+    config=settings.get('config') or {}
+    if (config.get('delegatedCapabilities') or {}).get('groupHistory',True) is False:return []
+    import group_actions
+    from astrbot.core.tools.message_tools import GetGroupMessageHistoryTool
+    rows=[(tool,tool.delegation) for tool in group_actions.tools(event,config,db,current,lambda *args:None)
+          if tool.name=='hosted_qq_group_context']
+    rows.append((GetGroupMessageHistoryTool(),{'group':'QQ','description':'授权群聊协议历史查询'}))
+    return rows
+
+
+def introductions(settings,event,current,db):
+    return [{'id':tool.name,'delegation':meta} for tool,meta in _registrations(settings,event,current,db)]
 
 
 def main_context_tool(tool):
@@ -85,20 +102,26 @@ class GroupReadBridge:
         result={}
         # Existing authorization remains authoritative; visibility never grants
         # an owner or service role to an ordinary group sender.
+        declarations=_registrations(self.settings,self.event,self.current,self.db)
         if group_actions.owner_request(self.event,cfg) or group_actions.service(self.event):
-            result.update((t.name,t) for t in group_actions.tools(self.event,cfg,self.db,self.current,lambda *args:None)
-                          if t.name=='hosted_qq_group_context')
+            result.update((tool.name,tool) for tool,_ in declarations if tool.name=='hosted_qq_group_context')
         plugin=getattr(self.context.context,'context',None)
         if plugin is None:return result
         history=plugin.get_config(umo=self.event.unified_msg_origin).get('provider_ltm_settings',{})
         if history.get('group_message_history_enable',False):
-            from astrbot.core.tools.message_tools import GetGroupMessageHistoryTool
-            tool=plugin.get_llm_tool_manager().get_builtin_tool(GetGroupMessageHistoryTool)
-            if tool is not None and tool.active:result[tool.name]=tool
+            for declared,_ in declarations:
+                if declared.name=='hosted_qq_group_context':continue
+                tool=plugin.get_llm_tool_manager().get_builtin_tool(type(declared))
+                if tool is not None and tool.active:result[tool.name]=tool
         return result
 
     def definitions(self):
         return [{'name':tool.name,'description':tool.description,'parameters':copy.deepcopy(tool.parameters)}
+                for tool in self._tools().values()]
+
+    def catalog(self):
+        metadata={tool.name:meta for tool,meta in _registrations(self.settings,self.event,self.current,self.db)}
+        return [entry(tool.name,'group_history','read',tool.description,copy.deepcopy(tool.parameters),metadata[tool.name])
                 for tool in self._tools().values()]
 
     async def execute(self, name, args):

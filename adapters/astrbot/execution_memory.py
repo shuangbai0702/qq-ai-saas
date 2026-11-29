@@ -70,6 +70,7 @@ def tools(settings,event,scope,current,identity=None):
     if (settings.get('config',{}).get('behavior') or {}).get('memory') is False:return []
     from astrbot.core.agent.tool import FunctionTool
     class Recall(FunctionTool):
+        delegation={'group':'任务','description':'核对真实工具执行记录与回执'}
         async def call(self,context,query='',limit=8,shareOwnerActivity=False):
             return json.dumps(await recall(settings,event,scope,current,query,limit,shareOwnerActivity,identity),ensure_ascii=False)
     return [Recall(name='hosted_recall_experience',description='回顾自己在本系统真实做过的工具任务；读取持久回执，不调用外部平台，不需要重新开启原工具。query可用操作名、BV号或关键词；不匹配不代表从未做过。真实主人明确要求在群中介绍自己的公开任务时，可设shareOwnerActivity=true，只返回公开动作/覆盖范围，不返回私聊正文、私信或通知。普通群成员无跨会话私有查询权。',parameters={'type':'object','properties':{'query':{'type':'string','maxLength':100},'limit':{'type':'integer','minimum':1,'maximum':12},'shareOwnerActivity':{'type':'boolean'}},'additionalProperties':False})]

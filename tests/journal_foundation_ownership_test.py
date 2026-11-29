@@ -84,7 +84,7 @@ class JournalFoundationOwnership(unittest.TestCase):
         note={'text':'only visible note','source_scopes':['*']}
         state={'memory_foundation':{'core_note':note},'persona_core_note':note}
         def messages(snapshot,tail):
-            platform,contexts=request_context_view('Persona',tail,None,'','',model_json(snapshot),platform_system=foreground_system({}))
+            platform,contexts=request_context_view('Persona',tail,None,'','',model_json(snapshot),platform_system=foreground_system())
             return [{'role':'system','content':platform},*contexts]
         new=journal.prepare(messages(state,self.base[1:]),'binding',now=1)
         self.assertEqual(model_json(new.wire).count(note['text']),1)

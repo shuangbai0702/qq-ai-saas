@@ -18,7 +18,8 @@ export async function mcpSource({root,serverName,url,allowedReadTools}){
    async discover(){return ctx.tools.schemas().filter(row=>allowed.has(row.name)).flatMap(row=>{
     const schema=JSON.stringify(row.parameters),version=createHash('sha256').update(JSON.stringify(row)).digest('hex');
     try{if(!validators.has(version))validators.set(version,ajv.compile(JSON.parse(schema)));}catch{return [];}
-    return [{id:row.name,version,capability:'web_search',effect:'read',available:true,definition:{name:row.name,description:row.description,parameters:row.parameters,output:{schema:{}}}}];
+    const purpose=row.annotations?.title||row.description?.split(/[。.!?\n]/,1)[0]||row.name;
+    return [{id:row.name,version,capability:'web_search',effect:'read',available:true,delegation:{group:'网络',description:purpose},definition:{name:row.name,description:row.description,parameters:row.parameters,output:{schema:{}}}}];
    });},
    async validateArguments(item,args){const validate=validators.get(item.version);if(!validate||!validate(args))throw Error('MCP arguments do not match the current full JSON Schema');},
    async execute(item,args,exec){

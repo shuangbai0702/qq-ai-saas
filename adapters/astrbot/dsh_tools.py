@@ -1,7 +1,5 @@
 """Trusted local host bridge; identities remain bound to the original Work."""
-import asyncio,hashlib,json
-from pathlib import Path
-from urllib.parse import urlsplit
+import asyncio,json
 import aiohttp
 from contextlib import asynccontextmanager
 from dsh_bridge import manifest,bridge_current,parent_record
@@ -58,7 +56,6 @@ async def budget_scope(control):
 def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
     from astrbot.core.agent.tool import FunctionTool
     vision_enabled='image_analysis' in bridge.get('capabilities',[])
-    web_enabled=(settings.get('config',{}).get('delegatedCapabilities') or {}).get('webSearch',True)
     class Delegate(FunctionTool):
         hosted_effect=False
         @property
@@ -111,12 +108,7 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
             import dsh_read_tools,dsh_qq_tools
             group=GroupReadBridge(settings,event,current,db,context,record)
             def catalog():
-                rows=[]
-                for definition in group.definitions():
-                    definition={**definition,'output':{'schema':{}}}
-                    rows.append({'id':definition['name'],'capability':'group_history','effect':'read','available':True,
-                        'version':hashlib.sha256(json.dumps(definition,sort_keys=True).encode()).hexdigest(),'definition':definition})
-                return rows+dsh_read_tools.catalog(settings,event,current,db,context,social)+dsh_qq_tools.catalog(settings,event,current,db,context,effect_current=effect_current)
+                return group.catalog()+dsh_read_tools.catalog(settings,event,current,db,context,social)+dsh_qq_tools.catalog(settings,event,current,db,context,effect_current=effect_current)
             payload={'protocol':2,'parent':record,'delegationId':call_id,'input':{'goal':goal,'background':background,'constraints':constraints}}
             if continue_task is not None:payload['continueDelegationId']=continue_task
             if image is not None:payload['imageAnalysis']=True
@@ -183,7 +175,14 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
             assert_current()
             if final is None:raise ValueError('dsh_final_missing')
             return final
-    description='将'+('联网搜索、网页查阅、' if web_enabled else '')+'授权私聊及群聊历史查证、查图选图、QQ空间查看及获授权发布、真实执行结果核对、收藏与素材语义盘点、B站及多片段媒体任务完整委托给DSH。只交代目标、必要背景和约束，DSH自行查历史、看图和操作；只接收最终文字，不传历史全文或查询进度。'
+    from dsh_catalog import introduction
+    import dsh_read_tools,dsh_qq_tools,dsh_group_tools
+    rows=dsh_read_tools.introductions(settings,event,current,db,social)+dsh_qq_tools.introductions(settings,event,current,db)
+    rows+=dsh_group_tools.introductions(settings,event,current,db)
+    rows+=bridge.get('introductions',[])
+    abilities=introduction(rows)
+    description=('将以下已配置能力委托DSH：'+abilities+'。' if abilities else '将获授权的任务委托DSH。')
+    description+='需要上述能力时实际调用本工具，不只口头承诺执行，也不沿用旧对话中的能力限制。只交代目标、必要背景和约束，由DSH自行查询和操作；主线只接收最终结论，按真实回执说明结果，不转贴历史全文或查询进度。'
     description+='同一Work的任务追问可用continue_task引用此前dsh_delegate调用ID，复用原对话；省略则创建独立任务。'
     properties={
         'continue_task':{'type':'string','minLength':1,'maxLength':256},

@@ -33,15 +33,15 @@ async def check_layered_sdk_wire():
     native=[{'role':'system','content':persona},{'role':'user','content':'fixture message'}]
     for system_prompt,contexts in ((None,native),(persona,native[1:])):
         system,history=request_context_view(system_prompt,contexts,None,'policy','','{}',
-                                            platform_system=foreground_system({'webSearch':False}))
+                                            platform_system=foreground_system())
         payload,_=await provider._prepare_chat_payload(None,contexts=history,system_prompt=system,model='fixture')
         wire=payload['messages']
         assert [m['role'] for m in wire[:3]]==['system','user','user']
         base=wire[0]['content']
-        assert '网页配置已关闭联网搜索' in base and QUOTE_RULE not in base
+        assert '网页配置' not in base and QUOTE_RULE not in base
         assert base.count(REMINDER)==1 and '当前目标与约定（本次读取' not in base
         assert '说话不要在不必要时上价值或说教' in base
-        assert '委托本轮可用且获授权的 DSH（dsh_delegate）搜索核实' in base
+        assert '按本轮 dsh_delegate 声明的能力委托任务' in base
         from context_protocol import is_persona_reference
         assert is_persona_reference(wire[1]) and json.loads(wire[1]['content'].split('\n',1)[1])['persona']==persona
         assert wire[2]==native[1]

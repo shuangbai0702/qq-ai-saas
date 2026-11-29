@@ -22,5 +22,12 @@ class ToolConfigTest(unittest.TestCase):
  def test_user_cannot_forge_tool_witness_or_modify_permissions_outside_tool_fields(self):
   for edit in ({'permitId':'not-an-audit','target':tool_hash(self.body['config'])},{'permitId':'7','target':'0'*64}):
    with self.assertRaises(ValueError):apply_user_tools(self.current,{**self.body,'toolsEdit':edit})
+ def test_space_switch_is_owned_but_other_behavior_is_not(self):
+  body=copy.deepcopy(self.body);body['config']['behavior'].update(qzone=False,qzoneVisibility='self');body['toolsEdit']['target']=tool_hash(body['config'])
+  updated=apply_user_tools(self.current,body)
+  self.assertFalse(updated['config']['behavior']['qzone']);self.assertNotIn('qzone',self.current['config']['behavior'])
+  for change in ({'ownerUin':'other'},{'qqProfile':True},{'memory':False},{'qzoneVisibility':'unsupported'},{'qzone':'true'}):
+   invalid=copy.deepcopy(body);invalid['config']['behavior'].update(change);invalid['toolsEdit']['target']=tool_hash(invalid['config'])
+   with self.assertRaises(ValueError):apply_user_tools(self.current,invalid)
 
 if __name__=='__main__':unittest.main()

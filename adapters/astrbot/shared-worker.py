@@ -200,6 +200,9 @@ async def main():
         return web.json_response({'ready':True,'pid':os.getpid(),'generation':manifest['generation'],'capacity':manifest['capacity'],'members':{id:{'generation':m['generation'],'revision':m['revision'],'events':m['events'],'modelConfigured':m['modelConfigured']} for id,m in members.items()},'metrics':behavior['metrics'],'memberErrors':errors,'startedAt':started,'activity':activity,'stopFence':True,'quiescing':stop_fence.quiescing})
     async def put(request):
         if stop_fence.quiescing:raise web.HTTPConflict(reason='Worker preparing to stop')
+        region=request.query.get('region')
+        if request.query.get('baseOnly')=='1' and region not in ('character_cards','tools','persona'):
+            raise web.HTTPBadRequest(reason='Base region required')
         id=request.match_info['id']
         try:
             body=await request.clone(client_max_size=524288).json()
@@ -218,12 +221,12 @@ async def main():
                     # A previous acknowledgement is not proof that a restored
                     # Journal accepts this region. Card retries use the same
                     # validation path and return the exact target again.
-                    if not body.get('characterCardsEdit'):
+                    if region is None and not body.get('characterCardsEdit'):
                         return web.json_response({'generation':stamp[0],'revision':stamp[1],'unchanged':True})
             elif id in tombstones and stamp<tombstones[id]:raise web.HTTPConflict()
             if not current and len(members)>=manifest['capacity']:raise web.HTTPConflict(reason='Group capacity reached')
             from character_cards import member_shape as cards_member_shape,apply_user_cards
-            if current and body.get('characterCardsEdit') and current['generation']==body['generation'] and current.get('_cardsShape')==cards_member_shape(body):
+            if region in (None,'character_cards') and current and body.get('characterCardsEdit') and current['generation']==body['generation'] and current.get('_cardsShape')==cards_member_shape(body):
                 try:replacement=apply_user_cards(behavior_settings[id],{**body,'config':body['behaviorConfig']})
                 except (ValueError,TypeError,KeyError):raise web.HTTPConflict(reason='Character card region update rejected')
                 try:behavior['validate_cards'](id,replacement)
@@ -235,7 +238,7 @@ async def main():
                 behavior['refresh_base'](id)
                 return web.json_response({'generation':stamp[0],'revision':stamp[1],'updatedRegion':'character_cards','target':body['characterCardsEdit']['target']})
             from tool_config import member_shape as tool_member_shape,apply_user_tools
-            if (current and body.get('toolsEdit') and current['generation']==body['generation']
+            if (region in (None,'tools') and current and body.get('toolsEdit') and current['generation']==body['generation']
                 and current.get('_toolsShape')==tool_member_shape(body)):
                 try:replacement=apply_user_tools(behavior_settings[id],{**body,'config':body['behaviorConfig']})
                 except (ValueError,TypeError,KeyError):raise web.HTTPConflict(reason='Tool region update rejected')
@@ -245,9 +248,9 @@ async def main():
                 from character_cards import member_shape as cards_member_shape
                 current['_cardsShape']=cards_member_shape(body)
                 behavior['refresh_base'](id)
-                return web.json_response({'generation':stamp[0],'revision':stamp[1],'updatedRegion':'tools'})
+                return web.json_response({'generation':stamp[0],'revision':stamp[1],'updatedRegion':'tools','target':replacement['toolsEdit']['target']})
             from web_base import member_shape
-            if (current and body.get('personaEdit') and current['generation']==body['generation']
+            if (region in (None,'persona') and current and body.get('personaEdit') and current['generation']==body['generation']
                 and current.get('_baseShape')==member_shape(body)):
                 old=behavior_settings[id]
                 persona='persona-'+id
@@ -259,8 +262,8 @@ async def main():
                     personaEdit=copy.deepcopy(body['personaEdit']),behaviorConfig=copy.deepcopy(body['behaviorConfig']),_toolsShape=tool_member_shape(body))
                 current['_cardsShape']=cards_member_shape(body)
                 behavior['refresh_base'](id)
-                return web.json_response({'generation':stamp[0],'revision':stamp[1],'updatedRegion':'persona'})
-            if request.query.get('baseOnly')=='1':raise web.HTTPConflict(reason='Persona-only update does not match live configuration')
+                return web.json_response({'generation':stamp[0],'revision':stamp[1],'updatedRegion':'persona','target':body['personaEdit']['target']})
+            if request.query.get('baseOnly')=='1':raise web.HTTPConflict(reason='Base region update does not match live configuration')
             try:
                 if current or id in behavior['stores']:await unload(id)
                 await install(id,body)

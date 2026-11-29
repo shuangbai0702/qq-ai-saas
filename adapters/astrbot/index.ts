@@ -59,6 +59,7 @@ export class AstrBotAdapter {
     if(!ctx.toolsEdit||!await this.host.inspect(ctx.botId,'ai'))return false;
     const r=await fetch(`http://127.0.0.1:${ctx.aiPort+1}/base/tools`,{method:'PUT',headers:{Authorization:`Bearer ${ctx.token}`,'Content-Type':'application/json'},body:JSON.stringify({botId:ctx.botId,tenantId:ctx.tenantId,generation:ctx.generation,revision:ctx.revision,config:ctx.config,toolsEdit:ctx.toolsEdit,apiKey:ctx.apiKey}),redirect:'error',signal:AbortSignal.timeout(5000)});
     if(r.status===404||r.status===409)return false;if(!r.ok)throw Error('Tool update failed');
+    const ack:any=await r.json();if(ack.updatedRegion!=='tools'||ack.generation!==ctx.generation||ack.revision!==ctx.revision||ack.target!==ctx.toolsEdit.target)throw Error('Tool acknowledgement mismatch');
     return this.persistAppliedLocked(ctx);
   }
   async applyPersona(ctx:AiRuntimeContext){return this.updateConfig(ctx,()=>this.applyPersonaLocked(ctx))}

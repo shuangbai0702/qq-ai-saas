@@ -23,7 +23,7 @@ class WireCleanlinessTest(unittest.TestCase):
             {'id':'c1','name':'口癖','kind':'speech','content':'偶尔说喵','enabled':True},
             {'id':'c2','name':'禁用卡','kind':'custom','content':'不该出现','enabled':False},
         ]
-        platform=foreground_system({'webSearch':True})
+        platform=foreground_system()
         sdk_contexts=[
             {'role':'system','content':'我是小鱼，爱吃炸鸡。'},
             {'role':'user','content':SOURCE+model_json({'scope':'private:10001','sender_id':'10001','event_id':'e1','at':1000})+'\n你好'},
@@ -42,7 +42,7 @@ class WireCleanlinessTest(unittest.TestCase):
 
     def test_regeneration_from_committed_journal_base_never_duplicates_persona_or_wraps_platform(self):
         cards=[{'id':'c1','name':'口癖','kind':'speech','content':'偶尔说喵','enabled':True}]
-        platform=foreground_system({'webSearch':False})
+        platform=foreground_system()
         context=model_json({'identity':{'sender_id':'10001','scope':'private:10001'},'state':{}})
         stable,history=request_context_view(
             '我是小鱼。',[{'role':'system','content':'我是小鱼。'}],'你好','策略','规则',context,

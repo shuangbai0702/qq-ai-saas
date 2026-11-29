@@ -300,6 +300,7 @@ def tools(event,cfg,db,current,on_sent,social=None,review=None,effect_current=No
     if not (cfg.get('behavior') or {}).get('enabled',True):return []
     from astrbot.core.agent.tool import FunctionTool
     class GroupTool(FunctionTool):
+        delegation={'group':'QQ','description':'授权群资料查询'}
         @property
         def hosted_effect(self):return self.name=='hosted_qq_group_send'
         async def call(self,context,**kwargs):

@@ -122,3 +122,19 @@ test('cold boot retires only its own production bridge before optional DSH start
  await writeFile(file,JSON.stringify({mode:'production',botId:bot.id,tenantId:'foreign'}));await host.clearPreviousBridges();assert((await readFile(file,'utf8')).includes('foreign'));
  await writeFile(file,JSON.stringify({mode:'production',botId:bot.id,tenantId:bot.tenant_id,generation:0}));await host.clearPreviousBridges();await assert.rejects(access(file));
 });
+
+test('bridge publication rejects delayed old configurations and joins shutdown',async()=>{
+ const {DshHost}=await import('../apps/node-agent/src/dsh-host.js');const {mkdtemp,readFile,access}=await import('node:fs/promises');const path=await import('node:path');const os=await import('node:os');
+ const root=await mkdtemp(path.join(os.tmpdir(),'dsh-publish-order-')),live={...bot,desired_state:'running'};
+ let hold=false,ready=()=>{},release=()=>{};let entered=Promise.resolve();
+ const barrier=()=>{hold=true;entered=new Promise<void>(r=>ready=r)};
+ const metadata={id:'registered_search',capability:'web_search',delegation:{group:'网络',description:'源工具自己的介绍'}};
+ const agent:any={root,key:Buffer.alloc(32,1),closed:false,db:{query:async()=>[{...live}]},bilibili:{repo:{settings:async()=>({config:{enabled:false}})},catalog:()=>[]},
+  context:async()=>{const snapshot={root:path.join(root,'bots',live.id),apiKey:'fixture',config:{delegatedCapabilities:{webSearch:live.revision===2},behavior:{}}};if(hold){hold=false;ready();await new Promise<void>(r=>release=r)}return snapshot}};
+ const host:any=new DshHost(agent);host.server={close:(done:()=>void)=>done()};host.search={discover:async()=>[metadata],close:async()=>{}};
+ const file=path.join(root,'bots',live.id,'ai/dsh-bridge.json');await host.publish();const initial=await readFile(file,'utf8');assert(initial.includes(metadata.delegation.description));
+ barrier();const old=host.publish();await entered;live.revision=3;const latest=host.publish();release();await Promise.all([old,latest]);
+ const saved=JSON.parse(await readFile(file,'utf8'));assert.equal(saved.revision,3);assert(!saved.capabilities.includes('web_search'));assert(!JSON.stringify(saved.introductions).includes(metadata.delegation.description));
+ const stable=await readFile(file,'utf8');await host.publish();assert.equal(await readFile(file,'utf8'),stable);
+ barrier();const pending=host.publish();await entered;const stopped=host.stop();release();await Promise.all([pending,stopped]);await assert.rejects(access(file));await host.publish();await assert.rejects(access(file));
+});

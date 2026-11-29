@@ -84,7 +84,7 @@ export class BilibiliExecutor {
  private snapshots=new Map<string,string>();
  // A declaration describes configured capabilities, not momentary account or
  // media readiness. Admission/execution retain their live access validation.
- catalog(b:any){return Object.entries(biliOperations).filter(([name])=>biliOperationAllowed(b.config,name)).map(([name,op])=>({operation:name,write:op.write,scope:op.scope,args:op.args.toJSONSchema?.()??{},status:'available_to_attempt',verification:'not_account_verified'}))}
+ catalog(b:any){return Object.entries(biliOperations).filter(([name])=>biliOperationAllowed(b.config,name)).map(([name,op])=>({operation:name,description:op.description,delegation:op.delegation,write:op.write,scope:op.scope,args:op.args.toJSONSchema?.()??{},status:'available_to_attempt',verification:'not_account_verified'}))}
  async execute(job:any,parent:AbortSignal){
   const op=biliOperations[job.operation as keyof typeof biliOperations];let dispatched=false;let modelRequest:ModelRequestBudget|undefined;
   const signal=AbortSignal.any([parent,AbortSignal.timeout(Math.max(1,+new Date(job.deadline_at)-Date.now()))]);

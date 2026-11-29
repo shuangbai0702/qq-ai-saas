@@ -1391,7 +1391,7 @@ def install_runtime(core,settings):
                     event.set_extra('_hosted_agreement_fence',(scope,agreement_state.agreements_stamp(owner.db,scope)))
                 event.set_extra('_hosted_context_fence',(owner,owner.reflection.epoch(),ids,scope,owner.reflection.context_dependency(ids,scope)))
             if foreground:bound.arguments['system_prompt']=setting(event)['config'].get('systemPrompt','')
-            platform=foreground_system(setting(event)['config'].get('delegatedCapabilities') or {}) if foreground else None
+            platform=foreground_system() if foreground else None
             bound.arguments['system_prompt'],bound.arguments['contexts']=request_context_view(bound.arguments.get('system_prompt'),bound.arguments.get('contexts'),bound.arguments.get('prompt'),protocol,current_rules,context,bound.arguments.get('tool_calls_result'),incremental_policy=True,platform_system=platform,persona_proof=setting(event).get('personaEdit') if foreground else None,character_cards=setting(event)['config'].get('characterCards') if foreground else None)
             m=metrics.setdefault(event.get_platform_id(),{});m['requests']=m.get('requests',0)+1
         bound.arguments['request_max_retries']=0

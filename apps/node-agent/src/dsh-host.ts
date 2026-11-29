@@ -41,7 +41,7 @@ import {runtimeStatus} from '../../../packages/shared/runtime-status.js';
 import {bilibiliSource} from '../../../packages/dsh/bilibili-source.js';
 // Native ESM is copied and fingerprinted by production-build.
 // @ts-ignore
-import {installedDsh,createKernel,delegateLocal,delegateVision,sessionIdentity} from '../../../packages/dsh/kernel.mjs';
+import {installedDsh,createKernel,delegateLocal,delegateVision,visionDelegation,sessionIdentity} from '../../../packages/dsh/kernel.mjs';
 // @ts-ignore
 import {nativeModel} from '../../../packages/dsh/native-model.mjs';
 // @ts-ignore
@@ -102,6 +102,7 @@ export class DshHost{
  private server?:http.Server;private search:any;private closing=false;
  private running=new Map<string,{abort:AbortController;done:Promise<void>}>();
  private snapshots=new Map<string,string>();
+ private publishing:Promise<void>=Promise.resolve();
  private modelRoutes=new Map<string,{baseUrl:string;apiKey:string;token:string;signal:AbortSignal;assertCurrent:()=>Promise<void>}>();
  // Per-connection RPC waiters only; original tools/Work remain the authority.
  private callbacks=new Map<string,{task:string;token:string;operation:string;resolve:(value:any)=>void;reject:(error:Error)=>void}>();
@@ -132,11 +133,22 @@ export class DshHost{
    await this.publish();
   }catch(error){await this.stop();throw error}
  }
- async publish(botId?:string){
-  if(this.closing||!this.server)return;
+ publish(botId?:string){
+  // Periodic publication and user saves share one owner. An older await must
+  // never overwrite a newer bridge, and shutdown joins the pending write.
+  const next=this.publishing.catch(()=>{}).then(()=>this.publishCurrent(botId));
+  this.publishing=next;return next;
+ }
+ private async publishCurrent(botId?:string){
+  if(this.closing||this.agent.closed||!this.server)return;
+  const remote=this.search?await this.search.discover():[];
   const activeIds=new Set<string>();
   for(const bot of await listRunningBotsForDsh(this.agent.db,botId)){
    const ctx=await this.agent.context(bot);
+   const bili=await this.agent.bilibili.repo.settings(bot.tenant_id,bot.id);
+   const live=await findActiveBotForDsh(this.agent.db,bot.id);
+   if(this.closing||this.agent.closed||!this.server)return;
+   if(!live||live.desired_state!=='running'||live.tenant_id!==bot.tenant_id||live.generation!==bot.generation||live.revision!==bot.revision){activeIds.add(bot.id);continue}
    // Reuse each Bot's existing credential/provider. Unsupported providers retain their original tools.
    if(!ctx.apiKey){
     if(this.snapshots.delete(bot.id))await rm(path.join(ctx.root,'ai/dsh-bridge.json'),{force:true}).catch(()=>{});
@@ -144,8 +156,12 @@ export class DshHost{
    }
    activeIds.add(bot.id);
    const capabilities=['group_history','chat_history','qq_space','execution_review','favorite_audit'].filter(c=>delegatedCapabilityEnabled(ctx.config,c));
+   if(this.search&&delegatedCapabilityEnabled(ctx.config,'web_search'))capabilities.push('web_search');
    capabilities.push('image_analysis');
-   const value={version:2,mode:'production',capabilities,botId:bot.id,tenantId:bot.tenant_id,generation:bot.generation,revision:bot.revision,authorityHash:createHmac('sha256',this.agent.key).update(JSON.stringify([fixedRequestConfig(ctx.config),ctx.apiKey])).digest('hex'),url:`http://127.0.0.1:${this.port}/delegate`,token:dshToken(this.agent.key,bot)};
+   const introductions=remote.filter((row:any)=>delegatedCapabilityEnabled(ctx.config,row.capability)).map((row:any)=>({id:row.id,delegation:row.delegation}));
+   if(bili.config.enabled)introductions.push(...this.agent.bilibili.catalog({config:bili.config}).map(row=>({id:'bilibili_'+row.operation,delegation:row.delegation})));
+   introductions.push({id:'image_analysis',delegation:visionDelegation});introductions.sort((a:any,b:any)=>a.id.localeCompare(b.id,'en'));
+   const value={version:2,mode:'production',capabilities,introductions,botId:bot.id,tenantId:bot.tenant_id,generation:bot.generation,revision:bot.revision,authorityHash:createHmac('sha256',this.agent.key).update(JSON.stringify([fixedRequestConfig(ctx.config),ctx.apiKey])).digest('hex'),url:`http://127.0.0.1:${this.port}/delegate`,token:dshToken(this.agent.key,bot)};
    const serialized=JSON.stringify(value);if(this.snapshots.get(bot.id)===serialized)continue;
    await atomicJson(path.join(ctx.root,'ai/dsh-bridge.json'),value);this.snapshots.set(bot.id,serialized);
   }
@@ -311,6 +327,7 @@ export class DshHost{
  stop(){return this.stopping??=this.stopOnce()}
  private async stopOnce(){
   this.closing=true;for(const v of this.running.values())v.abort.abort();
+  await this.publishing.catch(()=>{});
   const server=this.server;this.server=undefined;const closed=server?new Promise<void>(resolve=>server.close(()=>resolve())):Promise.resolve();
   await Promise.allSettled([...this.running.values()].map(v=>v.done));await closed;await this.search?.close();this.search=undefined;
   for(const [id,value] of this.snapshots){const file=path.join(this.agent.root,'bots',id,'ai/dsh-bridge.json');try{if(await readFile(file,'utf8')===value)await rm(file)}catch(error:any){if(error.code!=='ENOENT')throw error}}

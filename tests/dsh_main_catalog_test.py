@@ -18,6 +18,7 @@ from behavior import BehaviorStore
 from bot_pipeline import Work
 import bilibili_tools
 import inner_tools
+from bilibili_fixture import operation_metadata
 
 # Capture the task-start HEAD for reproducibility after this change is committed.
 BASE_COMMIT='6e7438f098fd583c326c7f21e403340e8a669d02'
@@ -30,8 +31,8 @@ class MainCatalog(unittest.IsolatedAsyncioTestCase):
         self.store=BehaviorStore(self.root/'behavior.sqlite');self.addCleanup(self.store.close)
         self.settings={'root':str(self.root),'botId':'bot','tenantId':'tenant','generation':1,'revision':2,
                        'config':{'groups':['55555'],'behavior':{'ownerUin':'12345678','qqProfile':True,'qzone':True}}}
-        operations=[{'operation':op,'write':op in ('like','coin','comment'),'scope':'media.analyze' if op=='analyze' else 'public.read',
-                     'args':{'type':'object','properties':{}}} for op in list(bilibili_tools.DESCRIPTIONS)[:35]]
+        operations=[{'operation':op,**operation_metadata()[op],'write':op in ('like','coin','comment'),'scope':'media.analyze' if op=='analyze' else 'public.read',
+                     'args':{'type':'object','properties':{}}} for op in list(operation_metadata())[:35]]
         self.assertEqual(len(operations),35)
         (self.root/'ai'/'bilibili-bridge.json').write_text(json.dumps({'version':1,'botId':'bot','generation':1,'revision':2,
             'settingsRevision':1,'allowAutonomous':True,'url':'http://127.0.0.1:1','token':'fixture','operations':operations}),encoding='utf8')
@@ -52,7 +53,8 @@ class MainCatalog(unittest.IsolatedAsyncioTestCase):
     def enable_dsh(self):
         (self.root/'ai'/'dsh-bridge.json').write_text(json.dumps({'version':2,'mode':'production',
             **{k:self.settings[k] for k in ('botId','tenantId','generation','revision')},
-            'url':'http://127.0.0.1:1/delegate','token':'a'*64}),encoding='utf8')
+            'url':'http://127.0.0.1:1/delegate','token':'a'*64,
+            'introductions':[{'id':'bilibili_'+op,'delegation':meta['delegation']} for op,meta in operation_metadata().items()]}),encoding='utf8')
 
     async def test_real_main_feature_contract_and_schema_measurement(self):
         before=self.features()
@@ -127,6 +129,32 @@ class MainCatalog(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('dsh_delegate',completion)
         self.assertNotIn('hosted_recall_experience',completion);self.assertNotIn('bilibili_analyze',completion)
         self.assertEqual(completion['hosted_qq_favorites'].parameters['properties']['operation']['enum'],['prepare','save'])
+
+    async def test_introduction_uses_real_registrations_without_reading_history(self):
+        self.enable_dsh()
+        with patch('qq_favorite_tools.context',side_effect=AssertionError('declaration read history')):
+            initial=self.features()['dsh_delegate'].description
+        self.assertIn('获授权发布文字或带图说说',initial)
+        self.assertIn('授权私聊及群聊历史查询',initial)
+        self.assertIn('需要上述能力时实际调用本工具',initial)
+        self.settings['config']['behavior']['qzone']=False
+        self.settings['config']['delegatedCapabilities']={'groupHistory':False,'executionReview':False,'favoriteAudit':False}
+        changed=self.features()['dsh_delegate'].description
+        for text in ('发布文字或带图说说','空间说说','历史查询','查图看图','真实工具执行记录','查询真实QQ收藏'):
+            self.assertNotIn(text,changed)
+        self.assertIn('B站',changed)
+        self.assertEqual(changed,self.features()['dsh_delegate'].description)
+
+    async def test_new_tool_metadata_is_discovered_without_changing_main_guidance(self):
+        self.enable_dsh()
+        import dsh_qq_tools
+        original=dsh_qq_tools._registrations
+        def added(*args,**kwargs):
+            return original(*args,**kwargs)+[('new_qq_tool','qq_space','read','detailed executor instructions',{'type':'object'},None,{'group':'QQ','description':'新工具对外用途'})]
+        with patch.object(dsh_qq_tools,'_registrations',added):
+            description=self.features()['dsh_delegate'].description
+        self.assertEqual(description.count('新工具对外用途'),1)
+        self.assertNotIn('detailed executor instructions',description)
 
 
 if __name__=='__main__':unittest.main()

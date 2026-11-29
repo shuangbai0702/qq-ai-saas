@@ -1,3 +1,4 @@
+import {toolConfigHash} from '../../../packages/shared/tool-config.js';
 import {hasManagedQQLogin} from '../../../packages/contracts/index.js';
 import {cardsIdentity,cardMessages} from '../../../packages/contracts/character-cards.js';
 import {resolvePlatformModel} from '../../../packages/shared/platform-model.js';
@@ -112,7 +113,7 @@ export class NodeAgent {
  JOIN bot_config_revisions r ON r.bot_id=a.bot_id AND r.revision::text=a.detail->>'revision'
  WHERE a.bot_id=$1 AND a.tenant_id=$3 AND a.event='config.saved' AND r.revision=$2
  AND a.detail->>'source'='authenticated_web_config' AND a.detail->>'actorId' IS NOT NULL`,[bot.id,bot.revision,bot.tenant_id]);
- const toolsEdit=toolsPermit?{target:createHash('sha256').update(JSON.stringify([revision.config.toolPrompts?.dsh||'',...['webSearch','groupHistory','executionReview','favoriteAudit'].map(k=>revision.config.delegatedCapabilities?.[k]!==false)])).digest('hex'),permitId:toolsPermit.id}:undefined;
+ const toolsEdit=toolsPermit?{target:toolConfigHash(revision.config),permitId:toolsPermit.id}:undefined;
  const [cardsPermit]=await this.db.query(`SELECT a.id::text AS id FROM audit_events a
  JOIN bot_config_revisions r ON r.bot_id=a.bot_id AND r.revision::text=a.detail->>'revision'
  JOIN bot_config_revisions p ON p.bot_id=r.bot_id AND p.revision=r.revision-1
@@ -146,11 +147,14 @@ export class NodeAgent {
  async applyUserTools(id:string,tenantId:string,expectedRevision?:number){
   const [bot]=await this.db.query("SELECT * FROM bots WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL AND desired_state='running'"+(expectedRevision!==undefined?" AND revision=$3":""),expectedRevision!==undefined?[id,tenantId,expectedRevision]:[id,tenantId]);
   if(!bot)return false;const ctx=await this.context(bot);if(!ctx.toolsEdit)return false;
+  await this.dsh?.publish(id);
+  const [wanted]=await this.db.query("SELECT id FROM bots WHERE id=$1 AND generation=$2 AND revision=$3 AND desired_state='running' AND deleted_at IS NULL",[bot.id,ctx.generation,ctx.revision]);
+  if(!wanted)return false;
   const applied=await this.aiFor(bot).applyTools(ctx);
   if(!applied)return false;
   const [current]=await this.db.query("SELECT id FROM bots WHERE id=$1 AND generation=$2 AND revision=$3 AND desired_state='running' AND deleted_at IS NULL",[bot.id,ctx.generation,ctx.revision]);
   if(!current)return false;
-  await this.dsh?.publish(id);return true;
+  return true;
  }
  async sharedEligible(ctx:AiRuntimeContext){const [bot]=await this.db.query('SELECT * FROM bots WHERE id=$1',[ctx.botId]);if(!bot||bot.deleted_at||bot.runtime_mode!=='shared'||bot.desired_state!=='running'||bot.tenant_id!==ctx.tenantId||bot.generation!==ctx.generation||bot.revision!==ctx.revision||!ctx.expectedUin)return false;const protocol=this.protocols[bot.protocol],pctx=toProtocolContext(ctx);return !!(await protocol.getHealth(pctx)).online&&(await protocol.queryIdentity(pctx))===ctx.expectedUin}
  async reconcileSharedMembers(){

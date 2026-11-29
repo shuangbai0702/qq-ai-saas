@@ -10,6 +10,7 @@ import {permitModelFixture} from './helpers/model-fixture.js';
 import {defaultConfig} from '../packages/contracts/index.js';
 import {characterCardLimits} from '../packages/contracts/character-cards.js';
 import {MockProtocolAdapter} from '../adapters/mock/index.js';
+import {DshHost} from '../apps/node-agent/src/dsh-host.js';
 
 for(const region of ['persona','core_note','tools','facts','relations','expressions','cards','cards_note','cards_legacy','cards_missing_persona'] as const)for(const mode of ['shared','dedicated'] as const)test(`real ${mode} Worker applies only ${region} during an in-flight SDK request`, {timeout:150000},async()=>{
  const cardsRegion=region==='cards'||region==='cards_note'||region==='cards_legacy'||region==='cards_missing_persona';
@@ -33,7 +34,7 @@ for(const region of ['persona','core_note','tools','facts','relations','expressi
    const python=path.resolve(process.env.ASTRBOT_PYTHON||'references/astrbot/.venv/Scripts/python.exe');
    // A controlled fixture of the already-committed platform-only checkpoint.
    // Seed before the Worker starts; the production update never edits history.
-   execFileSync(python,['-X','utf8','-c',`import sqlite3,sys;sys.path.insert(0,sys.argv[2]);from readonly_journal import ReadonlyJournal;from context_protocol import READONLY_CURRENT;from context_transport import foreground_system,request_context_view;from system_contract import SystemContract;from behavior_store import BehaviorStore;store=BehaviorStore(sys.argv[1],runtime_config={});db=store.db;journal=ReadonlyJournal(db,'bot_shared');system,history=request_context_view('',[{'role':'user','content':'EXACT_OLD_HISTORY'}],None,'','','{}',platform_system=foreground_system({}));candidate=journal.prepare([{'role':'system','content':system},*history,{'role':'user','content':READONLY_CURRENT+'\\n{}'}],1,strict=False,retirement=store.reflection.reconstruction_stamp('bot_shared'));assert candidate is not None;assert journal.commit(candidate);guard=SystemContract(db);assert guard.settle(guard.reserve(candidate.wire,None,'fixture',1,scope='bot_shared'),True,2);db.close()`,path.join(root,'bots',id,'behavior.sqlite'),path.resolve('adapters/astrbot')],{windowsHide:true});
+   execFileSync(python,['-X','utf8','-c',`import sqlite3,sys;sys.path.insert(0,sys.argv[2]);from readonly_journal import ReadonlyJournal;from context_protocol import READONLY_CURRENT;from context_transport import foreground_system,request_context_view;from system_contract import SystemContract;from behavior_store import BehaviorStore;store=BehaviorStore(sys.argv[1],runtime_config={});db=store.db;journal=ReadonlyJournal(db,'bot_shared');system,history=request_context_view('',[{'role':'user','content':'EXACT_OLD_HISTORY'}],None,'','','{}',platform_system=foreground_system());candidate=journal.prepare([{'role':'system','content':system},*history,{'role':'user','content':READONLY_CURRENT+'\\n{}'}],1,strict=False,retirement=store.reflection.reconstruction_stamp('bot_shared'));assert candidate is not None;assert journal.commit(candidate);guard=SystemContract(db);assert guard.settle(guard.reserve(candidate.wire,None,'fixture',1,scope='bot_shared'),True,2);db.close()`,path.join(root,'bots',id,'behavior.sqlite'),path.resolve('adapters/astrbot')],{windowsHide:true});
   }
   if(region==='core_note'||region==='cards_note'||region==='cards_legacy'){
    const python=path.resolve(process.env.ASTRBOT_PYTHON||'references/astrbot/.venv/Scripts/python.exe');
@@ -62,6 +63,10 @@ for(const region of ['persona','core_note','tools','facts','relations','expressi
    await mock.beginLogin(peer);await wait(async()=>{try{await mock.call(peer,'/transition',{state:'online',uin:peer.expectedUin});return true}catch{return false}},'peer mock');await x.agent.shared.start(peer);assert.equal((await x.agent.shared.group(peerId)).id,group.id);
   }
 
+  if(region==='tools'){
+   const search={id:'registered_search',capability:'web_search',delegation:{group:'网络',description:'SEARCH_TOOL_PUBLIC_INTRO'}};
+   x.agent.dsh=new DshHost(x.agent,async()=>({discover:async()=>[search],close:async()=>{}}),{port:0});await x.agent.dsh.start();
+  }
   const beforeRequests=seen.length;hold=true;
   await wait(async()=>{try{await mock.call(ctx,'/message',{text:'FIRST_REQUEST',sender:'12345678',messageId:1001});return true;}catch{return false;}},'native OneBot connection');
   await wait(async()=>seen.length>beforeRequests,'first SDK HTTP request');const first=structuredClone(seen.at(-1));if(cardsRegion)assert.equal(JSON.stringify(first).includes('OLD_CARD_ONLY'),region!=='cards_legacy'&&region!=='cards_missing_persona');else if(region!=='tools')assert.ok(JSON.stringify(first).includes(region==='persona'?'OLD_PERSONA_ONLY':'OLD_CORE_NOTE_ONLY'));else assert.ok(!JSON.stringify(first).includes('OLD_TOOL_PROMPT_ONLY'));
@@ -77,6 +82,7 @@ for(const region of ['persona','core_note','tools','facts','relations','expressi
   else assert.equal(saved.json().ok,true);
   const after=await x.agent.host.inspect(group.id,'ai');assert.equal(after?.pid,before?.pid);
   if(cardsRegion)assert.equal(await x.agent.aiFor({runtime_mode:mode}).applyCards(ctx),true,'same revision retry revalidates the exact card target');
+  if(region==='tools')assert.equal(await x.agent.aiFor({runtime_mode:mode}).applyTools(ctx),true,'same revision retry acknowledges the exact tool region');
   unblock();
   await wait(async()=>((await mock.call(ctx,'/messages')) as any[]).some(row=>row.action==='send_private_msg'),'in-flight reply survives edit');
   assert.deepEqual(seen[beforeRequests],first,'in-flight Wire stays unchanged');
@@ -103,6 +109,30 @@ for(const region of ['persona','core_note','tools','facts','relations','expressi
   assert.deepEqual(next.messages[0],first.messages[0],'platform System is unchanged');
   }
   assert.equal(seen.filter(body=>JSON.stringify(body).includes('SECOND_REQUEST')).length,1);
+  if(region==='tools'){
+   const intro=(body:any)=>body.tools.find((tool:any)=>tool.function.name==='dsh_delegate').function.description;
+   assert.match(intro(first),/SEARCH_TOOL_PUBLIC_INTRO/);assert.match(intro(first),/获授权发布文字或带图说说/);
+   assert.equal(intro(next),intro(first),'a DSH private prompt edit does not duplicate into main');
+   const current=(await x.app.inject({url:`/v1/bots/${id}`,cookies})).json();
+   const changed=await x.app.inject({method:'PUT',url:`/v1/bots/${id}/config`,cookies,payload:{expectedRevision:current.bot.revision,name:current.bot.name,expectedUin:'91000001',config:{...current.config,delegatedCapabilities:{...current.config.delegatedCapabilities,webSearch:false,groupHistory:false},behavior:{...current.config.behavior,qzone:false}}}});
+   assert.equal(changed.statusCode,200,changed.body);assert.equal(changed.json().applied,true);
+   ctx=await x.agent.context((await x.db.query('SELECT * FROM bots WHERE id=$1',[id]))[0]);
+   await mock.call(ctx,'/message',{text:'TOOLS_CAPABILITIES_CHANGED',sender:'12345678'});
+   await wait(async()=>seen.some(body=>JSON.stringify(body).includes('TOOLS_CAPABILITIES_CHANGED')),'changed tool declaration Wire');
+   const third=seen.find(body=>JSON.stringify(body).includes('TOOLS_CAPABILITIES_CHANGED'));
+   for(const marker of ['SEARCH_TOOL_PUBLIC_INTRO','发布文字或带图说说','授权私聊及群聊历史查询','查图看图选图'])assert(!intro(third).includes(marker));
+   assert.equal(third.tools.filter((tool:any)=>tool.function.name==='dsh_delegate').length,1);
+   assert.deepEqual(third.messages.slice(0,next.messages.length),next.messages,'tool edit directly replaces its declaration, with every old message unchanged');
+   assert(!JSON.stringify(third.messages).includes('SEARCH_TOOL_PUBLIC_INTRO'),'capability introduction is never appended to Journal');
+   assert.deepEqual(third.tools.filter((tool:any)=>tool.function.name!=='dsh_delegate'),next.tools.filter((tool:any)=>tool.function.name!=='dsh_delegate'));
+   const card=await x.app.inject({method:'PUT',url:`/v1/bots/${id}/character-cards`,cookies,payload:{expectedRevision:ctx.revision,characterCards:[{id:'proof',name:'证明',kind:'custom',enabled:false,content:'CARD_OWNED_REGION'}]}});
+   assert.equal(card.statusCode,200,card.body);assert.equal(card.json().applied,true);
+   ctx=await x.agent.context((await x.db.query('SELECT * FROM bots WHERE id=$1',[id]))[0]);assert(ctx.toolsEdit&&ctx.characterCardsEdit);
+   assert.equal(await x.agent.aiFor({runtime_mode:mode}).applyTools(ctx),true,'multiple edit proofs cannot divert a tools retry into the card region');
+   assert.equal(await x.agent.aiFor({runtime_mode:mode}).applyCards(ctx),true,'the card region remains independently retryable');
+   assert.equal((await x.agent.host.inspect(group.id,'ai'))?.pid,before?.pid);
+   console.info('dsh_tool_region_wire',JSON.stringify({mode,directReplacement:true,historyUnchanged:true,copies:1,workerRestarted:false}));
+  }
   if(cardsRegion){
    const owned=(m:any)=>typeof m.content==='string'&&(m.content.startsWith('[FishBot 角色卡] ')||m.content.startsWith('[FishBot 网页 Persona 参考 v1]')||m.content.startsWith('[FishBot 上下文固定基础区 v1]')&&JSON.parse(m.content.split('\n').slice(1).join('\n')).region==='core_note');
    const toolIndex=next.messages.findIndex((m:any)=>m.role==='tool'&&m.tool_call_id==='fixture-context-read');assert.ok(toolIndex>0);assert.equal(next.messages[toolIndex-1].role,'assistant');assert.equal(next.messages[toolIndex-1].tool_calls[0].id,'fixture-context-read');
@@ -140,5 +170,5 @@ for(const region of ['persona','core_note','tools','facts','relations','expressi
    }
    console.info('card_cycle_wire',JSON.stringify({mode,region,variants:variants.length,historyPreserved:true,hotUpdateRestarted:false,recoveryTest:region==='cards'}));
   }
- }catch(error){await writeFile(path.join(root,'wire-fixture.json'),JSON.stringify(seen,null,2));console.error('Runtime evidence:',root,error);throw error;}finally{unblock();if(fixtureBotId)await x.agent.protocols.mock.stop(fixtureBotId);for(const key of [...x.agent.host.children.keys()]){const split=key.lastIndexOf(':');await x.agent.host.stop(key.slice(0,split),key.slice(split+1));}await x.app.close();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}
+ }catch(error){await writeFile(path.join(root,'wire-fixture.json'),JSON.stringify(seen,null,2));console.error('Runtime evidence:',root,error);throw error;}finally{unblock();await x.agent.dsh?.stop();if(fixtureBotId)await x.agent.protocols.mock.stop(fixtureBotId);for(const key of [...x.agent.host.children.keys()]){const split=key.lastIndexOf(':');await x.agent.host.stop(key.slice(0,split),key.slice(split+1));}await x.app.close();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}
 });

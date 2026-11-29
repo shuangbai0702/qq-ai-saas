@@ -19,7 +19,7 @@ export interface EmbeddedAgentPort {
   context(bot: any): Promise<AiRuntimeContext>;
   applyUserCards(botId: string, tenantId: string, expectedRevision: number): Promise<boolean>;
   applyUserPersona(botId: string, tenantId: string): Promise<boolean>;
-  applyUserTools(botId: string, tenantId: string): Promise<boolean>;
+  applyUserTools(botId: string, tenantId: string, expectedRevision?:number): Promise<boolean>;
 }
 
 const PROTOCOL_CAPABILITIES: Record<ProtocolKind, string[]> = {
@@ -47,7 +47,7 @@ export interface RuntimeControlPort {
   aiIpcTarget(bot: any): Promise<AiIpcTarget>;
   applyUserCards(botId: string, tenantId: string, expectedRevision: number): Promise<boolean>;
   applyUserPersona(botId: string, tenantId: string): Promise<boolean>;
-  applyUserTools(botId: string, tenantId: string): Promise<boolean>;
+  applyUserTools(botId: string, tenantId: string, expectedRevision?:number): Promise<boolean>;
   mockTransition(bot: any, body: { state: string; uin?: string }): Promise<unknown>;
 }
 
@@ -241,8 +241,8 @@ export function createEmbeddedRuntimeControl(agent: EmbeddedAgentPort): RuntimeC
     applyUserPersona(botId, tenantId) {
       return agent.applyUserPersona(botId, tenantId);
     },
-    applyUserTools(botId, tenantId) {
-      return agent.applyUserTools(botId, tenantId);
+    applyUserTools(botId, tenantId, expectedRevision) {
+      return agent.applyUserTools(botId, tenantId, expectedRevision);
     },
     async mockTransition(bot, body) {
       const adapter = agent.protocols.mock as MockProtocolPort;

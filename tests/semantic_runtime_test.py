@@ -154,7 +154,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(j.checkpoint_system_boundary(SCOPE))
         self.assertEqual(model_json(before).count(note),1)
         self.assertEqual(j.last.state['foundation_core_note']['text'],note)
-        new_system={'role':'system','content':foreground_system({'webSearch':False})}
+        new_system={'role':'system','content':foreground_system()}
         from context_protocol import persona_reference
         persona=persona_reference('tenant Persona with new authorized quote rule')
         from context_transport import READONLY_FIELDS
