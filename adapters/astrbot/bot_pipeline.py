@@ -759,7 +759,24 @@ class BotPipeline:
         from context_protocol import source
         seen=[str(o['event_id']) for m in messages if (o:=source(m)) and o['scope']==work.scope]
         with self.db:
-            self.db.executemany("UPDATE pipeline_work_inputs SET seen=1 WHERE scope=? AND event=? AND owner=? AND status='owned'",[(work.scope,e,work.event_id) for e in seen])
+            self._adopt_inputs(work,seen,seen=1)
+
+    def _adopt_inputs(self,work,events,seen=None):
+        """Transfer only selected inputs inside the caller's transaction.
+
+        Scope ownership is the execution lease, not permission to cycle every
+        deferred observation through each Work. A submitted source or explicit
+        semantic disposition proves selection; the live lease fences late calls.
+        """
+        self.db.executemany("""UPDATE pipeline_work_inputs SET owner=?,status='owned',
+          seen=CASE WHEN status<>'owned' THEN coalesce(?,0)
+            WHEN ?=1 OR seen=0 THEN coalesce(?,seen) ELSE seen END
+          WHERE scope=? AND event=? AND payload IS NOT NULL
+          AND (status IN ('pending','queued','deferred') OR status='owned' AND owner=?)
+          AND EXISTS(SELECT 1 FROM pipeline_scope_work w WHERE w.scope=pipeline_work_inputs.scope AND w.event=? AND w.runtime=?)
+          AND (status<>'owned' OR ? IS NOT NULL AND seen<>? AND (?=1 OR seen=0))""",
+          [(work.event_id,seen,seen,seen,work.scope,e,work.event_id,work.event_id,self.runtime,seen,seen,seen)
+           for e in dict.fromkeys(str(event) for event in events)])
 
     def unseen_inputs(self,work):
         return len(self.unseen_input_events(work))
@@ -782,6 +799,7 @@ class BotPipeline:
         """
         from context_protocol import source
         adopted={str(o['event_id']) for m in messages if (o:=source(m)) and o['scope']==work.scope}
+        with self.db:self._adopt_inputs(work,adopted)
         work.unadopted_at_request=self.unseen_input_events(work)-adopted
 
     def input_continuation(self,work):
@@ -794,12 +812,12 @@ class BotPipeline:
         # A review's explicit semantic coverage is provisional until the whole
         # output is confirmed; value 2 is distinct from the main-model seen set.
         with self.db:
-            self.db.executemany("UPDATE pipeline_work_inputs SET seen=2 WHERE scope=? AND owner=? AND event=? AND status='owned' AND seen=0",[(work.scope,work.event_id,str(e)) for e in events])
+            self._adopt_inputs(work,events,seen=2)
 
     def ignored_inputs(self,work,events):
         # Explicit semantic disposition, not inferred from seen/keep/silence.
         with self.db:
-            self.db.executemany("UPDATE pipeline_work_inputs SET seen=3 WHERE scope=? AND owner=? AND event=? AND status='owned' AND seen=0",[(work.scope,work.event_id,str(e)) for e in events])
+            self._adopt_inputs(work,events,seen=3)
 
     def activation_progress(self,work,passes,reason):
         with self.db:
@@ -1116,8 +1134,7 @@ class BotPipeline:
             with self.db:
                 self.db.execute("UPDATE pipeline_work_inputs SET status=CASE WHEN EXISTS (SELECT 1 FROM pipeline_events e WHERE e.scope=? AND e.subject=? AND e.event=? AND e.status IN ('sent','silent','superseded','combined') AND e.attempted=e.confirmed) THEN 'settled_duplicate' ELSE 'blocked_unknown' END WHERE scope=? AND event=? AND status IN ('pending','queued')",(scope,subject,work.event_id,scope,work.event_id))
         else:
-            self.claim_scope(work)
-            if recoverable:
+            if self.claim_scope(work) and recoverable:
                 with self.db:self.db.execute("UPDATE pipeline_work_inputs SET status='owned',owner=? WHERE scope=? AND event=? AND status IN ('pending','queued')",(work.event_id,scope,work.event_id))
                 work.on_stage=lambda name:self.execution_boundary(work,name)
         if work.ledger_owner:
@@ -1134,8 +1151,8 @@ class BotPipeline:
                 # A legacy index without its protocol payload cannot become a
                 # new model input. Keep it visibly blocked for recovery, rather
                 # than making every live Work replan forever over an empty row.
-                self.db.execute("UPDATE pipeline_work_inputs SET status='blocked_recovery',owner=NULL WHERE scope=? AND status IN ('pending','queued','deferred') AND payload IS NULL",(work.scope,))
-                self.db.execute("UPDATE pipeline_work_inputs SET status='owned',owner=?,seen=0 WHERE scope=? AND status IN ('pending','queued','deferred') AND payload IS NOT NULL",(work.event_id,work.scope))
+                self.db.execute("UPDATE pipeline_work_inputs SET status='blocked_recovery',owner=NULL WHERE scope=? AND event=? AND status IN ('pending','queued','deferred') AND payload IS NULL",(work.scope,work.event_id))
+                self._adopt_inputs(work,[work.event_id])
         if not owned:work.stop('scope_work_owned_elsewhere','blocked')
         return bool(owned)
 

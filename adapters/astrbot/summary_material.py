@@ -237,7 +237,7 @@ def remember(db,scope,materials):
                 item={**item,'reply':prior.get('reply','') or item.get('reply','')}
                 previous_size=len(previous[0].encode())
                 encoded=json.dumps(item,ensure_ascii=False,separators=(',',':'))
-                if used-previous_size+len(encoded.encode())<=MAX_STORE_BYTES:
+                if encoded!=previous[0] and used-previous_size+len(encoded.encode())<=MAX_STORE_BYTES:
                     db.execute('UPDATE memory_round_material SET material=? WHERE scope=? AND event=?',(encoded,scope,item['event']))
                     used+=len(encoded.encode())-previous_size
                 continue
