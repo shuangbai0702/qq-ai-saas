@@ -8,6 +8,19 @@ from context_protocol import JOURNAL_SCOPE,SOURCE,source,model_json,event_messag
 from journal_storage import shared_context_active as active,shared_recent as recent
 
 
+def committed_origins(st):
+    """Exact input identities already present in the current Main Journal."""
+    journal=getattr(st,'model_journals',{}).get(JOURNAL_SCOPE)
+    if journal and journal.last and not journal.retired_reason:
+        messages=journal.last.base
+    else:
+        from journal_storage import read_snapshot
+        snapshot=read_snapshot(st.db,model_json(JOURNAL_SCOPE))
+        messages=snapshot['base'] if snapshot else ()
+    return {(origin['scope'],str(origin['event_id']),str(origin['sender_id']))
+            for message in messages if (origin:=source(message))}
+
+
 def group_whitelist(cfg,group_limit=2):
     values=(cfg.get('behavior') or cfg).get('groupParticipationGroups',[])
     if not isinstance(values,list) or any(not isinstance(x,str) or not re.fullmatch(r'\d{4,20}',x) for x in values):

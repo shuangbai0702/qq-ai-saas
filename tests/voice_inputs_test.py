@@ -14,7 +14,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(db.close)
         db.executescript('''CREATE TABLE pipeline_work_inputs(scope,event,subject,created,payload,voice,seen DEFAULT 0,status DEFAULT 'queued');
           CREATE TABLE fishbot_shared_inputs(scope,event);
-          CREATE TABLE fishbot_readonly_journals(scope,version,payload,sha);''')
+          CREATE TABLE fishbot_readonly_journals(scope,version,payload,sha,state);''')
         return SimpleNamespace(db=db,slot_changed=asyncio.Event())
 
     def raw(self,st,id='1'):
@@ -22,6 +22,18 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         st.db.execute('INSERT INTO pipeline_work_inputs(scope,event,subject,created,payload) VALUES(?,?,?,?,?)',('private:123456',id,'123456',time.time(),json.dumps(raw)))
         voice.retain(st.db,'private:123456',id,raw);st.db.commit()
         return raw
+
+    async def test_retirement_fences_intermediate_preparation_updates(self):
+        from input_preparation import update
+        st=self.store();raw=self.raw(st)
+        self.assertTrue(update(st.db,'voice','private:123456','1',None,{'owner':'original','attempts':1}))
+        self.assertFalse(update(st.db,'voice','private:123456','1','other',{'attempts':2}))
+        st.db.execute('UPDATE pipeline_work_inputs SET seen=1')
+        self.assertFalse(update(st.db,'voice','private:123456','1','original',{'state':'unknown'}))
+        st.db.execute('UPDATE pipeline_work_inputs SET seen=0,payload=NULL,voice=NULL')
+        voice.retain(st.db,'private:123456','1',raw)
+        self.assertFalse(update(st.db,'voice','private:123456','1',None,{'owner':'late'}))
+        self.assertIsNone(voice.load(st.db,'private:123456','1'))
 
     async def test_pending_voice_blocks_later_text_until_observed_once(self):
         st=self.store();raw=self.raw(st);barrier=asyncio.Event();calls=[]
@@ -53,7 +65,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         scope=model_json('bot_shared')
         origin={'scope':'group:654321','event_id':'1','sender_id':'123456'}
         payload=model_json({'scope':scope,'base':[event_message(origin,[{'type':'text','text':'[QQ语音] 已提交'}])]})
-        st.db.execute('INSERT INTO fishbot_readonly_journals VALUES(?,1,?,?)',(scope,payload,hashlib.sha256(payload.encode()).hexdigest()))
+        st.db.execute('INSERT INTO fishbot_readonly_journals(scope,version,payload,sha) VALUES(?,1,?,?)',(scope,payload,hashlib.sha256(payload.encode()).hexdigest()))
         await asyncio.wait_for(voice.ready(st),1)
         self.assertEqual(st.db.execute('SELECT seen,status,voice FROM pipeline_work_inputs').fetchone(),(0,'deferred',voice_state))
         self.raw(st)
@@ -182,7 +194,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         first=asyncio.create_task(voice.prepare(st,raw,call));second=asyncio.create_task(voice.prepare(st,raw,call))
         await asyncio.sleep(0);gate.set()
         self.assertEqual(await first,await second);self.assertEqual(len(calls),1)
-        await asyncio.sleep(0);self.assertFalse(st.voice_inflight)
+        await asyncio.sleep(0);self.assertFalse(st.input_preparations)
 
     async def test_native_live_and_recovery_share_conversion_and_no_sdk_record(self):
         st=self.store();raw=self.raw(st);converted=[];released=[]

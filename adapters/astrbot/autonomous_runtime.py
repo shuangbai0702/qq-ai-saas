@@ -597,6 +597,16 @@ class AutonomousRuntime:
         return feedback
 
     async def handle(self,id,operation,data):
+        if operation=='video_input':
+            # Preprocessing borrows the retained ingress identity, not a
+            # fabricated foreground Work, tool lease or business round.
+            from video_inputs import source
+            s=self.settings.get(id)
+            if not s or self.closed:raise ValueError('stale_video_input')
+            st=self.store(id,s)
+            platform=next(p for p in self.core.platform_manager.get_insts() if p.meta().id==id)
+            return await source(st,s,data,platform.bot.call_action,
+                                lambda:self.settings.get(id) is s and not st.closing)
         if operation=='tool':
             # Execution receipts never acquire or rewrite the model Journal.
             # Their original owner may settle while compression is running.

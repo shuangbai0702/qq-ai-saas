@@ -52,5 +52,8 @@ async def drain_behavior_stores(behavior):
     from semantic_async import drain_store,settled
     async def drain_all():
         for store in list(behavior['stores'].values()):
+            preparing=tuple(getattr(store,'input_preparations',{}).values())
+            for task in preparing:task.cancel()
+            if preparing:await asyncio.gather(*preparing,return_exceptions=True)
             await drain_store(store)
     await settled(asyncio.create_task(drain_all()))

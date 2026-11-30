@@ -1,5 +1,6 @@
 {
   "groupParticipationEnabled": true,
+  "groupVideoAnalysisEnabled": false,
   "ownerContactEnabled": true,
   "quietStart": 1,
   "quietEnd": 7

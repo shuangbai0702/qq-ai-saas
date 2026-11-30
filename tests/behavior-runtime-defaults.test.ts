@@ -26,13 +26,22 @@ test('reply pacing defaults off, remains configurable and accepts zero interval'
 
 test('group, owner and quiet defaults share the runtime contract and preserve explicit overrides',()=>{
  const parsed=BotConfigSchema.parse({...defaultConfig,behavior:{}}).behavior!;
- for(const key of ['groupParticipationEnabled','ownerContactEnabled','quietStart','quietEnd'] as const){
+ for(const key of ['groupParticipationEnabled','groupVideoAnalysisEnabled','ownerContactEnabled','quietStart','quietEnd'] as const){
   assert.equal(behaviorDefaults[key],runtimeDefaults[key]);assert.equal(parsed[key],runtimeDefaults[key]);
  }
- assert.deepEqual(runtimeDefaults,{groupParticipationEnabled:true,ownerContactEnabled:true,quietStart:1,quietEnd:7});
+ assert.deepEqual(runtimeDefaults,{groupParticipationEnabled:true,groupVideoAnalysisEnabled:false,ownerContactEnabled:true,quietStart:1,quietEnd:7});
  const disabled=BotConfigSchema.parse({...defaultConfig,proactive:false,behavior:{groupParticipationEnabled:false,ownerContactEnabled:false,quietStart:0,quietEnd:0}});
  assert.equal(disabled.proactive,false);assert.equal(disabled.behavior!.groupParticipationEnabled,false);
  assert.equal(disabled.behavior!.ownerContactEnabled,false);assert.equal(disabled.behavior!.quietStart,0);assert.equal(disabled.behavior!.quietEnd,0);
+});
+
+test('group video analysis defaults off and has its own web control independent of proactive',()=>{
+ const config=BotConfigSchema.parse({...defaultConfig,proactive:false,groups:[],behavior:{}});
+ const input=(c:typeof config)=>renderToStaticMarkup(createElement(AutonomyControls,{config:c,onChange:()=>{},kind:'group'})).match(/<input[^>]*aria-label="自动分析群聊视频"[^>]*>/)?.[0];
+ assert.equal(config.behavior!.groupVideoAnalysisEnabled,false);assert.ok(input(config));assert.doesNotMatch(input(config)!,/checked=/);
+ const enabled=BotConfigSchema.parse({...config,behavior:{...config.behavior,groupVideoAnalysisEnabled:true}});
+ assert.match(input(enabled)!,/checked=/);
+ assert.equal(BotConfigSchema.parse(JSON.parse(JSON.stringify(enabled))).behavior!.groupVideoAnalysisEnabled,true);
 });
 
 test('owner contact UI remains enabled independently of proactive and explains durable task authority',async()=>{

@@ -35,6 +35,19 @@ class PurgeCompletion(unittest.TestCase):
 
     def receipt(self):return self.db.execute('SELECT checkpoint_id FROM memory_semantic_purges').fetchall()
 
+    def test_retirement_clears_original_video_and_description_with_transactional_rollback(self):
+        self.db.execute('ALTER TABLE pipeline_work_inputs ADD COLUMN voice TEXT')
+        self.db.execute('ALTER TABLE pipeline_work_inputs ADD COLUMN video TEXT')
+        for event in ('old','new'):
+            self.db.execute('INSERT INTO pipeline_work_inputs VALUES(?,?,?,?,?,?)',
+                (CHANNEL,event,'done','original video URL',None,'DSH video description'))
+        self.db.commit()
+        self.assertTrue(batch.purge(self.db,1))
+        self.assertEqual(self.db.execute('SELECT payload,video FROM pipeline_work_inputs WHERE event=?',('old',)).fetchone(),(None,None))
+        self.assertEqual(self.db.execute('SELECT payload,video FROM pipeline_work_inputs WHERE event=?',('new',)).fetchone(),('original video URL','DSH video description'))
+        self.db.rollback()
+        self.assertEqual(self.db.execute('SELECT payload,video FROM pipeline_work_inputs WHERE event=?',('old',)).fetchone(),('original video URL','DSH video description'))
+
     def test_old_retired_batch_cleans_once_and_receipt_survives_reopen(self):
         # serialize/deserialize uses real persisted SQLite bytes, without files.
         with self.db:self.assertTrue(batch.purge(self.db,1))

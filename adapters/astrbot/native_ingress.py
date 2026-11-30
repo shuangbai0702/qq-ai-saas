@@ -4,7 +4,9 @@ The original lives only in pipeline_work_inputs. Recovery uses the original
 converter directly; it already owns that same durable input.
 """
 from types import SimpleNamespace, MethodType
+import asyncio
 import inspect
+import math
 import time
 from context_protocol import sdk_ignored_message
 
@@ -63,13 +65,35 @@ def bind(platform, acquire, allowed=lambda raw: True, quiescing=lambda: False, p
     bot = getattr(platform, 'bot', None)
     if isinstance(bot, CQHttp):bind_api_connection(bot)
     original = platform.convert_message
-    async def retained(raw):
+    media_gate = asyncio.Lock()
+    media_waiters = 0
+    async def converted(raw):
         derived = await prepare(raw) if prepare else raw
         message = await original(derived)
         if message is not None:
             message.raw_message = raw
             message._hosted_ingress_retained = True
+            from video_inputs import has_video
+            observed=raw.get('time')
+            if has_video(raw) and type(observed) in (int,float) and math.isfinite(observed) and observed>0:
+                message.timestamp=observed
         return message
+
+    async def retained(raw):
+        nonlocal media_waiters
+        from video_inputs import has_video
+        from voice_inputs import has_voice
+        # Ordinary conversions keep their original path. From voice/video onward,
+        # FIFO admission prevents later text/media overtaking its preprocessing.
+        # The SDK commits the returned message synchronously before yielding.
+        if not (has_video(raw) or has_voice(raw)) and not media_waiters:return await converted(raw)
+        media_waiters += 1
+        try:
+            async with media_gate:
+                if quiescing():return None
+                return await converted(raw)
+        finally:
+            media_waiters -= 1
     platform.convert_retained_message = retained
 
     async def convert(raw):

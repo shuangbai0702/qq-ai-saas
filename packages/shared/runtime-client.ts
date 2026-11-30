@@ -7,8 +7,11 @@ export type RuntimeCall=(bot:any,operation:string,body:unknown,timeoutMs?:number
 /** Existing authenticated member IPC; model/receipt callers share one route. */
 export function runtimeClient(db:Sql):RuntimeCall{
  return async(bot,operation,body,timeoutMs=3000)=>{
-  const [current]=await db.query('SELECT runtime_mode,group_id,generation,revision FROM bots WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL',[bot.bot_id,bot.tenant_id]);
+  const [current]=await db.query('SELECT runtime_mode,group_id,generation,revision,desired_state FROM bots WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL',[bot.bot_id,bot.tenant_id]);
   if(!current||current.generation!==bot.generation)throw new Error('runtime_identity_changed');
+  // Incoming preparation may start new inference only for a running Bot.
+  // Other operations must still be able to settle an already-issued receipt.
+  if(operation==='video_input'&&current.desired_state!=='running')throw new Error('runtime_not_running');
   if(current.revision!==bot.revision){
    if(operation!=='tool'||!await allowsInFlightBaseRevision(db,bot.bot_id,bot.tenant_id,bot.revision,current.revision))throw new Error('runtime_identity_changed');
    body={...(body as Record<string,unknown>),requestRevision:bot.revision};

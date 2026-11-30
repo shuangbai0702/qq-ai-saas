@@ -40,7 +40,11 @@ class VoiceWire(Activity):
         voice=raw(101,[{'type':'record','data':{'file':'synthetic-voice.silk'}}])
         pending=asyncio.create_task(platform.convert_message(voice));await started.wait()
         text=raw(102,[{'type':'text','data':{'text':'请只回答：明天八点。'}}])
-        event=stage(await platform.convert_message(text));work=st.pipeline.bind(event,lease)
+        later=asyncio.create_task(platform.convert_message(text));await asyncio.sleep(0)
+        self.assertFalse(later.done(),'text cannot overtake unfinished native media conversion')
+        self.assertEqual(self.requests,[])
+        gate.set();stage(await pending)
+        event=stage(await later);work=st.pipeline.bind(event,lease)
         event.set_extra('_hosted_context',model_json({'identity':{'scope':work.scope,'sender_id':'12345678','self_id':'90000000','owner':False},'state':{}}))
         real=json.loads(os.environ.get('FISHBOT_VOICE_MODEL_CONFIG','null'))
         if real:
@@ -58,9 +62,7 @@ class VoiceWire(Activity):
             token=current_message_event.set(event)
             try:return await self.provider.text_chat(system_prompt='Synthetic stable persona',contexts=[],prompt=SOURCE+model_json({'scope':work.scope,'sender_id':work.subject,'event_id':work.event_id})+'\n'+event.get_message_str(),func_tool=None)
             finally:current_message_event.reset(token)
-        task=asyncio.create_task(request());await asyncio.sleep(0)
-        self.assertEqual(self.requests,[],'pool expiry cannot submit incomplete input')
-        gate.set();stage(await pending);response=await asyncio.wait_for(task,60)
+        response=await asyncio.wait_for(request(),60)
         self.assertEqual(len(calls),1);self.assertEqual(len(self.requests),1)
         wire=self.requests[0]['messages'];events=[(source(m),m) for m in wire if source(m)]
         self.assertEqual([str(origin['event_id']) for origin,m in events],['101','102'])

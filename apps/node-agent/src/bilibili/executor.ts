@@ -10,7 +10,8 @@ import {BilibiliTools} from '../../../../packages/database/bilibili-tools.js';
 import {biliOperations,biliOperationAllowed,type ToolResult} from '../../../../packages/contracts/bilibili.js';
 import {BiliAccounts} from '../../../../packages/bilibili/account-broker.js';
 import {BiliWeb,BiliError,type Credential} from '../../../../packages/bilibili/web-adapter.js';
-import {VideoEvidence,mediaReadiness,recoverMedia} from './video-evidence.js';
+import {VideoEvidence,recoverMedia} from './video-evidence.js';
+import {mediaReadiness} from '../media/resources.js';
 import {bridgeToken} from '../../../../packages/shared/tool-bridge.js';
 
 const objectId=(v:any)=>{if(typeof v==='number'&&!Number.isSafeInteger(v))throw new BiliError('write_outcome_unknown','平台返回的数字ID精度不足，不能确认或重发',true);if(!/^[0-9]+$/.test(String(v??'')))throw new BiliError('write_outcome_unknown','平台未返回有效对象ID，不能确认或重发',true);return String(v)};

@@ -13,6 +13,7 @@ import type {Sql} from '../../../packages/database/index.js';
 import {findActingAutonomyCycleDecision,findActiveBotForDsh,listActiveBotIdentitiesForDsh,listRunningBotsForDsh} from '../../../packages/database/dsh.js';
 import type {AiRuntimeContext} from '../../../packages/contracts/index.js';
 import type {BilibiliTools} from '../../../packages/database/bilibili-tools.js';
+import {withQqVideo} from './media/qq-video.js';
 
 export interface DshHostDeps {
   readonly db: Sql;
@@ -29,6 +30,7 @@ export interface DshHostDeps {
 export interface DshHostOptions {
   port?: number;
   searchMcpUrl?: string;
+  videoEvidence?: typeof withQqVideo;
 }
 
 function bearerEqual(header: string | undefined, expected: string): boolean {
@@ -41,7 +43,7 @@ import {runtimeStatus} from '../../../packages/shared/runtime-status.js';
 import {bilibiliSource} from '../../../packages/dsh/bilibili-source.js';
 // Native ESM is copied and fingerprinted by production-build.
 // @ts-ignore
-import {installedDsh,createKernel,delegateLocal,delegateVision,visionDelegation,sessionIdentity} from '../../../packages/dsh/kernel.mjs';
+import {installedDsh,createKernel,delegateLocal,delegateVision,delegateVideo,visionDelegation,sessionIdentity} from '../../../packages/dsh/kernel.mjs';
 // @ts-ignore
 import {nativeModel} from '../../../packages/dsh/native-model.mjs';
 // @ts-ignore
@@ -109,9 +111,11 @@ export class DshHost{
  private port:number;
  private searchMcpUrl:string;
  private stopping?:Promise<void>;
+ private videoEvidence:typeof withQqVideo;
  constructor(private agent:DshHostDeps,private connectSearch=mcpSource,options:DshHostOptions={}){
   this.port=options.port??24878;
   this.searchMcpUrl=options.searchMcpUrl??'https://mcp.exa.ai/mcp';
+  this.videoEvidence=options.videoEvidence??withQqVideo;
  }
  /** Cold boot only, after the canonical Agent lease is held. A failed MCP
   * connection must not leave last process's bridge hiding working native tools. */
@@ -175,6 +179,7 @@ export class DshHost{
  private async request(req:http.IncomingMessage,res:http.ServerResponse){
   if(req.url?.startsWith('/model/'))return this.modelRequest(req,res);
   if(req.url==='/tool-result')return this.toolResult(req,res);
+  if(req.url==='/incoming-video')return this.incomingVideo(req,res);
   if(this.closing||req.method!=='POST'||req.url!=='/delegate'||req.headers.origin){res.writeHead(403);res.end('{}');return}
   let task:string|undefined;let release!:()=>void;const abort=new AbortController();
   req.once('aborted',()=>abort.abort());res.once('close',()=>{if(!res.writableEnded)abort.abort()});
@@ -298,6 +303,57 @@ export class DshHost{
    }finally{this.modelRoutes.delete(task!);try{await kernel?.close()}finally{try{await adapter?.close()}finally{delete process.env[keyEnv]}}}
   }catch(error){console.error('dsh delegation failed:',redact(String(error)));if(!res.headersSent){res.writeHead(409,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'dsh_delegation_failed'}))}else res.end(JSON.stringify({type:'error',error:'dsh_delegation_failed'})+'\n')}
   finally{if(task&&release){for(const entry of this.callbacks.values())if(entry.task===task)entry.reject(Error('delegation_closed'));this.running.delete(task);release()}}
+ }
+ private async incomingVideo(req:http.IncomingMessage,res:http.ServerResponse){
+  if(this.closing||this.agent.closed||req.method!=='POST'||req.headers.origin){res.writeHead(403);res.end('{}');return}
+  const abort=new AbortController(),signal=AbortSignal.any([abort.signal,AbortSignal.timeout(140000)]);
+  req.once('aborted',()=>abort.abort());res.once('close',()=>{if(!res.writableEnded)abort.abort()});
+  let task:string|undefined,release:(()=>void)|undefined;
+  try{
+   let raw='';for await(const chunk of req){raw+=chunk;if(Buffer.byteLength(raw)>4096)throw Error('input_too_large')}
+   const body=JSON.parse(raw),fields=['botId','tenantId','generation','revision','scope','event','owner'];
+   if(Object.keys(body).length!==fields.length||fields.some(k=>!(k in body))||typeof body.botId!=='string'||typeof body.scope!=='string'||typeof body.event!=='string'||!body.event||body.event.length>512||!/^[-a-f0-9]{36}$/.test(body.owner))throw Error('invalid_video_input');
+   const stored=await findActiveBotForDsh(this.agent.db,body.botId),bot=stored?{...stored}:undefined;
+   if(!bot||bot.desired_state!=='running'||bot.tenant_id!==body.tenantId||bot.generation!==body.generation||bot.revision!==body.revision||!this.snapshots.has(bot.id)||!bearerEqual(req.headers.authorization,dshToken(this.agent.key,bot)))throw Error('stale_video_input');
+   const identity={tenantId:bot.tenant_id,botId:bot.id,scope:body.scope,delegationId:'incoming-video:'+body.owner};
+   task=String(sessionIdentity(identity));
+   if(this.closing||this.agent.closed||this.running.has(task))throw Error('video_input_unavailable');
+   const done=new Promise<void>(r=>release=r);this.running.set(task,{abort,done});
+   const rpc=runtimeClient(this.agent.db),member={bot_id:bot.id,tenant_id:bot.tenant_id,generation:bot.generation,revision:bot.revision};
+   const input={scope:body.scope,event:body.event,owner:body.owner};
+   const assertCurrent=async()=>{
+    signal.throwIfAborted();if(this.closing||this.agent.closed)throw Error('host_closing');
+    await rpc(member,'video_input',input);signal.throwIfAborted();
+   };
+   await assertCurrent();
+   const selection=await rpc(member,'video_input',{...input,resolve:true},15000);
+   await assertCurrent();
+   if(!Array.isArray(selection.sources)||!selection.sources.length||selection.sources.length>32)throw Error('invalid_video_sources');
+   const ctx=await this.agent.context(bot);await assertCurrent();
+   const keyEnv='FISHBOT_DSH_KEY_'+randomUUID().replaceAll('-',''),token=randomUUID();process.env[keyEnv]=token;
+   this.modelRoutes.set(task,{baseUrl:ctx.config.baseUrl,apiKey:ctx.apiKey,token,signal,assertCurrent});
+   try{
+    const descriptions=[];
+    for(let i=0;i<selection.sources.length;i++){
+     await assertCurrent();
+     if(typeof selection.sources[i]!=='string'){descriptions.push(null);continue}
+     try{
+      descriptions.push(await this.videoEvidence(this.agent.root,selection.sources[i],signal,async(evidence,mediaSignal)=>{
+       await assertCurrent();let adapter:any,kernel:any;
+       try{
+        adapter=await nativeModel({baseURL:`http://127.0.0.1:${this.port}/model/${task}/v1`,model:ctx.config.delegationModel||ctx.config.model,keyEnv,maxTokens:1024,images:evidence.images});
+        kernel=await createKernel({storageRoot:path.join(ctx.root,'dsh-sessions'),adapter});
+        const host={identity:{...identity,delegationId:identity.delegationId+':'+i},assertCurrent,reserveModel:async()=>({settle:async(v:any)=>console.info('dsh video model',JSON.stringify({botId:bot.id,state:v.state,usage:v.usage}))})};
+        const text=await delegateVideo(kernel,host,evidence.text,adapter.images,mediaSignal);await assertCurrent();
+        return `（${evidence.coverage}）${text}`;
+       }finally{try{await kernel?.close()}finally{await adapter?.close()}}
+      }));
+     }catch(error){await assertCurrent();console.warn('dsh incoming video failed',JSON.stringify({botId:bot.id,reason:error instanceof Error?error.name:'Error'}));descriptions.push(null)}
+    }
+    await assertCurrent();res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({descriptions}));
+   }finally{this.modelRoutes.delete(task);delete process.env[keyEnv]}
+  }catch(error){console.warn('dsh video input rejected',JSON.stringify({reason:error instanceof Error?error.name:'Error'}));if(!res.headersSent)res.writeHead(409,{'Content-Type':'application/json'});res.end('{}')}
+  finally{if(task&&release){this.running.delete(task);release()}}
  }
  private async toolResult(req:http.IncomingMessage,res:http.ServerResponse){
   if(this.closing||req.method!=='POST'||req.headers.origin){res.writeHead(403);res.end('{}');return}

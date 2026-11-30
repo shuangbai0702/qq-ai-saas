@@ -364,6 +364,8 @@ def _purge_members(db,scope,members):
               WHERE scope=? AND event=? AND status<>'owned'""",identities)
             if 'voice' in {r[1] for r in db.execute('PRAGMA table_info(pipeline_work_inputs)')}:
                 db.executemany("UPDATE pipeline_work_inputs SET voice=NULL WHERE scope=? AND event=? AND payload IS NULL",identities)
+            if 'video' in {r[1] for r in db.execute('PRAGMA table_info(pipeline_work_inputs)')}:
+                db.executemany("UPDATE pipeline_work_inputs SET video=NULL WHERE scope=? AND event=? AND payload IS NULL",identities)
         for table,(column,indexed) in semantic_sources.items():
             matching=indexed.pop((channel,identifier),[])
             if matching:

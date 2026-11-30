@@ -5,6 +5,8 @@ import {resolvePlatformModel} from '../../../packages/shared/platform-model.js';
 import {renameAtomic} from '../../../packages/shared/fs-atomic.js';
 import {FavoriteMaintenance} from './favorite-maintenance.js';
 import {DshHost} from './dsh-host.js';
+import {mediaResources} from './media/resources.js';
+import {recoverVideoProcesses,recoverMediaWorkspaces} from './media/lifecycle.js';
 import {BotConfigSchema} from '../../../packages/contracts/index.js';
 import {acquireLease} from '../../../packages/database/lease.js';
 import {observeOffline,evictionDue,offlineGrace,canResumeQQ,requiresQQLogin,qqReconnectDue} from './offline-policy.js';
@@ -172,7 +174,10 @@ export class NodeAgent {
  async begin():Promise<void>{await mkdir(this.root,{recursive:true});this.releaseLease=await acquireLease(this.root,'agent');try{await writeFile(path.join(this.root,'agent.lock'),String(process.pid));
    await this.db.query("UPDATE commands SET status='pending' WHERE status='processing'");
    await this.reconcileSharedMembers();
+   const media=await mediaResources(this.root);
+   if(process.platform==='linux'&&media.cgroupRoot)await recoverVideoProcesses(this.root,media.cgroupRoot);
    await this.bilibili.recover();
+   await recoverMediaWorkspaces(this.root);
    if(process.env.FISHBOT_DSH_ENABLED==='1'){
     const host=new DshHost(this,undefined,{port:Number(process.env.FISHBOT_DSH_PORT||24878),searchMcpUrl:process.env.FISHBOT_DSH_SEARCH_MCP_URL||'https://mcp.exa.ai/mcp'});
     try{await host.clearPreviousBridges();await host.start();this.dsh=host}catch{await host.stop();console.error('DSH unavailable; existing QQ and tools remain active')}

@@ -662,6 +662,9 @@ def install_runtime(core,settings):
         id=event.get_platform_id();st=store(id,s);group=str(event.get_group_id() or '');subject=str(event.get_sender_id());scope='group:'+group if group else 'private:'+subject
         await st.wait_compression(event)
         if not current(event):return
+        from video_inputs import ready as video_ready
+        await video_ready(st,event,lambda:current(event))
+        if not current(event):return
         if group and cfg.get('groups') and group not in cfg['groups']:
             # The retained ingress row can never bind in this scope; settle it
             # instead of leaving it to five futile recovery passes.
@@ -1670,9 +1673,12 @@ def install_runtime(core,settings):
         return completed
     async def prepare_raw_ingress(id,raw):
         from voice_inputs import prepare
+        from video_inputs import prepare as prepare_video
         lease=settings[id];st=store(id,lease)
         platform=next(p for p in core.platform_manager.get_insts() if p.meta().id==id)
-        return await prepare(st,raw,platform.bot.call_action,lambda:settings.get(id) is lease and not getattr(st,'closing',False))
+        current=lambda:settings.get(id) is lease and not getattr(st,'closing',False)
+        derived=await prepare(st,raw,platform.bot.call_action,current)
+        return await prepare_video(st,derived,lease,current)
     runtime={'manage':manage,'stores':stores,'metrics':metrics,'release':release,'close':close,'autonomous':brain.handle,'drain':brain.drain,'activity':lambda:care.status(core),'settle_work_round':settle_work_round,'retain_ingress':retain_ingress,'acquire_raw_ingress':acquire_raw_ingress}
     from model_cache import loaded_build
     runtime['build']=loaded_build()

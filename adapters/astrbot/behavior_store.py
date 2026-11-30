@@ -88,13 +88,13 @@ class BehaviorStore:
         self.compression_wakeup=False
         self.local_db_workers=set()
         self.semantic_worker=None
-        self.voice_inflight={}
+        self.input_preparations={}
         self.execution_tasks=set()
         self.closing=False
         self.storage_closed=False
 
     def conversation_pending(self):
-        if self.active or self.ingress or self.batches or self.waiting or any(s['users'] for s in self.scope_turns.values()):return True
+        if self.active or self.ingress or self.batches or self.waiting or self.input_preparations or any(s['users'] for s in self.scope_turns.values()):return True
         # Model completion releases the Writer before its owning Work has
         # necessarily settled receipts. Compression needs that whole boundary.
         if any(not task.done() and task is not asyncio.current_task() for task in self.execution_tasks):return True
@@ -210,7 +210,7 @@ class BehaviorStore:
         if self.closing:return
         self.closing=True
         self.slot_changed.set()
-        for task in tuple(self.voice_inflight.values()):task.cancel()
+        for task in tuple(self.input_preparations.values()):task.cancel()
         if self.local_db_workers:
             # Invalidate publication now, but keep storage and ownership alive
             # until the local transaction has actually stopped.

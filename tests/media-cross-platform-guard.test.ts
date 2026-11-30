@@ -2,7 +2,9 @@ import test from 'node:test';import assert from 'node:assert/strict';
 import os from 'node:os';import path from 'node:path';import {randomBytes} from 'node:crypto';
 import {mkdtemp,mkdir,writeFile,rm,readdir,utimes,readFile} from 'node:fs/promises';
 import {mediaAdmission,managedProcess} from '../apps/node-agent/src/media/lifecycle.js';
-import {VideoEvidence,mediaAvailable} from '../apps/node-agent/src/bilibili/video-evidence.js';
+import {VideoEvidence} from '../apps/node-agent/src/bilibili/video-evidence.js';
+import {mediaAvailable} from '../apps/node-agent/src/media/resources.js';
+import {withQqVideo} from '../apps/node-agent/src/media/qq-video.js';
 import {encrypt} from '../packages/shared/security.js';import {BiliWeb} from '../packages/bilibili/web-adapter.js';import {BilibiliConfigSchema} from '../packages/contracts/bilibili.js';
 
 async function guardFixture(t:any){const root=await mkdtemp(path.join(os.tmpdir(),'media-guard-'));t.after(()=>rm(root,{recursive:true,force:true}));const guard=path.join(root,'guard'),cgroup=path.join(root,'delegated');await mkdir(guard);await mkdir(cgroup);await writeFile(path.join(cgroup,'cgroup.procs'),'');return{root,guard,cgroup}}
@@ -32,6 +34,17 @@ for(const revoke of ['armed','disabled','pressure'])test(`Windows running downlo
  if(revoke==='armed')await rm(path.join(guard,'armed'));else if(revoke==='disabled')await writeFile(path.join(guard,'disabled'),'revoked');else available=575*1048576;
  await rejected;assert.deepEqual(await readdir(path.join(root,'media-tasks')),[]);
 });
+test('QQ video shares continuous Guard cancellation and removes partial media',{skip:process.platform!=='win32',timeout:10000},async t=>{
+ const{root,guard}=await guardFixture(t);t.mock.method(os,'freemem',()=>1024*1048576);await arm(guard);
+ await writeFile(path.join(root,'media-resources.json'),JSON.stringify({guardRoot:guard,ffmpeg:'unused',ffprobe:'unused'}));
+ let entered!:()=>void;const started=new Promise<void>(resolve=>entered=resolve);
+ const pending=withQqVideo(root,'https://multimedia.nt.qq.com.cn/fixture',new AbortController().signal,async()=>{throw Error('model must not be invoked')},{
+  download:async(_url,file,_budget,signal)=>{await writeFile(file,'partial');entered();await new Promise<void>((_resolve,reject)=>{if(signal.aborted)reject(signal.reason);else signal.addEventListener('abort',()=>reject(signal.reason),{once:true})})},
+ });
+ const rejected=assert.rejects(()=>pending,(e:any)=>e.code==='resource_wait');await started;
+ await writeFile(path.join(guard,'disabled'),'revoked');await rejected;assert.deepEqual(await readdir(path.join(root,'media-tasks')),[]);
+});
+
 test('Windows media Job drains a descendant after its native root exits successfully',{skip:process.platform!=='win32',timeout:20000},async t=>{
  const{root}=await guardFixture(t),marker=path.join(root,'descendant');
  const script=`const{spawn}=require('child_process');const child=spawn(process.execPath,['-e',\"require('fs').writeFileSync(process.argv[1],String(process.pid));setInterval(()=>{},1000)\",process.argv[1]],{stdio:'ignore'});child.unref();const timer=setInterval(()=>{if(require('fs').existsSync(process.argv[1])){clearInterval(timer);process.exit(0)}},10)`;
@@ -42,6 +55,6 @@ test('Windows media cancellation joins the native root and its descendant',{skip
  const{root}=await guardFixture(t),marker=path.join(root,'tree'),controller=new AbortController();
  const script=`const{spawn}=require('child_process');const child=spawn(process.execPath,['-e',\"require('fs').writeFileSync(process.argv[1],String(process.pid));setInterval(()=>{},1000)\",process.argv[1]+'.child'],{stdio:'ignore'});require('fs').writeFileSync(process.argv[1],String(process.pid));setInterval(()=>{},1000)`;
  const pending=managedProcess(process.execPath,['-e',script,marker],{cwd:root,signal:controller.signal,timeoutMs:15000}),rejected=assert.rejects(()=>pending);let pids:number[]=[];
- try{const end=Date.now()+10000;while(Date.now()<end){try{pids=[Number(await readFile(marker,'utf8')),Number(await readFile(marker+'.child','utf8'))];break}catch{await new Promise(r=>setTimeout(r,20))}}assert.equal(pids.length,2)}finally{controller.abort();await rejected}
+ try{const end=Date.now()+10000;while(Date.now()<end){try{const seen=[Number(await readFile(marker,'utf8')),Number(await readFile(marker+'.child','utf8'))];if(seen.every(pid=>Number.isSafeInteger(pid)&&pid>0)){pids=seen;break}}catch{}await new Promise(r=>setTimeout(r,20))}assert.equal(pids.length,2)}finally{controller.abort();await rejected}
  for(const pid of pids){assert.ok(pid);assert.throws(()=>process.kill(pid,0))}
 });

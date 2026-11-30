@@ -141,6 +141,7 @@ async def resume_scope_input(core,id,lease,store,settings):
     if getattr(store,'ingress',0):return False
     writer=getattr(getattr(store,'model_writer',None),'owner',None)
     voice_waiting=bool(writer and getattr(writer,'_hosted_voice_waiting',False))
+    video_waiting=False
     queue=getattr(core,'event_queue',None)
     if queue is not None and queue.qsize()>0:
         # The shared SDK queue contains other members too. Only this member's
@@ -149,7 +150,9 @@ async def resume_scope_input(core,id,lease,store,settings):
         entries=getattr(queue,'_queue',None)
         if entries is None or any(not callable(getattr(event,'get_platform_id',None)) or event.get_platform_id()==id for event in entries):return False
     for task,event in getattr(getattr(core,'event_bus',None),'_pending_tasks',{}).items():
-        if not task.done() and event.get_platform_id()==id and not (voice_waiting and task is writer):return False
+        if not task.done() and event.get_platform_id()==id:
+            if getattr(task,'_hosted_video_waiting',False):video_waiting=True
+            elif not (voice_waiting and task is writer):return False
     from input_reconciliation import reconcile
     reconcile(store.db,store.reflection)
     # Protocol redelivery may already have a terminal original Work. Reconcile
@@ -173,12 +176,12 @@ async def resume_scope_input(core,id,lease,store,settings):
         store.db.execute("""UPDATE pipeline_work_inputs AS i SET retry_count=coalesce(retry_count,0)+1,
           status=CASE WHEN coalesce(retry_count,0)>=4 THEN 'blocked_recovery' ELSE 'pending' END
           WHERE i.status='queued' AND coalesce(i.retry_at,0)<?
-          AND (NOT EXISTS (SELECT 1 FROM pipeline_scope_work w WHERE w.scope=i.scope) OR i.voice IS NOT NULL)
+          AND (NOT EXISTS (SELECT 1 FROM pipeline_scope_work w WHERE w.scope=i.scope) OR i.voice IS NOT NULL OR i.video IS NOT NULL)
           AND NOT EXISTS (SELECT 1 FROM pipeline_events e WHERE e.scope=i.scope AND e.subject=i.subject AND e.event=i.event)""",(time.time(),))
         for failed_scope,failed_event,count in store.db.execute("SELECT scope,min(event),max(retry_count) FROM pipeline_work_inputs WHERE status='blocked_recovery' GROUP BY scope").fetchall():
             store.reflection.checkpoint_issue('bot_shared',0,'input_recovery:'+failed_scope+':'+failed_event,{'scope':failed_scope,'event':failed_event,'reason':'ingress_not_accepted','state':'blocked_recovery','retry_count':count,'external_replay':False})
     boundary=getattr(store,'compression_boundary',None)
-    row=store.db.execute("SELECT scope,event,payload,observed_at,retry_count FROM pipeline_work_inputs i WHERE status='pending' AND coalesce(retry_at,0)<=? AND (? IS NULL OR i.rowid<=?) AND (NOT EXISTS (SELECT 1 FROM pipeline_scope_work w WHERE w.scope=i.scope) OR (? AND i.voice IS NOT NULL)) ORDER BY created,rowid LIMIT 1",(time.time(),boundary,boundary,voice_waiting)).fetchone()
+    row=store.db.execute("SELECT scope,event,payload,observed_at,retry_count FROM pipeline_work_inputs i WHERE status='pending' AND coalesce(retry_at,0)<=? AND (? IS NULL OR i.rowid<=?) AND (NOT EXISTS (SELECT 1 FROM pipeline_scope_work w WHERE w.scope=i.scope) OR (? AND (i.voice IS NOT NULL OR i.video IS NOT NULL))) ORDER BY created,rowid LIMIT 1",(time.time(),boundary,boundary,voice_waiting or video_waiting)).fetchone()
     if not row:return False
     scope,event_id,payload,observed_at,retries=row
     binding=store.db.execute('SELECT identity,payload_sha,addressed_self FROM pipeline_work_inputs WHERE scope=? AND event=?',(scope,event_id)).fetchone()
@@ -211,7 +214,9 @@ async def resume_scope_input(core,id,lease,store,settings):
     try:
         raw=Event.from_payload(json.loads(payload));convert_retained=getattr(platform,'convert_retained_message',None) or platform.convert_message
         from voice_inputs import has_voice,HARD_TIMEOUT
-        message=await asyncio.wait_for(convert_retained(raw),HARD_TIMEOUT+5 if has_voice(raw) else 5)
+        from video_inputs import has_video,HARD_TIMEOUT as VIDEO_TIMEOUT
+        timeout=5+(HARD_TIMEOUT if has_voice(raw) else 0)+(VIDEO_TIMEOUT if has_video(raw) else 0)
+        message=await asyncio.wait_for(convert_retained(raw),timeout)
         if message is None or settings.get(id) is not lease:raise RuntimeError('scope_resume_stale')
         # The SDK conversion stamps replay time. Reuse the first trusted
         # observation instead; redelivery must not change protocol identity.

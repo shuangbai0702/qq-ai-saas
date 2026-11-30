@@ -172,7 +172,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         for name,raw in [('poke',{'post_type':'notice','notice_type':'notify','sub_type':'poke'}),('recall',{'post_type':'notice','notice_type':'group_recall'}),('chat',{'post_type':'message','message':'hello'})]:
             self.db.execute("INSERT INTO pipeline_work_inputs(scope,event,subject,payload,status,created) VALUES('private:12345',?,'12345',?,'pending',?)",(name,json.dumps(raw),time.time()))
         self.db.execute("INSERT INTO pipeline_work_inputs(scope,event,subject,payload,status,created) VALUES('private:12345','uncertain','12345',?,'blocked_unknown',?)",(json.dumps({'post_type':'notice','notice_type':'notify','sub_type':'poke'}),time.time()))
-        self.p.retire_transport_notifications()
+        self.p.retire_ignored_inputs()
         rows=dict(self.db.execute('SELECT event,status FROM pipeline_work_inputs'))
         self.assertEqual(rows,{'poke':'settled_notification','recall':'settled_notification','chat':'pending','uncertain':'blocked_unknown'})
         self.assertEqual(self.db.execute("SELECT count(*) FROM pipeline_work_inputs WHERE event IN ('poke','recall') AND payload IS NOT NULL").fetchone()[0],0)

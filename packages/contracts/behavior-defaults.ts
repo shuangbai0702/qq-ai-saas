@@ -6,6 +6,7 @@ export const behaviorDefaults={
  qqFavoriteSaveEnabled:true,
  quoteReplyEnabled:true,
  groupParticipationEnabled:runtimeDefaults.groupParticipationEnabled,
+ groupVideoAnalysisEnabled:runtimeDefaults.groupVideoAnalysisEnabled,
  groupParticipationGroups:[],
  groupParticipationIntervalMinutes:10,
  groupParticipationStyle:'active' as const,
