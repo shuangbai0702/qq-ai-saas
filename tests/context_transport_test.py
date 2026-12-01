@@ -316,10 +316,10 @@ class Wiring(unittest.IsolatedAsyncioTestCase):
             from astrbot.core.provider.sources.openai_source import ProviderOpenAIOfficial
             # Runtime wraps SDK class methods process-wide; this fixture must
             # restore them before another real HTTP test uses the SDK.
-            for method in ('_prepare_chat_payload','_apply_provider_specific_request_overrides','_handle_api_error','text_chat','text_chat_stream'):
+            for method in ('_prepare_chat_payload','_resolve_image_part','_apply_provider_specific_request_overrides','_handle_api_error','text_chat','text_chat_stream'):
                 self.addCleanup(setattr,ProviderOpenAIOfficial,method,getattr(ProviderOpenAIOfficial,method))
-            async def prepare(self,*args,**kwargs):
-                messages=copy.deepcopy(kwargs['contexts']);return {'messages':messages,'model':'fixture'},messages
+            async def prepare(self,prompt=None,contexts=None,system_prompt=None,model=None,**kwargs):
+                messages=copy.deepcopy(contexts);return {'messages':messages,'model':'fixture'},messages
             ProviderOpenAIOfficial._prepare_chat_payload=prepare
             control={}
             async def fake_chat(self,prompt=None,contexts=None,system_prompt=None,request_max_retries=0):
@@ -379,6 +379,7 @@ class Wiring(unittest.IsolatedAsyncioTestCase):
                     from context_protocol import READONLY_CURRENT,model_json
                     from readonly_journal import ReadonlyJournal
                     provider=NS(_sanitize_assistant_messages=lambda payload:ProviderOpenAIOfficial._sanitize_assistant_messages(payload));provider._prepare_chat_payload=lambda **kw:ProviderOpenAIOfficial._prepare_chat_payload(provider,**kw)
+                    provider._ensure_message_to_dicts=lambda messages:ProviderOpenAIOfficial._ensure_message_to_dicts(provider,messages)
                     control.update(event=event,runtime=runtime,settings=settings)
                     def packet(value):return {'role':'user','content':READONLY_CURRENT+'\n'+model_json({'recent_messages':[value]})}
                     def live_event():return {'role':'user','content':EVENT_CONTEXT_CURRENT+'\n'+model_json({'authority':{'identity':{'sender_id':'12345678'}},'policy':'fixed policy','currentGuidance':'current guidance','meaning':'platform event data'})}

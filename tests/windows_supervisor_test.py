@@ -20,6 +20,20 @@ supervisor=importlib.util.module_from_spec(spec);spec.loader.exec_module(supervi
 
 
 class Authority(unittest.TestCase):
+    def test_crash_receipt_and_restart_survive_diagnostic_write_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);service=supervisor.Service('agent',[],root,{},root,root,10)
+            for unavailable in (False,True):
+                process=Mock(pid=123);process.poll.return_value=134
+                job=Mock();service.process,service.job=process,job;service.created=42
+                with patch.object(supervisor,'atomic',side_effect=OSError('full disk') if unavailable else None) as save:
+                    self.assertTrue(service.reap(100))
+                self.assertEqual(save.call_args.args[1]['exitCode'],134)
+                self.assertEqual(save.call_args.args[1]['created'],42)
+                job.terminate.assert_called_once();job.close.assert_called_once()
+                self.assertIsNone(service.process);self.assertEqual(service.next,110)
+                self.assertFalse(service.reap(111))
+
     def test_log_rotation_keeps_bounded_history_and_redacts_every_segment(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);service=supervisor.Service('control-api',[],root,{'API_KEY':'private-log-secret'},root,root)

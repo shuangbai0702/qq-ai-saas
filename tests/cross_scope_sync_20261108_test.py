@@ -86,12 +86,14 @@ class Sync(unittest.TestCase):
         put(self.db,self.private,'send','outgoing',{'receipt':'unknown','message_ids':[]});self.db.commit()
         self.assertFalse(any(r['role']=='self' for r in self.context()['recent_cross_session_messages']))
     def test_facts_shared_correction_and_forget_preserved(self):
+        from person_memory import profile
         self.store.observe(self.private,self.owner,'记住：饮料=绿茶','f',self.now)
-        self.assertEqual(self.context()['memory_foundation']['facts'][0]['value'],'绿茶')
+        self.assertEqual(profile(self.db,self.group,self.owner)['facts'][0]['value'],'绿茶')
         self.store.observe(self.other,self.owner,'更正记忆：饮料=红茶','c',self.now+1)
-        self.assertEqual(self.context()['memory_foundation']['facts'][0]['value'],'红茶')
+        self.assertEqual(profile(self.db,self.group,self.owner)['facts'][0]['value'],'红茶')
         self.store.observe(self.private,self.owner,'忘记：饮料','x',self.now+2)
-        self.assertEqual(self.context()['memory_foundation']['facts'],[])
+        self.assertEqual(profile(self.db,self.group,self.owner)['facts'],[])
+        self.assertEqual(self.context()['memory_foundation']['facts'],[],'person views must not be duplicated in each scope foundation')
         self.assertNotIn('facts',self.context()['state'])
     def test_summaries_keep_real_participation(self):
         a=self.db.execute('INSERT INTO memory_summaries(scope,text,sources,updated) VALUES(?,?,?,?)',(self.private,'private fixture','[]',self.now)).lastrowid
@@ -111,10 +113,12 @@ class Sync(unittest.TestCase):
         _,error=ag.apply_update(self.db,'cancel','静默要求0',self.owner,[self.owner,'bot'],self.private,'0',expected_revision=2)
         self.assertFalse(error);self.db.commit();self.assertNotEqual(before,decision_version(self.db,self.group))
         self.assertEqual(ag.context_view(self.db,self.group,owner=self.owner)[0]['status'],'canceled')
-    def test_live_agreements_not_hidden_by_eight_row_limit(self):
-        for n in range(12):self.propose(n)
+    def test_every_allowed_live_agreement_is_visible_and_sixth_is_rejected(self):
+        for n in range(5):self.propose(n)
         rows=ag.context_view(self.db,self.group,owner=self.owner)
-        self.assertEqual(len(rows),12);self.assertTrue(all(r['status']=='accepted' for r in rows))
+        self.assertEqual(len(rows),5);self.assertTrue(all(r['status']=='accepted' for r in rows))
+        _,error=ag.apply_update(self.db,'propose','第六个',self.owner,[self.owner,'bot'],self.private,'six',cfg=self.cfg)
+        self.assertEqual(error,'agreement_slots_full')
     def test_owner_pair_enforced_and_legacy_not_promoted(self):
         _,error=ag.apply_update(self.db,'propose','test agreement',self.peer,[self.peer,'bot'],'private:'+self.peer,'p',cfg=self.cfg)
         self.assertEqual(error,'owner_agreement_required')

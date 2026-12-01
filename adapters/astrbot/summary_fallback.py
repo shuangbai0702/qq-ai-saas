@@ -41,6 +41,20 @@ def context(db,scope,rows):
             discarded.append({'event':row[2],'source_scope':channel,'sender_ids':[],
                               'missing':'incomplete_original','available_text':[],
                               'available_reply':[],'available_observations':[],'images':[]})
+    if scope=='bot_shared' and rows:
+        from context_protocol import model_json
+        from input_reconciliation import checkpoint_inputs
+        tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        known=set(materials)|{item['event'] for item in discarded}
+        for channel,event,subject,_,_,_,_ in checkpoint_inputs(db,tables,rows[-1][5]):
+            identifier=model_json([channel,str(event)])
+            if identifier in known:continue
+            # The deadline path does not claim to have read these originals.
+            # Their existing source/receipt fences and CAS still own cleanup.
+            discarded.append({'event':identifier,'source_scope':channel,'sender_ids':[subject] if subject else [],
+                              'missing':'incomplete_original','available_text':[],
+                              'available_reply':[],'available_observations':[],'images':[]})
+            known.add(identifier)
     return {'previous_products':[],'previous_dependency':None,'legacy_product_ids':[],
             'payload':[],'author_payload':[],'before':None,'materials':materials,
             'learning_batches':[],'learning_epoch':None,'prior_claims':[],

@@ -31,6 +31,50 @@ class RuntimeTests(unittest.TestCase):
         p=Prepared(1,None,copy.deepcopy(self.base),copy.deepcopy(self.base),state,1,time.time(),'initial')
         self.assertTrue(journal.commit(p));self.st.model_journals[SCOPE]=journal
     def tearDown(self):self.st.close();self.temp.cleanup()
+    def test_persona_duplicate_retires_with_licensed_batch_and_surviving_history_is_exact(self):
+        from context_protocol import persona_reference
+        journal=self.st.model_journals[SCOPE];persona='configured persona'
+        head=[self.base[0],persona_reference(persona),persona_reference(persona+'\nSDK receipt rules')]
+        with self.st.db:
+            journal.serial+=1
+            original=head+copy.deepcopy(self.base[1:])
+            self.assertTrue(journal.commit(Prepared(journal.serial,None,original,copy.deepcopy(original),{},1,time.time(),'fixture')))
+        before=copy.deepcopy(journal.last.wire)
+        contract=self.st.system_contract
+        contract.reserve(before,None,'fixture',time.time(),scope=SCOPE)
+        from web_base import checkpoint_persona
+        from context_protocol import SystemContractViolation,system_vector_sha
+        self.st.db.execute('BEGIN IMMEDIATE')
+        with self.assertRaises(SystemContractViolation):contract.adopt_checkpoint_persona(before,checkpoint_persona(before,persona),persona,SCOPE,1)
+        self.st.db.rollback()
+        result=finish_semantic_batches(self.st,{'_persona':persona},SCOPE)
+        self.assertEqual((result['retired'],result['pending']),(1,0),result)
+        self.assertEqual(journal.last.base[:3],[head[0],head[1],persona_reference('SDK receipt rules')])
+        self.assertEqual(journal.last.base[3:],[self.base[-1]])
+        self.assertEqual(json.loads(before[2]['content'].split('\n',1)[1])['persona'],persona+'\nSDK receipt rules')
+        self.assertEqual(ReadonlyJournal(self.st.db,SCOPE).last.wire,journal.last.wire)
+        self.assertEqual(contract.scope_sha(SCOPE),system_vector_sha(journal.last.wire))
+        self.assertFalse(contract.reserve(journal.last.wire,None,'after',time.time(),scope=SCOPE)['changed'])
+
+    def test_persona_normalization_and_contract_rollback_with_batch_cleanup(self):
+        from context_protocol import persona_reference
+        from unittest.mock import patch
+        db=self.st.db;journal=self.st.model_journals[SCOPE];persona='configured persona'
+        original=[self.base[0],persona_reference(persona),persona_reference(persona+'\nSDK rules'),*self.base[1:]]
+        journal.serial+=1
+        self.assertTrue(journal.commit(Prepared(journal.serial,None,original,copy.deepcopy(original),{},1,time.time(),'fixture')))
+        self.st.system_contract.reserve(original,None,'fixture',time.time(),scope=SCOPE)
+        before=db.execute('SELECT payload,sha FROM fishbot_readonly_journals').fetchall();baseline=self.st.system_contract.scope_sha(SCOPE)
+        purge=__import__('semantic_batch').purge
+        def fail(db,*args,**kwargs):
+            if not kwargs.get('preview'):raise ValueError('fixture cleanup failure')
+            return purge(db,*args,**kwargs)
+        with patch('semantic_batch.purge',side_effect=fail):result=finish_semantic_batches(self.st,{'_persona':persona},SCOPE)
+        self.assertEqual(result['pending'],1);self.assertEqual(result['retired'],0)
+        self.assertEqual(db.execute('SELECT payload,sha FROM fishbot_readonly_journals').fetchall(),before)
+        self.assertEqual(self.st.system_contract.scope_sha(SCOPE),baseline)
+        self.assertEqual(journal.last.wire,original)
+
     def test_missing_purge_receipt_remains_pending_without_open_issue(self):
         db=self.st.db
         db.execute("UPDATE memory_semantic_batches SET state='retired'")

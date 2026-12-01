@@ -58,23 +58,48 @@ export class BilibiliExecutor {
   this.mediaReady=this.mediaStatus.ready;await writeFile(path.join(this.root,'media-status.json'),JSON.stringify({at:Date.now(),checkedAt:this.mediaCheckAt,...this.mediaStatus}),{mode:0o600});
   const [cooldown]=await this.db.query("SELECT until_at FROM tool_service_cooldowns WHERE service='bilibili' AND until_at>now()");
   const bots=await this.db.query("SELECT b.id,b.tenant_id,b.generation,b.revision,b.desired_state,b.health,i.token,s.revision AS settings_revision,s.config,(s.model_secret IS NOT NULL) AS has_model_key,a.uid,a.state AS account_state,a.refresh_state FROM bots b JOIN instances i ON i.bot_id=b.id LEFT JOIN bilibili_settings s ON s.bot_id=b.id AND s.tenant_id=b.tenant_id LEFT JOIN bilibili_accounts a ON a.bot_id=b.id AND a.tenant_id=b.tenant_id WHERE b.deleted_at IS NULL AND (s.bot_id IS NOT NULL OR b.desired_state='running')");
+  const members=new Set(bots.map(b=>b.id));
+  for(const id of this.snapshots.keys())if(!members.has(id))this.snapshots.delete(id);
+  for(const id of this.queueRetry.keys())if(!members.has(id))this.queueRetry.delete(id);
   for(const b of bots){
    if(this.stopped||signal?.aborted)return;
    let stage='pending';
    try{
     b.config??={enabled:false,scopes:[],allowAutonomous:false};
     const available=runtimeStatus(b).online&&runtimeStatus(b).aiReady;
-    const pending=available?await this.repo.pending(b):[];
-    stage='budget';if(available)await this.repo.reconcileBudgets(b);
-    if(this.stopped||signal?.aborted)return;
-    stage='completion_wake';
-    for(const job of pending.filter(j=>j.authority==='autonomous'&&j.operation==='analyze'&&j.completion_state==='pending'&&j.generation===b.generation&&j.config_revision===b.revision&&j.settings_revision===b.settings_revision)){
-     await this.db.query("INSERT INTO autonomy_wakes(bot_id,tenant_id,dedupe_key,epoch,due_at,reason) SELECT bot_id,tenant_id,$3,epoch,now(),'tool-completed' FROM autonomy_settings WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$4 AND config->>'mode'='active' ON CONFLICT(bot_id,dedupe_key) DO NOTHING",[b.id,b.tenant_id,'bilibili:'+job.id,job.mode_epoch]);
+    let pending:any[]|undefined;
+    const identity=JSON.stringify([b.generation,b.revision,b.settings_revision]);
+    const retry=this.queueRetry.get(b.id);
+    if(available&&(!retry||retry.identity!==identity||Date.now()>=retry.next)){
+     try{
+      pending=await this.repo.pending(b);
+      if(this.stopped||signal?.aborted)return;
+      this.queueRetry.delete(b.id);
+     }catch(error){
+      if(this.stopped||signal?.aborted)return;
+      const failures=retry?.identity===identity?Math.min(retry.failures+1,6):1;
+      this.queueRetry.set(b.id,{identity,failures,next:Date.now()+Math.min(60000,3000*2**(failures-1))});
+      this.failure(stage,error,b.id);
+     }
+    }
+    // Queue reachability cannot veto a configuration-owned declaration.
+    // Unknown is distinct from an empty queue: the runtime can still reconcile
+    // a completion through its existing authenticated claim path.
+    if(pending){
+     try{
+      stage='budget';await this.repo.reconcileBudgets(b);
+      if(this.stopped||signal?.aborted)return;
+      stage='completion_wake';
+      for(const job of pending.filter(j=>j.authority==='autonomous'&&j.operation==='analyze'&&j.completion_state==='pending'&&j.generation===b.generation&&j.config_revision===b.revision&&j.settings_revision===b.settings_revision)){
+       await this.db.query("INSERT INTO autonomy_wakes(bot_id,tenant_id,dedupe_key,epoch,due_at,reason) SELECT bot_id,tenant_id,$3,epoch,now(),'tool-completed' FROM autonomy_settings WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$4 AND config->>'mode'='active' ON CONFLICT(bot_id,dedupe_key) DO NOTHING",[b.id,b.tenant_id,'bilibili:'+job.id,job.mode_epoch]);
+       if(this.stopped||signal?.aborted)return;
+      }
+     }catch(error){if(this.stopped||signal?.aborted)return;this.failure(stage,error,b.id)}
     }
     if(this.stopped||signal?.aborted)return;
     stage='bridge';const root=path.join(this.root,'bots',b.id,'ai');await mkdir(root,{recursive:true});
     if(this.stopped||signal?.aborted)return;
-    const value=JSON.stringify({version:1,botId:b.id,generation:b.generation,revision:b.revision,settingsRevision:b.settings_revision,allowAutonomous:b.config.allowAutonomous,hasCompletions:pending.some(j=>j.authority==='foreground'&&['pending','claimed'].includes(j.completion_state)),cooldownUntil:cooldown?.until_at??null,url:process.env.FISHBOT_TOOL_API_URL||'http://127.0.0.1:8787',token:bridgeToken(this.key,b.id,b.generation,b.revision),operations:this.catalog(b)});
+    const value=JSON.stringify({version:1,botId:b.id,generation:b.generation,revision:b.revision,settingsRevision:b.settings_revision,allowAutonomous:b.config.allowAutonomous,hasCompletions:pending?.some(j=>j.authority==='foreground'&&['pending','claimed'].includes(j.completion_state))??null,cooldownUntil:cooldown?.until_at??null,url:process.env.FISHBOT_TOOL_API_URL||'http://127.0.0.1:8787',token:bridgeToken(this.key,b.id,b.generation,b.revision),operations:this.catalog(b)});
     const file=path.join(root,'bilibili-bridge.json');
     // Only changed snapshots are replaced; idle tick does not churn files.
     if(this.snapshots.get(b.id)===value)continue;await atomicJson(file,JSON.parse(value));this.snapshots.set(b.id,value);
@@ -83,6 +108,7 @@ export class BilibiliExecutor {
  }
  private mediaCheckAt=0;private mediaStatus:Awaited<ReturnType<typeof mediaReadiness>>={ready:false,code:'unchecked',reason:'媒体依赖尚未核实',asrConfigured:false};
  private snapshots=new Map<string,string>();
+ private queueRetry=new Map<string,{identity:string;failures:number;next:number}>();
  // A declaration describes configured capabilities, not momentary account or
  // media readiness. Admission/execution retain their live access validation.
  catalog(b:any){return Object.entries(biliOperations).filter(([name])=>biliOperationAllowed(b.config,name)).map(([name,op])=>({operation:name,description:op.description,delegation:op.delegation,write:op.write,scope:op.scope,args:op.args.toJSONSchema?.()??{},status:'available_to_attempt',verification:'not_account_verified'}))}

@@ -321,7 +321,8 @@ from memory_policy import IMPRESSION_CHARS
 def apply_summary_relations(db,scope,cfg,data,memory_state,people,now,audit=None):
     """Relationship-owned semantic updates preserve protocol activity."""
     import math
-    from memory_scope import memory_version,safe_memory_text as _safe_memory_text
+    from memory_scope import memory_version
+    from memory_policy import safe as _safe_memory_text
     def reject(category,index,reason):
         if audit:audit.mark(category,index,'rejected',reason)
     saved=0

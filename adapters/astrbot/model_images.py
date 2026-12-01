@@ -1,7 +1,24 @@
 """Bounded model copies with trusted ownership records for batch originals."""
-import asyncio,base64,io,json,os,re,tempfile,warnings
+import asyncio,base64,io,json,os,re,tempfile,time,warnings
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from image_codec import POLICY,MAX_EDGE,target_edge,limit_data_url,_limited,_run_codec
+
+_preparation_deadline=ContextVar('fishbot_image_preparation_deadline',default=None)
+
+
+@contextmanager
+def preparation_budget(seconds=20):
+    deadline=time.monotonic()+seconds;previous=_preparation_deadline.get()
+    token=_preparation_deadline.set(min(previous,deadline) if previous is not None else deadline)
+    try:yield
+    finally:_preparation_deadline.reset(token)
+
+
+def preparation_remaining():
+    deadline=_preparation_deadline.get()
+    return None if deadline is None else max(0,deadline-time.monotonic())
 
 
 def request_memo(event):

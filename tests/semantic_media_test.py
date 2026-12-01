@@ -320,6 +320,14 @@ class ProtocolOwnership(unittest.IsolatedAsyncioTestCase):
         await self.bind();self.event.bot.get_image.assert_awaited_once_with(file='inbound-image-id')
         self.assertEqual(self.release()['deleted'],1);self.assertFalse(self.file.exists())
 
+    async def test_failed_protocol_lookup_is_not_repeated_by_tool_continuations(self):
+        self.event.bot.get_image.side_effect=TimeoutError
+        await media.collect_protocol_originals(self.event,lambda:True)
+        await media.collect_protocol_originals(self.event,lambda:True)
+        self.event.bot.get_image.assert_awaited_once()
+        self.assertEqual(self.extras['_hosted_media_protocol_issues'][0]['reason'],'TimeoutError')
+        self.assertTrue(self.file.exists())
+
     async def test_llbot_account_image_uses_same_owned_retirement_path(self):
         self.file=self.root/'llbot/qq/profile/123456/nt_qq/nt_data/Pic/original.png'
         self.file.parent.mkdir(parents=True);self.file.write_bytes(self.bytes)

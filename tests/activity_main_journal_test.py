@@ -30,7 +30,7 @@ class Activity(unittest.IsolatedAsyncioTestCase):
         from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
         from astrbot.core.pipeline.process_stage.method.agent_sub_stages.internal import InternalAgentSubStage
         from aiocqhttp import CQHttp
-        targets={ProviderOpenAIOfficial:['text_chat','text_chat_stream','_prepare_chat_payload','_apply_provider_specific_request_overrides','_handle_api_error'],
+        targets={ProviderOpenAIOfficial:['text_chat','text_chat_stream','_prepare_chat_payload','_resolve_image_part','_apply_provider_specific_request_overrides','_handle_api_error'],
                  PipelineScheduler:['execute'],WakingCheckStage:['process'],AiocqhttpAdapter:['commit_event','send_by_session'],
                  AiocqhttpMessageEvent:['_dispatch_send','send'],ToolLoopAgentRunner:['reset'],InternalAgentSubStage:['_save_to_history'],CQHttp:['call_action']}
         self.sdk_hooks=[(owner,name,owner.__dict__.get(name)) for owner,names in targets.items() for name in names]
@@ -263,6 +263,11 @@ class Activity(unittest.IsolatedAsyncioTestCase):
         original=[{'role':'system','content':'Synthetic stable persona'},
                   {'role':'user','content':SOURCE+model_json({'scope':scope,'sender_id':'12345678','event_id':'human-before-activation'})+'\nRemember our exact ongoing conversation'},
                   {'role':'assistant','content':'The same main conversation remains here.'}]
+        import base64,io
+        from PIL import Image
+        image=io.BytesIO();Image.new('RGB',(3,2),'blue').save(image,format='PNG')
+        historical_image='data:image/png;base64,'+base64.b64encode(image.getvalue()).decode()
+        original[1]['content']=[{'type':'text','text':original[1]['content']},{'type':'image_url','image_url':{'url':historical_image,'detail':'low'}}]
         journal=ReadonlyJournal(self.st.db,main);journal.serial=1
         prior_packet={'role':'user','content':EVENT_CONTEXT_CURRENT+'\n'+model_json({'authority':{'identity':{'scope':scope}},'policy':{},'currentGuidance':'Prior private conversation','meaning':'Trusted prior platform data'})}
         prior_state={'memory_foundation':{'conversation_summaries':[]}}
@@ -293,10 +298,12 @@ class Activity(unittest.IsolatedAsyncioTestCase):
         event.set_extra('_hosted_main_journal_scope',scope)  # A delivery key cannot replace the main Journal.
         token=current_message_event.set(event)
         try:
-            await self.provider.text_chat(system_prompt='Synthetic stable persona',contexts=copy.deepcopy(original[1:]),
-                prompt=SOURCE+model_json({'scope':scope,'sender_id':'12345678','event_id':work.event_id})+'\nContinue our conversation')
+            with patch.object(self.provider,'_materialize_context_image_parts',side_effect=AssertionError('SDK must never resolve its competing historical image copy')):
+                await self.provider.text_chat(system_prompt='Synthetic stable persona',contexts=copy.deepcopy(original[1:]),
+                    prompt=SOURCE+model_json({'scope':scope,'sender_id':'12345678','event_id':work.event_id})+'\nContinue our conversation')
         finally:current_message_event.reset(token)
         self.assertEqual(self.requests[-1]['messages'][:len(saved)],saved)
+        self.assertEqual(model_json(self.requests[-1]['messages']).count(historical_image),1)
         self.assertEqual(event.get_extra('_hosted_journal_scope'),'bot_shared')
         self.assertEqual(set(self.st.model_journals),{'bot_shared'})
         human_policy=json.loads(self.st.model_journals[main].last.authority['content'].split('\n',1)[1])['policy']
@@ -313,6 +320,18 @@ class Activity(unittest.IsolatedAsyncioTestCase):
         suffix=model_json(self.requests[-1]['messages'][len(saved):])
         self.assertNotIn(human_policy,suffix)
         self.assertEqual(self.st.db.execute('SELECT count(*) FROM memory_rounds').fetchone()[0],1)
+
+    async def test_new_sdk_image_timeout_is_explicit_and_cancels_only_its_resolver(self):
+        from model_images import preparation_budget,preparation_remaining
+        canceled=asyncio.Event()
+        async def stalled(*args,**kwargs):
+            try:await asyncio.Event().wait()
+            finally:canceled.set()
+        with patch('astrbot.core.provider.sources.openai_source.resolve_media_ref_to_base64_data',stalled):
+            with preparation_budget(.01):
+                part=await self.provider._resolve_image_part('https://fixture.invalid/new-image.png')
+        self.assertEqual(part['type'],'text');self.assertIn('超时',part['text'])
+        self.assertTrue(canceled.is_set());self.assertIsNone(preparation_remaining())
 
     async def test_other_modes_count_only_real_dialogue(self):
         identifier='service-dialogue';scope='private:12345678'

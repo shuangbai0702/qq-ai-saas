@@ -394,6 +394,28 @@ class SemanticProviderWire(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(p.get('type') == 'image_url' for m in final
                              if isinstance(m.get('content'), list) for p in m['content']))
 
+    async def test_checkpoint_persona_dedup_matches_actual_sdk_http_and_system_contract(self):
+        import time
+        from dataclasses import replace
+        from context_protocol import persona_reference,system_vector_sha,model_json
+        self.populate();persona='configured fixture persona';self.cfg['_persona']=persona
+        before=copy.deepcopy(self.journal.last)
+        refs=[persona_reference(persona),persona_reference(persona+'\nSDK receipt instructions')]
+        self.journal.serial+=1
+        candidate=replace(before,serial=self.journal.serial,base=[before.base[0],*refs,*before.base[1:]],wire=[before.wire[0],*refs,*before.wire[1:]])
+        self.assertTrue(self.journal.commit(candidate))
+        self.store.system_contract.reserve(candidate.wire,None,'before',time.time(),scope=SCOPE)
+        await self.summarize()
+        self.assertEqual(self.callbacks[-1][1]['retired'],1,self.callbacks)
+        current=self.store.model_journals[SCOPE].last
+        self.assertEqual(current.base[-1],self.new)
+        await self.provider.text_chat(contexts=current.wire,prompt=None,func_tool=None)
+        wire=self.requests[-1]['messages']
+        self.assertEqual(model_json(wire).count(persona),1)
+        self.assertEqual(wire[0],self.system);self.assertIn('SDK receipt instructions',model_json(wire))
+        self.assertEqual(self.store.system_contract.scope_sha(SCOPE),system_vector_sha(wire))
+        self.assertFalse(self.store.system_contract.reserve(wire,None,'after',time.time(),scope=SCOPE)['changed'])
+
     async def test_actual_truncated_http_response_degrades_without_accepting_partial_summary(self):
         self.populate()
         self.mode = 'length'

@@ -57,8 +57,9 @@ def _snapshot(store):
     value.reflection=copy.copy(store.reflection)
     value.memory=copy.copy(store.memory)
     value.pipeline=copy.copy(store.pipeline)
+    value.system_contract=copy.copy(store.system_contract)
     value.db=None
-    for helper in (value.reflection,value.memory,value.participation,value.pipeline):helper.db=None
+    for helper in (value.reflection,value.memory,value.participation,value.pipeline,value.system_contract):helper.db=None
     value.reflection.memory=value.memory
     for name in ('task','binding','admission','recapture','checkpoint_callback'):
         setattr(value.reflection,name,None)
@@ -72,7 +73,7 @@ def _finish(snapshot,path,cfg,scope,journal_scopes):
     # underlying SQLite build is serialized.
     with closing(sqlite3.connect(path,timeout=30)) as db:
         snapshot.db=db
-        for helper in (snapshot.reflection,snapshot.memory,snapshot.participation,snapshot.pipeline):helper.db=db
+        for helper in (snapshot.reflection,snapshot.memory,snapshot.participation,snapshot.pipeline,snapshot.system_contract):helper.db=db
         snapshot.reflection.memory=snapshot.memory
         snapshot.model_journals={key:ReadonlyJournal(db,key) for key in journal_scopes}
         result=finish_semantic_batches(snapshot,cfg,scope)

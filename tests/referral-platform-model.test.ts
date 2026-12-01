@@ -8,6 +8,7 @@ import {createApp} from '../apps/control-api/src/app.js';
 import {platformSecretPurpose} from '../apps/control-api/src/platform-model.js';
 import {encrypt,digest,loadKey} from '../packages/shared/security.js';
 import {defaultConfig} from '../packages/contracts/index.js';
+import {platformModelCredential,verifyPlatformModelCredential} from '../packages/shared/platform-model.js';
 
 test('referral registration, scoped credentials, concurrency, usage and unknown',async()=>{
  const root=await mkdtemp(path.join(os.tmpdir(),'fish-referral-'));
@@ -100,7 +101,14 @@ test('referral registration, scoped credentials, concurrency, usage and unknown'
   // Keep just enough credit for one concurrent reservation.
   await db.query('UPDATE platform_model_credits SET spent=granted-4500 WHERE tenant_id=$1',[bot.tenant_id]);
   const first=call();await firstRequest;
-  try{assert.equal((await call()).statusCode,402);assert.equal(requests,1);}finally{release()}
+  try{
+   const saved=await app.inject({method:'PUT',url:`/v1/bots/${bot.id}/character-cards`,headers:{cookie:invitee},payload:{expectedRevision:bot.revision,characterCards:[{id:'runtime-card',name:'表达',kind:'custom',content:'简洁自然',enabled:true}]}});
+   assert.equal(saved.statusCode,200,saved.body);
+   const [updated]=await db.query('SELECT * FROM bots WHERE id=$1',[bot.id]);
+   assert.equal(updated.revision,bot.revision+1);
+   assert.equal((await agent.context(updated)).apiKey,context.apiKey,'A card save must preserve the live runtime credential');
+   assert.equal((await call()).statusCode,402);assert.equal(requests,1);
+  }finally{release()}
   const done=await first;assert.equal(done.statusCode,200);assert.equal(done.json().model,'platform');
   assert.equal(done.json().usage.prompt_tokens_details.cached_tokens,8);
   assert.equal((await request('/v1/platform-model/balance',undefined,invitee)).json().available,4485);
@@ -137,9 +145,23 @@ test('referral registration, scoped credentials, concurrency, usage and unknown'
   assert.equal((await call('interrupted_usage',true)).statusCode,200);
   const afterInterrupted=await ledger();assert.equal(Number(afterInterrupted.spent),Number(afterInline.spent));assert.ok(Number(afterInterrupted.reserved)>Number(afterInline.reserved));
   assert.equal((await request('/v1/health')).statusCode,200);
+  await db.query("UPDATE bot_config_revisions SET config=jsonb_set(config,'{platformModel}','false'::jsonb) WHERE bot_id=$1 AND revision=(SELECT revision FROM bots WHERE id=$1)",[bot.id]);
+  assert.equal((await call()).statusCode,401,'disabling platform access revokes a generation-stable credential');
+  await db.query("UPDATE bot_config_revisions SET config=jsonb_set(config,'{platformModel}','true'::jsonb) WHERE bot_id=$1 AND revision=(SELECT revision FROM bots WHERE id=$1)",[bot.id]);
   await db.query('UPDATE bots SET generation=generation+1 WHERE id=$1',[bot.id]);
   assert.equal((await call()).statusCode,401);
  }finally{release();await app.close();await rm(root,{recursive:true,force:true});}
+});
+
+test('platform credentials bind tenant, bot and generation independently of configuration revisions',()=>{
+ const key=Buffer.from('synthetic-credential-test-key');
+ const bot={id:randomUUID(),tenant_id:randomUUID(),generation:7,revision:1};
+ const token=platformModelCredential(key,bot);
+ const revised={...bot,revision:2},later={...bot,revision:20};
+ assert.equal(platformModelCredential(key,revised),token);
+ assert.equal(verifyPlatformModelCredential(key,later,token),true);
+ for(const changed of [{...bot,id:randomUUID()},{...bot,tenant_id:randomUUID()},{...bot,generation:8}])assert.equal(verifyPlatformModelCredential(key,changed,token),false);
+ assert.equal(verifyPlatformModelCredential(Buffer.from('another-synthetic-key'),bot,token),false);
 });
 
 test('an unreadable platform credential leaves normal platform services available',async()=>{

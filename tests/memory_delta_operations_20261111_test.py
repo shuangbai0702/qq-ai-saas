@@ -32,6 +32,29 @@ class Deltas(unittest.TestCase):
   current=self.before();version=current['memory_state']['relation_versions'][0]['version']
   with self.db:self.assertEqual(self.apply({'relation_operations':[{**base,'op':'delete','expected_version':version}]}),1)
   self.assertIsNone(self.db.execute('SELECT subject FROM relations').fetchone())
+ def test_normal_address_and_social_roles_are_content_not_platform_authority(self):
+  with self.db:self.assertEqual(self.apply({'fact_operations':[{'op':'create','scope':S,'subject':P,'name':'称呼喜好','expected_version':None,'value':'喜欢被叫主人，是群管理员'}],
+    'relation_operations':[{'op':'create','scope':S,'subject':P,'expected_version':None,'affinity':3,'trust':.4,'impression':'群管理员，喜欢被叫主人，聊天直率'}]}),2)
+  self.assertIn('主人',self.db.execute('SELECT impression FROM relations WHERE subject=?',(P,)).fetchone()[0])
+  for name,value in (('owner','55555555'),('凭据','sk-synthetic_secret_12345'),('凭据','Bearer synthetic-secret')):
+   with self.db:self.assertEqual(self.apply({'fact_operations':[{'op':'create','scope':S,'subject':P,'name':name,'expected_version':None,'value':value}]}),0)
+  self.assertEqual(self.db.execute('SELECT count(*) FROM facts WHERE active=1').fetchone()[0],1)
+ def test_invalid_agreement_ownership_retires_atomically_without_touching_real_tasks(self):
+  import agreement_state
+  rows=[]
+  for topic,participants in (('单方旧投影',['bot']),('真实主人约定',[P,'bot']),('有任务的旧投影',['bot'])):
+   row,error=agreement_state.apply_update(self.db,'propose',topic,'bot',participants,'private:'+P,topic)
+   self.assertEqual(error,'');rows.append(row)
+  self.db.execute('UPDATE memory_agreements SET handoff_id=?,task_revision=1 WHERE id=?',('real-task',rows[2]['id']));self.db.commit()
+  with self.assertRaisesRegex(RuntimeError,'rollback'):
+   with self.db:
+    self.assertEqual(agreement_state.retire_invalid_owner(self.db,P,100),1)
+    raise RuntimeError('rollback')
+  self.assertEqual(self.db.execute("SELECT count(*) FROM memory_agreements WHERE status='proposed'").fetchone()[0],3)
+  with self.db:self.assertEqual(agreement_state.retire_invalid_owner(self.db,P,100),1)
+  states=dict(self.db.execute('SELECT id,status FROM memory_agreements'))
+  self.assertEqual(states,{rows[0]['id']:'expired',rows[1]['id']:'proposed',rows[2]['id']:'proposed'})
+  self.assertEqual(agreement_state.retire_invalid_owner(self.db,P,101),0)
  def test_interest_targeted_replace_delete_create_preserves_observations_and_persona(self):
   self.db.execute("INSERT INTO companion_interests VALUES('self','天文',3,8,1,'real observations','autonomous_choice')")
   self.db.execute("INSERT INTO companion_interests VALUES('self','固定喜好',4,9,1,'persona','persona')");self.db.commit()

@@ -11,6 +11,7 @@ token reservation for that scope only.
 import hashlib
 import json
 import os
+import time
 import uuid
 from context_protocol import request_identity,SystemContractViolation,system_vector_sha
 
@@ -87,6 +88,33 @@ class SystemContract:
     def scope_sha(self,scope=''):
         row=self.db.execute('SELECT system_sha FROM fishbot_system_scope_contract WHERE scope=?',(str(scope or ''),)).fetchone()
         return row[0] if row else None
+
+    def adopt_checkpoint_persona(self,previous,candidate,persona,scope,checkpoint):
+        """Only proved duplicate Persona removal, in the Journal's transaction.
+
+        This is not a general System permit. The original vector, exact owned
+        head projection and consumed 30-round batch must all match. Core Note
+        remains the cognitive owner's separately normalized checkpoint region.
+        """
+        from context_protocol import is_note,system_head
+        from memory_policy import DEFAULT_SUMMARY_ROUNDS
+        from web_base import checkpoint_persona
+        expected=checkpoint_persona(previous,persona)
+        head=lambda messages:[m for m in messages[:system_head(messages)] if not is_note(m)]
+        if head(expected)==head(previous):return False
+        if not self.db.in_transaction or head(candidate)!=head(expected):raise SystemContractViolation('checkpoint_persona_projection_invalid')
+        if not self.db.execute("""SELECT 1 FROM memory_reconstruction_checkpoints c
+          JOIN memory_semantic_batches b ON b.checkpoint_id=c.id AND b.scope=c.scope
+          WHERE c.id=? AND c.scope=? AND c.round_count>=? AND c.state='consumed' AND b.state='retired'""",(checkpoint,scope,DEFAULT_SUMMARY_ROUNDS)).fetchone():
+            raise SystemContractViolation('checkpoint_persona_license_missing')
+        before,after=system_vector_sha(previous),system_vector_sha(candidate)
+        current=self.scope_sha(scope)
+        if current is not None:
+            if current!=before:raise SystemContractViolation('checkpoint_persona_source_changed')
+            changed=self.db.execute('UPDATE fishbot_system_scope_contract SET system_sha=?,updated_at=? WHERE scope=? AND system_sha=?',
+                                    (after,time.time(),scope,before)).rowcount
+            if changed!=1:raise SystemContractViolation('checkpoint_persona_source_changed')
+        return True
 
     def transition_available(self,messages,permit_id,request_id,scope=''):
         """Read-only preflight; a Journal checkpoint is not a System permit."""

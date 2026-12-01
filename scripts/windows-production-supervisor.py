@@ -106,6 +106,7 @@ class Service:
         self.name,self.command,self.cwd,self.environment = name,command,str(cwd),environment
         self.state,self.owner,self.delay = state,str(owner),delay
         self.process,self.job,self.reader = None,None,None
+        self.created = None
         self.next = 0
 
     def record(self):
@@ -121,6 +122,7 @@ class Service:
             # Bind before any user code or child process can execute.
             job.assign(process)
             created = psutil.Process(process.pid).create_time()
+            self.created = created
             if self.name in ('control-api','agent','postgres'):
                 atomic(self.record(),dict(pid=process.pid,created=created,root=self.owner))
             self.reader=threading.Thread(target=self.capture,daemon=True);self.reader.start()
@@ -171,12 +173,18 @@ class Service:
             pass
 
     def reap(self, now):
-        if self.process is None or self.process.poll() is None:
+        if self.process is None:
             return False
+        exit_code = self.process.poll()
+        if exit_code is None:return False
+        receipt=dict(service=self.name,pid=self.process.pid,created=self.created,
+                     exitCode=exit_code,at=time.time())
         self.job.terminate();self.job.close();self.process.wait(timeout=10)
         if self.reader:self.reader.join(5)
         self.process,self.job=None,None
         self.next=now+self.delay
+        try:atomic(self.state/'last-failure.json',receipt)
+        except OSError:pass  # Diagnostic storage must not prevent crash recovery.
         return True
 
     def stop(self):
@@ -269,7 +277,7 @@ def run(config, preflight=False):
                 item=Service(name,command,source,env,state,owner,delay);services.append(item);return item
             postgres=service('postgres',[str(pg/'postgres.exe'),'-D',str(pgdata),'-h','127.0.0.1','-p',env.get('PGPORT','5432')],pgdata,1)
             api=service('control-api',[node,'--max-old-space-size=128',str(source/'scripts/production-start.mjs')],delay=1)
-            agent=service('agent',[node,'--max-old-space-size=128',str(source/'dist-server/apps/node-agent/src/main.js')])
+            agent=service('agent',[node,'--max-old-space-size=512',str(source/'dist-server/apps/node-agent/src/main.js')])
             guard=service('memory-guard',[python,'-B',str(source/'scripts/windows-memory-guard.py'),'--state',str(state),'--health-url',f"http://127.0.0.1:{env.get('PORT','8787')}/v1/health"],delay=1)
             controller=service('memory-controller',[python,'-B',str(source/'scripts/windows-memory-controller.py'),'--root',str(data),'--state',str(state)])
             tunnel,dns_sync=None,None

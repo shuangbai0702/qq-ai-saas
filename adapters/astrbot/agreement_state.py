@@ -371,38 +371,34 @@ def apply_update(db,action,topic,speaker,participants,source_scope,source_event,
     return {'id':identifier,'revision':revision,'topic':topic,'status':status,'audiences':new_audiences},''
 
 
-def promote_from_claims(db,scope,claims,now=None):
-    """Summary-path promotion: open agreement claims with complete verbatim
-    evidence enter the projection for their own scope only. Cross-scope
-    application still requires an explicit revision — legacy claims are never
-    granted new audiences in bulk. Existing rows are never downgraded."""
-    now=time.time() if now is None else now
-    # The table exists (Reflection.__init__ ran initialize); no DDL may run
-    # inside the caller's open summary transaction.
-    promoted=0
-    for claim in claims or []:
-        if not isinstance(claim,dict) or claim.get('kind')!='agreement':continue
-        if claim.get('status') not in ('open','proposed','unknown'):continue
-        topic=str(claim.get('about') or '').strip()
-        if not 2<=len(topic)<=MAX_TOPIC:continue
-        speaker=claim.get('speaker') or {}
-        person=str(speaker.get('id') or '') if speaker.get('role')=='human' else 'bot'
-        refs=claim.get('sourceRefs') or []
-        event=str(refs[0].get('event') or '') if refs and isinstance(refs[0],dict) else ''
-        if not event:continue
-        identifier=agreement_identity(scope,event,topic)
-        if db.execute('SELECT 1 FROM memory_agreements WHERE id=?',(identifier,)).fetchone():continue
-        if db.execute("SELECT count(*) FROM memory_agreements WHERE status IN ('proposed','accepted','uncertain')").fetchone()[0]>=MAX_OPEN:break
-        # A protected claim alone does not prove mutual assent.
-        roles={ref.get('role') for ref in refs if isinstance(ref,dict)}
-        status='accepted' if claim.get('stage')=='accepted' and {'user','assistant'}<=roles else 'proposed'
-        participants=[person] if person=='bot' else [person,'bot']
-        db.execute('INSERT OR IGNORE INTO memory_agreements(id,revision,topic,detail,speaker,participants,source_scope,source_event,audiences,status,due,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                   (identifier,1,topic,str(claim.get('text') or '')[:MAX_DETAIL],person,
-                    json.dumps(participants,ensure_ascii=False),scope,event,json.dumps([scope]),status,
-                    str(claim.get('due') or '')[:120],now,now))
-        promoted+=1
-    return promoted
+def retire_invalid_owner(db,owner,now,audit=None):
+    """Repair structurally invalid slots inside the legal checkpoint transaction.
+
+    Model-authored summary claims cannot establish agreement participants.
+    Valid owner agreements keep their meaning and status. Bound external work
+    keeps its own recovery responsibility, even when its old projection is bad.
+    This is never called by reads, initialization or request assembly.
+    """
+    if not isinstance(owner,str) or not re.fullmatch(r'\d{5,20}',owner):return 0
+    saved=0
+    rows=db.execute("SELECT id,revision,participants,evidence FROM memory_agreements WHERE status IN ('proposed','accepted','uncertain') AND coalesce(handoff_id,'')=''").fetchall()
+    for identifier,revision,raw,evidence_raw in rows:
+        try:people=json.loads(raw)
+        except (ValueError,TypeError):people=None
+        if _participants_ok(people) and set(people)=={owner,'bot'}:continue
+        try:
+            evidence=json.loads(evidence_raw or '[]')
+            if not isinstance(evidence,list):raise ValueError('invalid_agreement_evidence')
+        except (ValueError,TypeError):
+            if audit:audit.product('agreement_owner','rejected','invalid_agreement_evidence')
+            continue
+        evidence=(evidence+[{'kind':'invalid_owner_projection_retired','at':now,'revision':revision+1}])[-8:]
+        changed=db.execute("UPDATE memory_agreements SET status='expired',revision=revision+1,updated=?,evidence=? WHERE id=? AND revision=? AND status IN ('proposed','accepted','uncertain') AND coalesce(handoff_id,'')=''",
+                           (now,json.dumps(evidence,separators=(',',':')),identifier,revision))
+        if changed.rowcount!=1:raise ValueError('semantic_agreement_snapshot_changed')
+        saved+=1
+    if saved and audit:audit.product('agreement_owner','accepted','invalid_owner_projection_retired',changed=True)
+    return saved
 
 
 def find_open(db,scope,topic,speaker,agreement_id=''):

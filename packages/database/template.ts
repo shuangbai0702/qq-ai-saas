@@ -1,6 +1,6 @@
 // Optional deployment artifact: a closed, empty PGlite data directory. Never
 // generated from a user's database. Preparation cost belongs to the build host.
-import {PGlite} from '@electric-sql/pglite';
+import type {PGlite} from '@electric-sql/pglite';
 import {readFile,writeFile,mkdir,lstat,readdir,copyFile,rename,rm} from 'node:fs/promises';
 import {createReadStream} from 'node:fs';import {createHash,randomUUID} from 'node:crypto';import path from 'node:path';import {fileURLToPath} from 'node:url';
 const version=async()=>JSON.parse(await readFile(fileURLToPath(new URL('../package.json',import.meta.resolve('@electric-sql/pglite'))),'utf8')).version as string;
@@ -8,6 +8,7 @@ async function exists(file:string){try{await lstat(file);return true}catch(e:any
 async function hash(file:string){const h=createHash('sha256');for await(const chunk of createReadStream(file))h.update(chunk);return h.digest('hex')}
 async function cleanStage(stage:string,parent:string){if(path.dirname(stage)!==path.resolve(parent))throw new Error('Invalid template staging path');await rm(stage,{recursive:true,force:true})}
 export async function preparePGliteTemplate(destination:string){
+ const {PGlite}=await import('@electric-sql/pglite');
  const target=path.resolve(destination);if(await exists(target))throw new Error('Template destination already exists; use a new versioned directory');
  await mkdir(path.dirname(target),{recursive:true});const stage=target+'.prepare-'+randomUUID();await mkdir(stage);let db:PGlite|undefined;
  try{

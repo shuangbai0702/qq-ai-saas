@@ -33,6 +33,19 @@ class SemanticSummary(unittest.IsolatedAsyncioTestCase):
   if not self.r.retry():return False
   await self.r.task;return True
  def checkpoint(self):return self.db.execute('SELECT id,round_count,state,pending_events FROM memory_reconstruction_checkpoints ORDER BY id DESC LIMIT 1').fetchone()
+ async def test_invalid_agreement_slot_retires_only_inside_legal_summary(self):
+  import agreement_state
+  row,error=agreement_state.apply_update(self.db,'propose','旧的单方投影','bot',['bot'],SCOPE,'old')
+  self.assertEqual(error,'');self.db.commit();self.record(29)
+  self.r.binding=({'ownerUin':'12345678','memory':True,'memorySummary':True,'naturalConversation':False},summary_provider(self.chat),lambda:self.live,self.metrics,contextvars.ContextVar('agreement_checkpoint',default=None))
+  self.assertFalse(self.r.retry())
+  self.assertEqual(self.db.execute('SELECT status FROM memory_agreements WHERE id=?',(row['id'],)).fetchone()[0],'proposed')
+  material=summary_material.snapshots([message('29'),{'role':'assistant','content':'完整真实回复'}],SCOPE)
+  self.r.record(SCOPE,'12345678','29','看这个','完整真实回复',now=134,materials=material)
+  self.assertTrue(self.r.retry());await self.r.task
+  self.assertEqual(self.checkpoint()[1],30)
+  self.assertEqual(self.db.execute('SELECT status FROM memory_agreements WHERE id=?',(row['id'],)).fetchone()[0],'expired')
+  self.assertEqual(self.metrics['invalidAgreementSlotsRetired'],1)
  async def test_expired_deadline_survives_restart_and_skips_new_model_attempt(self):
   import time
   self.record();deadline=time.time()-1

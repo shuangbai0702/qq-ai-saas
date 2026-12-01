@@ -181,7 +181,7 @@ async def collect_protocol_originals(event,live,db=None,*,shared=False):
     bot_root=Path(lease['root']).absolute()
     if bot_root.resolve()!=bot_root:raise ValueError('protocol_bot_root_changed')
     profiles=(bot_root/'qq'/'profile',bot_root/'llbot'/'qq'/'profile')
-    originals=list(event.get_extra('_hosted_media_originals') or []);issues=[];seen=set()
+    originals=list(event.get_extra('_hosted_media_originals') or []);issues=[];seen=set();deadline=time.monotonic()+10
     from image_codec import POLICY,_limited
     from PIL import Image
     for segment in raw['message']:
@@ -194,7 +194,9 @@ async def collect_protocol_originals(event,live,db=None,*,shared=False):
         seen.add(file);key=image_key(file)
         try:
             if not live():raise asyncio.CancelledError('stale_protocol_image_request')
-            result=await asyncio.wait_for(event.bot.get_image(file=file),10)
+            remaining=deadline-time.monotonic()
+            if remaining<=0:raise TimeoutError('protocol_image_preparation_deadline')
+            result=await asyncio.wait_for(event.bot.get_image(file=file),remaining)
             if not live():raise asyncio.CancelledError('stale_protocol_image_request')
             if isinstance(result,dict) and isinstance(result.get('data'),dict):result=result['data']
             name=result.get('file') if isinstance(result,dict) else None
@@ -238,7 +240,9 @@ async def collect_protocol_originals(event,live,db=None,*,shared=False):
                 scope='bot_shared' if shared else work.scope
                 identifier=json.dumps([work.scope,str(work.event_id)],ensure_ascii=False,separators=(',',':')) if shared else str(work.event_id)
                 with db:register_owned(db,[record],[{'scope':scope,'event':identifier,'images':[value]}])
-            limited=await _limited(value)
+            remaining=deadline-time.monotonic()
+            if remaining<=0:raise TimeoutError('protocol_image_preparation_deadline')
+            limited=await asyncio.wait_for(_limited(value),remaining)
             if not live():raise asyncio.CancelledError('stale_protocol_image_request')
             record=owned_record(path,root,[value,limited],nested=True)
             # Do not bind a replacement that arrived during decoding.
@@ -249,7 +253,9 @@ async def collect_protocol_originals(event,live,db=None,*,shared=False):
         except Exception as error:issues.append({'file':key,'reason':str(error)[:120] if isinstance(error,ValueError) else type(error).__name__})
     event.set_extra('_hosted_media_originals',originals)
     event.set_extra('_hosted_media_protocol_issues',issues)
-    event.set_extra('_hosted_media_protocol_checked',not bool(issues))
+    # The raw event is immutable. Tool continuations must not repeat failed
+    # get_image waits; unresolved source evidence remains explicit for retirement.
+    event.set_extra('_hosted_media_protocol_checked',True)
 
 
 def register_event(db,event,materials):

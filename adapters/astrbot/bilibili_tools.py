@@ -124,7 +124,7 @@ def tools(settings,event,current,evidence,identity=None,db=None):
 async def resume_completion(core,id,settings,store,all_settings):
     """Existing initiative sweep resumes a durable tool result; no new timer/sender."""
     bridge=manifest(settings)
-    if not bridge or not bridge.get('hasCompletions'):return False
+    if not bridge or bridge.get('hasCompletions') is False:return False
     from astrbot.core.platform.astrbot_message import AstrBotMessage,MessageMember,Group
     from astrbot.core.platform.message_type import MessageType
     from astrbot.core.message.components import Plain

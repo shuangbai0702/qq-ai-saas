@@ -5,9 +5,13 @@ export const platformModelId = 'platform';
 export const platformModelPath = '/v1/platform-model';
 export const platformUpstream = {baseUrl:'https://nai.lunarbyte.pw/v1', model:'gpt-5.6-luna'};
 
-type ModelBot = {id:string; tenant_id:string; generation:number; revision:number};
+type ModelBot = {id:string; tenant_id:string; generation:number};
 function signature(key:Buffer, bot:ModelBot){
- return createHmac('sha256',key).update(JSON.stringify(['platform-model-v1',bot.id,bot.tenant_id,bot.generation,bot.revision])).digest('base64url');
+ // Revision owns configuration CAS, not the runtime's identity. A card, tool
+ // or Persona save must not revoke a live member before its local apply.
+ // The gateway still checks the current platform permission on every call;
+ // generation/tenant changes revoke the old runtime immediately.
+ return createHmac('sha256',key).update(JSON.stringify(['platform-model-runtime-v2',bot.id,bot.tenant_id,bot.generation])).digest('base64url');
 }
 
 export function platformModelCredential(key:Buffer, bot:ModelBot){

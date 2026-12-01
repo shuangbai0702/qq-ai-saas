@@ -28,6 +28,24 @@ class WebBaseTests(unittest.TestCase):
 
     def proof(self):return {'target':sha('new persona'),'origins':[sha('old persona')]}
 
+    def test_bare_and_safe_mode_sdk_persona_deduplicate_only_at_owned_boundary(self):
+        from context_transport import request_context_view
+        from web_base import checkpoint_persona
+        persona='configured persona';safety='<safety_instructions>\nSDK rules\n</safety_instructions>\n\n'
+        for prefix in ('',safety):
+            duplicate=prefix+persona+'\nreceipt guidance'
+            _,fresh=request_context_view(persona,[{'role':'system','content':duplicate}],None,'','','{}',platform_system='fixed')
+            self.assertEqual(json.dumps(fresh).count(persona),1)
+            tail=[{'role':'user','content':'Historical '+persona}, {'role':'assistant','content':'exact reply'}]
+            before=[{'role':'system','content':'platform'},persona_reference(persona),persona_reference(duplicate),*tail]
+            saved=copy.deepcopy(before)
+            normalized=checkpoint_persona(before,persona)
+            self.assertEqual(normalized,[before[0],before[1],persona_reference(prefix+'receipt guidance'),*tail])
+            self.assertEqual(before,saved);self.assertEqual(checkpoint_persona(normalized,persona),normalized)
+        unrelated=[{'role':'system','content':'platform'},persona_reference('Someone quotes '+persona)]
+        self.assertEqual(checkpoint_persona(unrelated,persona),unrelated)
+        self.assertEqual(without_sdk_persona('Someone quotes '+persona,persona),'Someone quotes '+persona)
+
     def test_sdk_duplicate_is_removed_without_touching_other_instructions(self):
         sdk='SDK rules\n# Persona Instructions\n\nold persona\ntool instruction'
         self.assertEqual(without_sdk_persona(sdk,'old persona'),'SDK rulestool instruction')

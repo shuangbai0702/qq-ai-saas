@@ -7,7 +7,7 @@ import copy,hashlib,json,math,re
 from context_protocol import model_json,source
 from semantic_batch import event_key,origin,discard_failed_service_inputs,retired_members
 from summary_material import snapshots,valid_material,remember,material_storage_view
-from input_reconciliation import ambient_retirement_candidates,unresolved_retirement_inputs,blocked_compression_inputs
+from input_reconciliation import ambient_retirement_candidates,unresolved_retirement_inputs,checkpoint_inputs
 from activation_rounds import material_subject
 
 # Disposable observations can outlive their old pending row. They are still
@@ -270,12 +270,13 @@ def _collect(db,cutoff,payload,recapture,discard_unavailable=False,source_events
                 snippets.setdefault(pair,set()).add(row[text_column])
             if table=='dialogue_feedback' and row.get('reply'):
                 anchors.setdefault(pair,set()).add(row['reply'])
-    # Old blocked rows can be the last surviving original. Offer them once at
-    # this legal cut, without inventing a business round or replaying the Work.
+    # Unadopted ambient/failed rows can be the last surviving original. The
+    # Journal no longer adopts every queued observation into each Work. Offer
+    # those originals once here, without minting rounds or replaying a Work.
     if discard_unavailable and source_events is None:
         from context_protocol import event_message,protocol_input_scope
         from credential_redaction import redact
-        for channel,event,person,raw,at,digest,status in blocked_compression_inputs(db,tables):
+        for channel,event,person,raw,at,digest,status in checkpoint_inputs(db,tables,cutoff):
             pair=identity(channel,event)
             if not pair or not _time(at) or at>cutoff or not eligible(pair):continue
             register(pair,person,at)

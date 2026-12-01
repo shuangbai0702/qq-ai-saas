@@ -86,9 +86,11 @@ class DeriveTests(unittest.TestCase):
         self.store=BehaviorStore(Path(tempfile.mkdtemp())/'behavior.sqlite')
         try:
             before=None
-            from companion_insights import apply,snapshot
+            from companion_insights import apply_semantic_memory,snapshot
             before=snapshot(self.store.db,SCOPE,{PERSON})
-            saved=apply(self.store.db,self.store.memory,SCOPE,{'memory':True,'memoryAutoCapture':True},payload,data,before,now=1)
+            operations={'fact_operations':[{'op':'create','scope':SCOPE,'subject':PERSON,'name':item['name'],'expected_version':None,'value':item['value']} for item in data['facts']]}
+            saved=apply_semantic_memory(self.store.db,self.store.memory,SCOPE,{'memory':True,'memoryAutoCapture':True},payload,operations,before,now=1)
+            self.assertEqual(saved,3)
             values={r[0] for r in self.store.db.execute('SELECT name FROM facts WHERE active=1').fetchall()}
             self.assertTrue({'称呼','居住城市','生肖'}<=values,'all three facts survive the processing capacity')
         finally:
@@ -98,6 +100,7 @@ class DeriveTests(unittest.TestCase):
 class BigMergeEvidenceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.store=BehaviorStore(Path(self.tmp.name)/'behavior.sqlite');self.db=self.store.db
+        self.store.reflection.shared_context=False
         self.var=contextvars.ContextVar('p1',default=None);self.calls=[]
     def tearDown(self):self.store.close();self.tmp.cleanup()
 
@@ -123,8 +126,9 @@ class BigMergeEvidenceTests(unittest.IsolatedAsyncioTestCase):
             self.small(SCOPE,text,claims)
         async def fixture(**kw):
             self.calls.append(kw);return NS(completion_text=json.dumps({'summary':'合并背景'},ensure_ascii=False))
+        from summary_stream_fixture import summary_provider
         with patch.object(material,'MAX_CLAIMS_BYTES',32*1024):
-            self.assertTrue(self.store.reflection.maybe_start(SCOPE,{'memorySummary':True,'summaryRounds':30,'naturalConversation':False},NS(text_chat=fixture),lambda:True,{},self.var))
+            self.assertTrue(self.store.reflection.maybe_start(SCOPE,{'memorySummary':True,'summaryRounds':30,'naturalConversation':False},summary_provider(fixture),lambda:True,{},self.var))
             await self.drain()
         self.assertTrue(self.calls,'the merge ran')
         prompt=json.loads(self.calls[0]['prompt'])
@@ -132,7 +136,8 @@ class BigMergeEvidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(open_claim['id'],evidence)
         self.assertEqual(evidence[open_claim['id']]['status'],'open')
         self.assertEqual(evidence[open_claim['id']]['speaker'],{'role':'human','id':PERSON})
-        self.assertEqual(evidence[open_claim['id']]['sourceRefs'][0],{'scope':SCOPE,'event':'e1','role':'user'})
+        self.assertEqual(evidence[open_claim['id']]['sourceRefs'][0],{'scope':SCOPE,'role':'user'})
+        self.assertNotIn('event',evidence[open_claim['id']]['sourceRefs'][0],'retired raw event identifiers are not reintroduced')
         self.assertLessEqual(len(json.dumps(prompt['protected_evidence'],ensure_ascii=False,separators=(',',':'))),8000)
         self.assertIn(correction['id'],evidence)
         self.assertIn('protected_evidence',self.calls[0]['system_prompt'])

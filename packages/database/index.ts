@@ -1,5 +1,4 @@
 import {acquireLease} from './lease.js';
-import { PGlite } from '@electric-sql/pglite';
 import pg from 'pg';
 import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -46,6 +45,7 @@ export async function openDatabase(dataRoot:string,url?:string):Promise<Sql>{
       catch(error){try{await client.query('ROLLBACK')}catch{discard=true}throw error}finally{client.release(discard)}
     },close:()=>pool.end()};
   }else{
+    const {PGlite}=await import('@electric-sql/pglite');
     await mkdir(dataRoot,{recursive:true});
     await seedPGliteIfMissing(dataRoot);
     // Single-process SaaS metadata workload: retain PostgreSQL semantics and

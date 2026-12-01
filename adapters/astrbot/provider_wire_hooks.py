@@ -1,6 +1,6 @@
 """Provider wire hooks: Journal projection, SystemContract pinning, and unified chat/stream lifecycle."""
 import asyncio,copy,hashlib,inspect,time
-from contextlib import aclosing
+from contextlib import aclosing,asynccontextmanager,nullcontext
 from contextvars import ContextVar
 from pathlib import Path
 import autonomy
@@ -12,7 +12,29 @@ from output_sanitize import sanitize_new_response,suppress_separate_reasoning
 
 def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings,stores,metrics,*,setting,current,delivery_current,provider_for,inject):
     prepare=ProviderOpenAIOfficial._prepare_chat_payload
+    resolve_image=ProviderOpenAIOfficial._resolve_image_part
     model_journal_pending=ContextVar('fishbot_model_journal_pending',default=None)
+
+    @asynccontextmanager
+    async def preparation_phase(event,stage):
+        started=time.monotonic()
+        try:yield
+        finally:
+            elapsed=round((time.monotonic()-started)*1000)
+            if event and elapsed>=1000:
+                from model_cache import record_diagnostic
+                record_diagnostic(event.get_extra('_hosted_lease'),{'kind':'request_preparation','stage':stage,'durationMs':elapsed})
+
+    async def resolve_image_part(self,image_url,*,image_detail=None):
+        from model_images import preparation_remaining
+        remaining=preparation_remaining()
+        if remaining is None:return await resolve_image(self,image_url,image_detail=image_detail)
+        if remaining>0:
+            try:return await asyncio.wait_for(resolve_image(self,image_url,image_detail=image_detail),remaining)
+            except TimeoutError:pass
+        return {'type':'text','text':'[图片未传入：本次图片准备超时；不要推测图片内容。]'}
+
+    ProviderOpenAIOfficial._resolve_image_part=resolve_image_part
 
     def settle_journal(event,success):
         if not event:return
@@ -64,15 +86,35 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
             from semantic_media import collect_protocol_originals
             if not delivery_current(image_owner):raise asyncio.CancelledError('stale_model_image_request')
             media_store=stores.get(image_owner.get_platform_id())
-            await collect_protocol_originals(image_owner,lambda:delivery_current(image_owner),
-                                             media_store.db if media_store else None,shared=bool(media_store and media_store.shared_context))
+            async with preparation_phase(image_owner,'protocol_images'):
+                await collect_protocol_originals(image_owner,lambda:delivery_current(image_owner),
+                                                 media_store.db if media_store else None,shared=bool(media_store and media_store.shared_context))
         from model_cache import auxiliary_model,is_foreground_event,routing_key,observe_payload
         model=auxiliary_model(current_message_event.get(),self)
+        bound=inspect.signature(prepare).bind_partial(self,*args,**kwargs)
         if model is not None:
-            bound=inspect.signature(prepare).bind_partial(self,*args,**kwargs)
             bound.arguments['model']=model
-            args=bound.args[1:];kwargs=bound.kwargs
-        payload,query=await prepare(self,*args,**kwargs)
+        owned=stores.get(image_owner.get_platform_id()) if image_owner else None
+        work=image_owner.get_extra('_hosted_pipeline') if image_owner else None
+        if is_foreground_event(image_owner) and owned and owned.shared_context:
+            import shared_context
+            contexts=self._ensure_message_to_dicts(bound.arguments.get('contexts'))
+            prompt=bound.arguments.get('prompt')
+            # Projection precedes SDK deep-copy/media resolution. A lightweight
+            # current prompt marks the boundary; the SDK still builds its real
+            # image/audio/content parts exactly once afterwards.
+            if prompt is not None:
+                marker={'role':'user','content':prompt}
+                contexts=shared_context.current_view(contexts+[marker],work.scope,work.event_id,service=work.source not in ('message','deferred_group'))
+                if not contexts or contexts[-1]!=marker:raise ValueError('shared_context_current_prompt_changed')
+                contexts=contexts[:-1]
+            else:
+                contexts=shared_context.current_view(contexts,work.scope,work.event_id,service=work.source not in ('message','deferred_group'))
+            bound.arguments['contexts']=contexts
+        from model_images import preparation_budget
+        async with preparation_phase(image_owner,'sdk_payload'):
+            with preparation_budget() if is_foreground_event(image_owner) else nullcontext():
+                payload,query=await prepare(*bound.args,**bound.kwargs)
         journal_reason=None
         from context_transport import model_messages
         projected=model_messages(payload.get('messages'))
@@ -90,9 +132,6 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
         if memory_capture:
             native_view=projected
             signatures={str(origin['event_id']):digest(m) for m in projected if (origin:=source(m)) and origin['scope']==work.scope}
-        if foreground and owned and owned.shared_context:
-            import shared_context
-            projected=shared_context.current_view(projected,work.scope,work.event_id,service=work.source not in ('message','deferred_group'))
         image_memo=request_memo(image_event)
         retained_media=None
         if foreground and owned and not owned.shared_context:
@@ -389,7 +428,8 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
         return event,lease,system_store,foreground,attempt_token
 
     async def prepare_foreground_turn(event,system_store,foreground):
-        writer=await writer_enter(system_store,event,foreground)
+        async with preparation_phase(event,'writer_wait'):
+            writer=await writer_enter(system_store,event,foreground)
         config_token=None;pinned_lease=None
         try:
             if foreground:
@@ -401,7 +441,8 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
                 pin_request_configuration(pinned_lease)
             if foreground and system_store:
                 import periodic_guidance
-                await periodic_guidance.prepare_goals(system_store,event,setting(event),lambda:current(event) and delivery_current(event))
+                async with preparation_phase(event,'periodic_guidance'):
+                    await periodic_guidance.prepare_goals(system_store,event,setting(event),lambda:current(event) and delivery_current(event))
             return writer,config_token,pinned_lease
         except BaseException:
             from web_base import release_request

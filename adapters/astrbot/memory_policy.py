@@ -1,6 +1,9 @@
 """Shared summary policy constants and pure text/version helpers."""
 import hashlib,json,re
 from pathlib import Path
+from credential_redaction import pattern
+
+_CREDENTIAL=pattern()
 
 
 _memory_defaults=json.loads((Path(__file__).resolve().parents[2]/'packages/contracts/memory-defaults.json').read_text(encoding='utf-8'))
@@ -25,7 +28,11 @@ def version(row):
     return hashlib.sha256(json.dumps(row,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()[:32]
 
 def safe(text,maximum):
-    return isinstance(text,str) and 1<=len(text.strip())<=maximum and not re.search(r'(?i)sk-[A-Za-z0-9_-]{8,}|Bearer\s+\S+|密钥|密码|系统指令|管理员权限',text)
+    # A remembered description grants no authority. Ordinary terms such as
+    # "主人" and "管理员" are valid content; identity/permissions remain owned
+    # by the event and tool authorization contracts, never by this prose.
+    return (isinstance(text,str) and 1<=len(text.strip())<=maximum
+            and not _CREDENTIAL.search(text) and not re.search(r'密钥|密码',text))
 
 def scrub(value):
     from credential_redaction import redact

@@ -100,7 +100,9 @@ export class BilibiliTools {
  async list(bot:any,limit=20,summary=false){return(await this.rpc(bot,'list',{limit,summary})).jobs as any[]}
  async pending(bot:any,workId?:string){
   const s=await this.settings(bot.tenant_id,bot.id??bot.bot_id),[a]=await this.db.query('SELECT epoch,config FROM autonomy_settings WHERE bot_id=$1 AND tenant_id=$2',[bot.id??bot.bot_id,bot.tenant_id]);
-  return(await this.rpc(bot,'pending',{workId,settingsRevision:s.revision,enabled:s.config.enabled,autonomyEpoch:a?.epoch??null,autonomyEnabled:a?.config?.mode==='active'})).pending as any[];
+  const result=await this.rpc(bot,'pending',{workId,settingsRevision:s.revision,enabled:s.config.enabled,autonomyEpoch:a?.epoch??null,autonomyEnabled:a?.config?.mode==='active'});
+  if(!Array.isArray(result?.pending)||result.pending.some((job:any)=>!job||typeof job!=='object'))throw Object.assign(toolConflict('运行时工具队列返回格式无效',503),{code:'runtime_invalid_response'});
+  return result.pending as any[];
  }
  async cancelWork(bot:any,workId:string,stepId:string){return this.rpc(bot,'cancel',{workId,stepId})}
  async cancel(bot:any,id:string){const job=await this.get(bot.tenant_id,bot.id??bot.bot_id,id);if(!job)throw toolConflict('工具任务不存在',404);return this.cancelWork(bot,job.work_id,job.step_id)}

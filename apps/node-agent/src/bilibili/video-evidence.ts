@@ -64,7 +64,7 @@ export class VideoEvidence {
   }
   if(!bilibiliModelConfigured(settings,botConfig?.config,hasBotKey))throw new BiliError('model_not_configured',bilibiliModelRequired);
   const connection=independent?{config:settings.config.model,apiKey:decrypt(this.key,`bilibili:model:${job.tenant_id}:${job.bot_id}`,settings.model_secret)}:
-   managed?resolvePlatformModel(BotConfigSchema.parse(botConfig.config),this.key,{id:job.bot_id,tenant_id:job.tenant_id,generation:job.generation,revision:job.config_revision}):
+   managed?resolvePlatformModel(BotConfigSchema.parse(botConfig.config),this.key,{id:job.bot_id,tenant_id:job.tenant_id,generation:job.generation}):
    {config:botConfig.config,apiKey:decrypt(this.key,`${job.tenant_id}:${job.bot_id}`,secret.ciphertext)};
   const {apiKey,config:{model,baseUrl}}=connection;
   const monitor=monitorMediaResources(parent,resources.guardRoot,resources.cgroupRoot||''),signal=monitor.signal;

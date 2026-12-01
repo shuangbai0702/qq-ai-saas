@@ -212,7 +212,6 @@ def publish_owner_migration_summary(db,payload,product):
     for claim in fresh:claim['updatedAt']=product['preparedAt']
     # Existing settlement checks require the original evidence references.
     settle_commitments(db,'bot_shared',fresh,prior)
-    promoted=agreement_state.promote_from_claims(db,'bot_shared',fresh,now=product['preparedAt'])
     source_claims=[(old,db.execute('SELECT claims FROM memory_summaries WHERE id=?',(old,)).fetchone()[0]) for old in old_ids]
     prior=inherit_claims(source_claims)
     fresh=semantic_claims(fresh)
@@ -249,7 +248,7 @@ def publish_owner_migration_summary(db,payload,product):
         db.execute('DELETE FROM memory_summaries WHERE id IN ('+marks+')',old_ids)
     return {'summaryId':identifier,'consumedSummaryIds':old_ids,'retainedSummaryIds':retained_ids,
             'retainedClaimsCount':len(prior) if retained_ids else 0,'claimsCount':len(claims),
-            'droppedClaimIds':sorted(dropped),'agreementsPromoted':promoted,
+            'droppedClaimIds':sorted(dropped),
             'omittedUnknowns':product['omittedUnknowns'],
             'continuity':product['continuity'],'sourceScopes':sorted(origins),'subjects':sorted(people)}
 
@@ -1123,11 +1122,11 @@ class Reflection:
             metrics['patternsLearned']=metrics.get('patternsLearned',0)+learned
         batch=[] if degraded else derive_claims(scope,payload,materials,batch_corrections(self.db,scope,[r['event'] for r in payload]),data,strict=True)
         claims=semantic_claims_product(batch,audit=operation_audit)
+        metrics['invalidAgreementSlotsRetired']=metrics.get('invalidAgreementSlotsRetired',0)+agreement_state.retire_invalid_owner(self.db,str(cfg.get('ownerUin') or ''),time.time(),operation_audit)
         retired_claims=agreement_state.retired_claims(self.db,claims+prior_claims)
         settle_commitments(self.db,scope,claims,prior_claims,retired=retired_claims)
         for claim in claims:
             if claim['id'] in retired_claims:claim.update(status='expired',protected=False)
-        metrics['agreementsPromoted']=metrics.get('agreementsPromoted',0)+agreement_state.promote_from_claims(self.db,scope,claims)
         claims=semantic_claims(claims)
         identifier=self.db.execute('INSERT INTO memory_summaries(scope,text,sources,updated,schema_version,claims) VALUES(?,?,?,?,2,?)',(scope,text,'[]',time.time(),model_json(claims) if claims else None)).lastrowid
         retiring=set(legacy_product_ids)

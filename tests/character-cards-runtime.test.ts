@@ -8,7 +8,9 @@ test('shared card acknowledgement requires the exact target before advancing app
  shared.group=async()=>({id:'group'});let ack:any={generation:1,revision:2,unchanged:true};shared.request=async()=>ack;
  const ctx:AiRuntimeContext={botId:'fixture',tenantId:'tenant',root,generation:1,revision:2,aiPort:1,protocolPort:2,token:'synthetic',apiKey:'',expectedUin:'91000001',config:defaultConfig,characterCardsEdit:{permitId:'2',target:'expected',origins:[]}};
  await assert.rejects(shared.applyCards(ctx),/acknowledgement mismatch/);ack.target='foreign';await assert.rejects(shared.applyCards(ctx),/acknowledgement mismatch/);assert.equal(updates,0);assert.equal(persists,0);
- ack.target='expected';assert.equal(await shared.applyCards(ctx),true);assert.equal(updates,1);assert.equal(persists,1);
+ ack.target='expected';await assert.rejects(shared.applyCards(ctx),/acknowledgement mismatch/);
+ ack.updatedRegion='persona';await assert.rejects(shared.applyCards(ctx),/acknowledgement mismatch/);assert.equal(updates,0);assert.equal(persists,0);
+ ack.updatedRegion='character_cards';assert.equal(await shared.applyCards(ctx),true);assert.equal(updates,1);assert.equal(persists,1);
 });
 test('concurrent runtime replies cannot regress persisted configuration or cross generations',async()=>{
  const root=await mkdtemp(path.resolve('.local/cards-order-'));await mkdir(path.join(root,'ai'));const file=path.join(root,'ai/runtime.json');await writeFile(file,JSON.stringify({generation:1,revision:1,config:defaultConfig}));

@@ -61,6 +61,34 @@ class DiscardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.requests),1);self.assertNotIn('BLOCKED_ORIGINAL_live',model_json(self.requests))
         self.assertIsNotNone(db.execute("SELECT payload FROM pipeline_work_inputs WHERE event='live'").fetchone()[0])
 
+    async def test_unadopted_ambient_original_joins_checkpoint_and_deadline_fallback(self):
+        from input_reconciliation import checkpoint_inputs
+        from summary_fallback import context
+        r,db=self.prepare(30)
+        for event in ('ambient','directed','latest','effect','future'):
+            self.blocked(db,event,'deferred',at=500 if event=='future' else 40)
+        db.execute("UPDATE pipeline_work_inputs SET addressed_self=0 WHERE status='deferred'")
+        db.execute("UPDATE pipeline_work_inputs SET addressed_self=1 WHERE event='directed'")
+        db.execute("INSERT INTO autonomy_group_inbox VALUES('group:66666','latest','INBOX_KEEP',40,0)")
+        db.execute("INSERT INTO pipeline_action_effects VALUES('effect',1,'test','group:66666','unknown','{}',40)")
+        db.commit()
+        tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertEqual([row[1] for row in checkpoint_inputs(db,tables,129)],['ambient'])
+        rows=db.execute("SELECT scope,subject,event,question,answer,at FROM memory_rounds WHERE scope='bot_shared' ORDER BY at").fetchall()
+        fallback=context(db,'bot_shared',rows)
+        self.assertIn(model_json(['group:66666','ambient']),[item['event'] for item in fallback['discarded']])
+        self.assertNotIn('BLOCKED_ORIGINAL',model_json(fallback['discarded']),'fallback cannot pretend to have interpreted originals')
+        self.assertTrue(r.retry());await r.task
+        self.assertEqual(db.execute('SELECT round_count FROM memory_reconstruction_checkpoints').fetchone(),(30,))
+        wire=model_json(self.requests[0]['messages']);self.assertEqual(wire.count('BLOCKED_ORIGINAL_ambient'),1)
+        for event in ('directed','latest','effect','future'):self.assertNotIn('BLOCKED_ORIGINAL_'+event,wire)
+        checkpoint=db.execute('SELECT checkpoint_id FROM memory_semantic_batches').fetchone()[0]
+        with db:
+            db.execute("UPDATE memory_semantic_batches SET state='retired' WHERE checkpoint_id=?",(checkpoint,))
+            semantic_batch.purge(db,checkpoint)
+        self.assertEqual(db.execute("SELECT status,payload FROM pipeline_work_inputs WHERE event='ambient'").fetchone(),('settled_retired_observation',None))
+        self.assertEqual(db.execute("SELECT count(*) FROM pipeline_work_inputs WHERE payload IS NOT NULL").fetchone()[0],4)
+
     async def test_damaged_blocked_original_is_audited_as_missing_without_stalling_summary(self):
         r,db=self.prepare(30);self.blocked(db,'broken')
         db.execute("UPDATE pipeline_work_inputs SET payload='not-json' WHERE event='broken'");db.commit()

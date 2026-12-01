@@ -54,7 +54,41 @@ def without_sdk_persona(text,persona):
     """
     if not persona:return text
     stripped=legacy_sdk_persona(text,[sha(persona)],persona)
-    return stripped if stripped is not None else text
+    if stripped is not None:return stripped
+    variants=[('',text)]
+    safety_end='\n</safety_instructions>\n\n'
+    if text.startswith('<safety_instructions>\n') and safety_end in text:
+        prefix,_,tail=text.partition(safety_end)
+        variants.append((prefix+safety_end,tail))
+    for prefix,value in variants:
+        if value==persona:return prefix
+        if value.startswith(persona+'\n'):return prefix+value[len(persona)+1:]
+    return text
+
+
+def checkpoint_persona(messages,persona):
+    """Coalesce proven SDK duplicates only inside a licensed checkpoint.
+
+    The caller supplies the current configuration Persona. Its exact owned
+    reference must already exist; unrelated material and all dynamic history
+    remain untouched. This function grants no ordinary-request edit permit.
+    """
+    from context_protocol import is_persona_reference,persona_reference
+    if not isinstance(persona,str) or not persona:return messages
+    head=system_head(messages)
+    def value(message):return json.loads(message['content'].split('\n',1)[1])['persona']
+    if not any(is_persona_reference(m) and value(m)==persona for m in messages[:head]):return messages
+    result=[];kept=False
+    for message in messages[:head]:
+        if not is_persona_reference(message):result.append(message);continue
+        text=value(message)
+        if text==persona:
+            if not kept:result.append(message);kept=True
+            continue
+        residual=without_sdk_persona(text,persona)
+        if residual==text:result.append(message)
+        elif residual.strip():result.append(persona_reference(residual))
+    return result+messages[head:]
 
 
 def legacy_sdk_persona(text,origins,persona,*,replace=False):

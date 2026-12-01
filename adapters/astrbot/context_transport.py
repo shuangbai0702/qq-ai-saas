@@ -298,9 +298,6 @@ def request_context_view(system,contexts,prompt,policy,current_rules,context,too
                 if persona_proof and persona_proof.get('target')==sha(system):
                     prior=legacy_sdk_persona(content,persona_proof['origins'],system)
                     if prior is not None:content=prior
-                if system:
-                    if content==system:content=''
-                    elif content.startswith(system+'\n'):content=content[len(system)+1:]
                 if content.strip():
                     residuals.append(persona_reference(content))
             leading=([persona_reference(system)] if system else [])+residuals

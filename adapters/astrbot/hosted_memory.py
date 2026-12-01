@@ -290,7 +290,8 @@ def semantic_fact_state(db,scope,person):
 
 def apply_summary_facts(db,scope,cfg,data,memory_state,people,event,now,audit=None):
     """Fact-owned semantic CAS updates; caller supplies the legal summary transaction."""
-    from memory_scope import memory_version,safe_memory_text as _safe_memory_text
+    from memory_scope import memory_version
+    from memory_policy import safe as _safe_memory_text
     def reject(category,index,reason):
         if audit:audit.mark(category,index,'rejected',reason)
     saved=0;claimed=set()

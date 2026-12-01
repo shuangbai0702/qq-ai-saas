@@ -1061,7 +1061,7 @@ class ReadonlyJournal:
         changed=db.execute("UPDATE fishbot_readonly_journals SET state='retired',payload=NULL,updated=? WHERE scope=? AND state='ready' AND sha=?",(time.time(),key,sha)).rowcount
         if changed!=1:raise ContextPrefixViolation('journal_owner_retirement_source_changed')
 
-    def retire_semantic_batch(self,permit,authority,state,retirement=None,event_authority=None):
+    def retire_semantic_batch(self,permit,authority,state,retirement=None,event_authority=None,persona=None,system_contract=None):
         """Immediately rebuild a settled Journal from a committed summary.
 
         The owner supplies freshly assembled state, never the old readonly
@@ -1074,6 +1074,11 @@ class ReadonlyJournal:
         if permit.get('scope')!=json.loads(self.scope_key):raise ContextPrefixViolation('semantic_batch_scope_changed')
         from context_foundation import checkpoint_authority,checkpoint_state,execution_view
         base=semantic_retire_projection(self.last.base,permit)
+        from web_base import checkpoint_persona
+        from context_protocol import system_vector_sha
+        normalize=bool(system_contract and system_contract.db is self.db and
+                       system_contract.scope_sha(permit['scope']) in (None,system_vector_sha(self.last.wire)))
+        if normalize:base=checkpoint_persona(base,persona)
         state=execution_view(checkpoint_state(copy.deepcopy(state)))
         messages=base+([copy.deepcopy(event_authority)] if event_authority is not None else [])
         messages.append({'role':'user','content':READONLY_CURRENT+'\n'+model_json(state)})
@@ -1094,7 +1099,12 @@ class ReadonlyJournal:
         candidate.main_conversation=self.last.main_conversation
         candidate.pending_system_checkpoint=permit['id']
         from semantic_batch import purge
-        if not self.stage_candidate(candidate,on_stage=lambda:purge(self.db,permit['id'])):return False
+        def retire():
+            if normalize and system_contract.adopt_checkpoint_persona(self.last.wire,candidate.wire,persona,permit['scope'],permit['id']):
+                authority.checkpoint_issue(permit['scope'],permit['id'],'persona_normalization',
+                    {'beforeSha':system_vector_sha(self.last.wire),'afterSha':system_vector_sha(candidate.wire),'result':'normalized'},resolved=True)
+            purge(self.db,permit['id'])
+        if not self.stage_candidate(candidate,on_stage=retire):return False
         return self._accept_staged(candidate)
 
     def commit(self,prepared):
