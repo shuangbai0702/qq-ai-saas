@@ -15,11 +15,11 @@ def checkpoint_inputs(db,tables,cutoff,*,ambient=None):
     if ambient is None:ambient=ambient_retirement_candidates(db,tables)
     rows=db.execute("""SELECT i.scope,i.event,i.subject,i.payload,
       coalesce(i.observed_at,i.created),i.payload_sha,i.status FROM pipeline_work_inputs i
-      WHERE (i.status LIKE 'blocked_%' OR i.status='deferred') AND i.payload IS NOT NULL
+      WHERE (i.status LIKE 'blocked_%' OR i.status='deferred' OR i.status LIKE 'settled%') AND i.payload IS NOT NULL
       AND coalesce(i.observed_at,i.created)<=?
       AND NOT EXISTS(SELECT 1 FROM pipeline_scope_work w WHERE w.scope=i.scope)
       ORDER BY coalesce(i.observed_at,i.created),i.scope,i.event""",(cutoff,)).fetchall()
-    return [row for row in rows if row[-1].startswith('blocked_') or (row[0],row[1]) in ambient]
+    return [row for row in rows if row[-1]!='deferred' or (row[0],row[1]) in ambient]
 
 
 def ambient_retirement_candidates(db,tables,*,recovery=False):

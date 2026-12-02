@@ -40,6 +40,8 @@ class Freshness(unittest.IsolatedAsyncioTestCase):
         self.f.observe('group:54321','2','22222','别的群')
         guard_dispatch(event,store,lambda:True,'send_group_msg',{'group_id':12345})
         self.f.observe('group:12345','3','33333','目标群新消息')
+        guard_dispatch(event,store,lambda:True,'send_group_msg',{'group_id':12345})
+        self.f.groups.pop('group:12345')
         with self.assertRaises(PreDispatchRejected):guard_dispatch(event,store,lambda:True,'send_group_msg',{'group_id':12345})
         with self.assertRaises(PreDispatchRejected):guard_dispatch(event,store,lambda:False,'send_private_msg',{'user_id':11111})
     async def test_group_tool_known_rejection_is_not_unknown_or_confirmed(self):
@@ -58,7 +60,7 @@ class Freshness(unittest.IsolatedAsyncioTestCase):
         try:
             with patch.object(group_actions,'group_access',access):
                 task=asyncio.create_task(group_actions.send(event,{'behavior':{'ownerUin':'11111'}},db,'12345','真实目标群文本','',lambda:True,lambda *args:None,review=review))
-                await asyncio.wait_for(entered.wait(),2);self.f.observe('group:12345','3','33333','复核后新消息');release.set()
+                await asyncio.wait_for(entered.wait(),2);self.f.groups.pop('group:12345');release.set()
                 result=json.loads(await task)
             self.assertEqual(result['status'],'not_sent');self.assertEqual(sent,[])
             self.assertEqual(db.execute('SELECT state FROM group_message_attempts').fetchone()[0],'not_sent')
@@ -87,7 +89,7 @@ class Freshness(unittest.IsolatedAsyncioTestCase):
         try:
             with patch.object(group_actions,'group_access',access):
                 task=asyncio.create_task(group_actions.send(event,{'behavior':{'ownerUin':'11111','splitMessages':True}},db,'12345','第一条\n\n第二条','',lambda:True,lambda *args:None,review=review))
-                await asyncio.wait_for(entered.wait(),2);self.f.observe('group:12345','new','33333','刚到的新消息');release.set()
+                await asyncio.wait_for(entered.wait(),2);self.f.groups.pop('group:12345');release.set()
                 result=json.loads(await task)
             pipeline.finish(work,{})
             self.assertEqual(result['status'],'partial')
@@ -115,7 +117,7 @@ class Freshness(unittest.IsolatedAsyncioTestCase):
         try:
             with patch.object(group_actions,'group_access',access):
                 task=asyncio.create_task(group_actions.send(event,{'behavior':{'ownerUin':'11111'}},db,'12345','单条文本','',lambda:True,lambda *args:None,review=review))
-                await asyncio.wait_for(entered.wait(),2);self.f.observe('group:12345','single-new','33333','新消息');release.set()
+                await asyncio.wait_for(entered.wait(),2);self.f.groups.pop('group:12345');release.set()
                 result=json.loads(await task)
             pipeline.finish(work,{})
             pipeline.release_work(work)
@@ -143,13 +145,15 @@ class Freshness(unittest.IsolatedAsyncioTestCase):
             pipeline.finish(work,{})
             self.assertEqual((work.attempted,work.confirmed,work.status),(1,0,'unknown'))
         finally:db.close()
-    async def test_failed_review_with_new_arrivals_must_retry_before_fallback(self):
+    async def test_failed_review_with_new_arrivals_keeps_only_admitted_reply_fallback(self):
         self.f.observe('group:12345','2','22222','补充')
         async def fail(data):
             self.f.observe('group:12345','3','33333','新消息')
             raise TimeoutError('provider')
         result=await self.f.check('group:12345',self.cursor,self.start,'1','草稿','',fail,lambda:True,fallback=True)
-        self.assertEqual(result['action'],'retry');self.assertNotIn('quote_original',result)
+        self.assertEqual(result['action'],'keep');self.assertTrue(result['quote_original'])
+        result=await self.f.check('group:12345',self.cursor,self.start,'1','草稿','',fail,lambda:True,fallback=False)
+        self.assertEqual(result['action'],'drop')
     async def test_replacement_cannot_smuggle_renderer_accepted_partial_controls(self):
         self.f.observe('group:12345','2','22222','补充')
         for text in ('新回复[AT:12345','新回复[M E M E:bf_new','新回复[V O I C E:long'):
@@ -162,13 +166,17 @@ class Freshness(unittest.IsolatedAsyncioTestCase):
             value=await self.run_check(action);self.assertEqual(value['action'],action)
             self.assertEqual(self.calls[-1]['latest_messages'][0]['sender_id'],'22222')
         self.assertIn('[QQ_BREAK]',(await self.run_check('replace'))['text'])
-    async def test_new_arrival_during_review_cannot_receive_old_permit(self):
+    async def test_new_arrival_during_review_cannot_veto_judgment_or_gain_coverage(self):
         self.f.observe('group:12345','2','22222','补充')
         entered=asyncio.Event();release=asyncio.Event()
         async def call(data):entered.set();await release.wait();return '{"action":"keep"}'
         task=asyncio.create_task(self.f.check('group:12345',self.cursor,self.start,'1','草稿','',call,lambda:True))
         await entered.wait();self.f.observe('group:12345','3','33333','又改口了');release.set()
-        self.assertEqual((await task)['action'],'retry')
+        result=await task
+        self.assertEqual(result['action'],'keep');self.assertEqual(result['cursor'],self.cursor+1)
+        self.assertEqual(result['responded_events'],[]);self.assertEqual(result['ignored_events'],[])
+        later=self.f.changes('group:12345',result['cursor'],self.start)
+        self.assertEqual([row['event'] for row in later],['3'])
     async def test_generation_change_and_cancellation(self):
         self.f.observe('group:12345','2','22222','补充');valid=True
         entered=asyncio.Event();release=asyncio.Event()

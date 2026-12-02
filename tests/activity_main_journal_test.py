@@ -88,6 +88,41 @@ class Activity(unittest.IsolatedAsyncioTestCase):
 
     async def activate(self,identifier=None,continuation=False,action_patch=None):
         return await self.brain.execute('qq',self.activation_request(identifier,continuation,action_patch))
+    async def test_due_goal_reference_reaches_sdk_once_without_a_goal_snapshot(self):
+        due={'id':'00000000-0000-4000-8000-000000000099','revision':3,'status':'active','notBefore':int(time.time()*1000)-1000}
+        with patch('autonomous_goals.manifest',return_value={'fixture':True}):
+            await self.activate(action_patch={'activationTrigger':'handoff-due','dueGoal':due})
+        self.assertEqual(len(self.requests),1)
+        wire=json.dumps(self.requests[-1]['messages'],ensure_ascii=False)
+        self.assertEqual(wire.count(due['id']),1);self.assertIn('NO_REPLY或激活完成不等于履约',json.dumps(self.requests[-1]['tools'],ensure_ascii=False))
+        self.assertNotIn('EXACT_CURRENT_GOAL',wire)
+        first=copy.deepcopy(self.requests[-1]['messages'])
+        with patch('autonomous_goals.manifest',return_value={'fixture':True}):
+            await self.activate(action_patch={'activationTrigger':'handoff-due','dueGoal':due})
+        self.assertEqual(len(self.requests),2)
+        self.assertEqual(self.requests[-1]['messages'][:len(first)],first)
+        self.assertEqual(json.dumps(self.requests[-1]['messages']).count(due['id']),1,'unchanged Goal reference must not replay')
+    async def test_checkpoint_callback_supplies_authoritative_persona_for_licensed_normalization(self):
+        with patch('semantic_async.finish',new_callable=AsyncMock,return_value={'retired':1,'pending':0}) as finish:
+            await self.st.reflection.checkpoint_callback('bot_shared')
+        self.assertEqual(finish.await_args.args[1]['_persona'],self.settings['qq']['config']['systemPrompt'])
+        self.assertEqual(finish.await_args.args[2],'bot_shared')
+        self.assertTrue(finish.await_args.args[3]())
+    async def test_foreground_task_permit_failure_returns_tool_result_but_real_invalidation_cancels(self):
+        request=self.activation_request();event=self.brain.make_event('qq',request['work'],'private:12345678','foreground request','90000000')
+        valid=True
+        tools=self.brain.foreground_tools('qq',event,lambda:valid)
+        context=NS(context=NS(event=event))
+        self.brain.policies['qq']['until']=time.time()*1000-1
+        for tool in tools:
+            if tool.name not in ('propose_background_task','cancel_background_task'):continue
+            args={'objective':'以后提醒'} if tool.name=='propose_background_task' else {}
+            result=json.loads(await tool.call(context,**args))
+            self.assertEqual(result['reason'],'permit_expired');self.assertFalse(result['queued'])
+            valid=False
+            with self.assertRaises(asyncio.CancelledError):await tool.call(context,**args)
+            valid=True
+        self.assertEqual(self.st.db.execute('SELECT count(*) FROM pipeline_handoffs').fetchone()[0],0)
     async def test_real_sdk_rate_limit_remains_failed_in_pipeline_settlement(self):
         self.response_status=429;request=self.activation_request()
         result=await self.brain.execute('qq',request)

@@ -21,6 +21,20 @@ def message(event='1',scope=SCOPE,image=False):
 from summary_stream_fixture import summary_provider
 
 class ProjectionTests(unittest.TestCase):
+    def test_incomplete_view_references_only_attached_images_without_changing_original_blocks(self):
+        image='data:image/png;base64,YQ=='
+        items=[{'event':'source','images':[image],'available_observations':[[{'role':'user','content':[
+            {'type':'image_url','image_url':{'url':image,'detail':'high'},'future':'preserved'},
+            {'type':'image_url','image_url':{'url':'https://not-attached.invalid/image'}},
+            {'type':'image_url','image_url':'unknown-shape'},
+            {'type':'future_content','value':{'opaque':'exact'}}]}]]}]
+        original=copy.deepcopy(items);view=material.incomplete_view(items)
+        self.assertEqual(items,original);self.assertNotIn('images',view[0])
+        content=view[0]['available_observations'][0][0]['content']
+        self.assertEqual(content[0],{'type':'image_ref','id':material.hashlib.sha256(image.encode()).hexdigest(),'image_url':{'detail':'high'},'future':'preserved'})
+        self.assertEqual(content[1:],items[0]['available_observations'][0][0]['content'][1:])
+        self.assertNotIn(image,material.model_json(view))
+
     def test_storage_view_is_detached_idempotent_and_preserves_provenance(self):
         item=material.snapshots([message(image=True)],'bot_shared')[0]
         secret='sk-abcdefghijklmnop'
@@ -66,19 +80,18 @@ class ProjectionTests(unittest.TestCase):
         self.assertFalse(material.snapshots([original],SCOPE)[0]['complete'])
         self.assertEqual(before['content'],original['content'][:-1])
     def test_whole_block_current_turn_digest_and_tools(self):
-        old=message();new=message('2');history=[{'role':'system','content':'policy'},old,{'role':'assistant','content':'红茶'},new]
-        proof={'1':{'subject':'12345678','digest':material.digest(old),'reply_digest':material.reply_digest(history[1:3])}}
-        self.assertEqual(material.project_history(history,proof,SCOPE,'2'),[history[0],new])
-        self.assertEqual(material.project_history(history,proof,'group:55555','2'),history)
-        self.assertEqual(material.project_history(history,proof,SCOPE,'1'),history)
-        changed=copy.deepcopy(history);changed[1]['content'][1]['text']='新引用'
-        self.assertEqual(material.project_history(changed,proof,SCOPE,'2'),changed)
-        tools=[old,{'role':'assistant','tool_calls':[{'id':'call1'}]},{'role':'tool','tool_call_id':'call1','content':'未整理的证据'},new]
-        self.assertEqual(material.project_history(tools,proof,SCOPE,'2'),tools)
-        changed_reply=copy.deepcopy(history);changed_reply[2]['content']='摘要后追加的新结果'
-        self.assertEqual(material.project_history(changed_reply,proof,SCOPE,'2'),changed_reply)
-        legacy={'1':{'subject':'12345678','digest':material.digest(old)}}
-        self.assertEqual(material.project_history(history,legacy,SCOPE,'2'),history)
+        from readonly_journal import semantic_retire_projection
+        old=message();new=message('2',image=True)
+        tools=[{'role':'assistant','content':None,'tool_calls':[{'id':'call1'}]},
+               {'role':'tool','tool_call_id':'call1','content':'exact tool result'},
+               {'role':'assistant','content':'confirmed reply'}]
+        history=[{'role':'system','content':'policy'},old,*tools,new];before=copy.deepcopy(history)
+        permit={'scope':SCOPE,'semanticBatch':True,'batchMembers':[event_key(SCOPE,'1')]}
+        self.assertEqual(semantic_retire_projection(history,permit),[history[0],new])
+        self.assertEqual(semantic_retire_projection(history,{**permit,'scope':'group:55555'}),history)
+        self.assertEqual(semantic_retire_projection(history,{**permit,'batchMembers':[event_key(SCOPE,'2')]}),history[:-1])
+        self.assertEqual(history,before,'member projection cannot mutate the supplied Journal or media')
+        self.assertFalse(hasattr(material,'project_history'),'retired per-event Coverage cannot become an alternate history editor')
 
 class ReflectionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -87,12 +100,12 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
         self.journal=ReadonlyJournal(self.db,SCOPE)
         self.store.model_journals[SCOPE]=self.journal
     def tearDown(self):self.store.close();self.tmp.cleanup()
-    async def test_old_hold_joins_complete_batch_without_counting_as_new_round(self):
+    async def test_old_pending_joins_complete_batch_without_counting_as_new_round(self):
         self.add()
         held=material.snapshots([message('old-held')],SCOPE)[0]
         self.db.execute('INSERT INTO memory_pending VALUES(?,?,?,?,?,?)',(SCOPE,'12345678','old-held',held['text'],'',0))
         self.db.execute('INSERT INTO memory_round_material VALUES(?,?,?,?)',(SCOPE,'old-held','12345678',json.dumps(held)))
-        self.db.execute("INSERT INTO memory_hold_rounds VALUES(?,?,NULL,'uncovered',0)",(SCOPE,'old-held'));self.db.commit()
+        self.db.commit()
         seen=[]
         async def chat(**kw):
             seen.append(json.loads(kw['prompt']))
@@ -102,12 +115,12 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(row['event']=='old-held' for row in seen[0]['turns']))
         self.assertEqual(len(seen[0]['turns']),31)
         self.assertIsNotNone(self.db.execute('SELECT material FROM memory_round_material WHERE event=?',('old-held',)).fetchone())
-        self.assertEqual(self.db.execute('SELECT reason FROM memory_hold_rounds WHERE event=?',('old-held',)).fetchone()[0],'uncovered')
+        self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_hold_rounds'").fetchone())
         self.assertEqual(self.db.execute('SELECT round_count FROM memory_reconstruction_checkpoints').fetchone()[0],30)
         self.assert_member('old-held')
         self.finish()
         self.assertIsNone(self.db.execute('SELECT material FROM memory_round_material WHERE event=?',('old-held',)).fetchone())
-        self.assertIsNone(self.db.execute('SELECT reason FROM memory_hold_rounds WHERE event=?',('old-held',)).fetchone())
+        self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_hold_rounds'").fetchone())
     def add(self,image=False,start=0):
         for i in range(start,start+30):
             msg=message(str(i),image=image)
@@ -123,7 +136,7 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
     def assert_member(self,event):
         rows=self.db.execute('SELECT members FROM memory_semantic_batches WHERE scope=?',(SCOPE,)).fetchall()
         self.assertTrue(any(event_key(SCOPE,event) in json.loads(raw) for raw, in rows),event)
-        self.assertEqual(material.coverage(self.db,SCOPE),{},'semantic replacement uses a batch permit, never per-event Coverage')
+        self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_summary_coverage'").fetchone(),'semantic replacement uses a batch permit, never per-event Coverage')
     def finish(self):
         history=[{'role':'system','content':'unchanged tenant System'}]
         for event,raw in self.db.execute('SELECT event,material FROM memory_round_material WHERE scope=? ORDER BY rowid',(SCOPE,)):
@@ -158,7 +171,7 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.execute('SELECT count(*) FROM memory_round_material').fetchone()[0],0)
         from memory_reflection import invalidate
         invalidate(self.db,SCOPE,'12345678');self.db.commit()
-        self.assertEqual(material.coverage(self.db,SCOPE),{})
+        self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_summary_coverage'").fetchone())
 
     async def test_only_exact_successful_30_round_summary_mints_single_use_permit(self):
         async def summarize(**kw):return NS(completion_text=json.dumps({'summary':'30轮已成功整理的真实摘要'}))
@@ -215,9 +228,9 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.store.reflection.reserve_context_reconstruction('private:12345678','retry',[],proof))
         other_scope={**proof,'contextScope':'private:99999999'}
         self.assertIsNone(self.store.reflection.reserve_context_reconstruction('private:12345678','other-scope',[],other_scope))
-        self.assertEqual(self.db.execute('SELECT count(*) FROM memory_web_context_permits').fetchone()[0],0)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_web_context_permits'").fetchone())
 
-    async def test_29_round_and_failed_summary_never_mint_reconstruction_permit(self):
+    async def test_29_round_does_not_mint_and_failure_degrades_only_at_a_legal_checkpoint(self):
         async def summarize(**kw):return NS(completion_text=json.dumps({'summary':'ordinary summary'}))
         # The converged contract: a 29-round batch is not even scheduled, and
         # it certainly never mints (B package).
@@ -230,13 +243,16 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
         async def fail(**kw):calls.append(kw);raise RuntimeError('offline fixture failure')
         self.assertTrue(self.store.reflection.maybe_start(SCOPE,{'memorySummary':True,'summaryRounds':30,'naturalConversation':False},summary_provider(fail),lambda:True,{},self.var))
         await self.drain()
-        self.assertEqual(len(calls),2)
-        self.assertEqual(self.db.execute('SELECT count(*) FROM memory_reconstruction_checkpoints').fetchone()[0],0)
+        self.assertEqual(len(calls),1,'a generic non-transport failure must not repeat an identical request')
+        self.assertEqual(self.db.execute('SELECT round_count,state FROM memory_reconstruction_checkpoints').fetchone(),(59,'available'))
+        audit=json.loads(self.db.execute("SELECT counts FROM memory_operation_audits WHERE reason='degraded_checkpoint'").fetchone()[0])
+        self.assertEqual(audit['degradation']['rounds'],59)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM memory_round_material').fetchone()[0],59,'originals remain until licensed Journal replacement')
     async def test_failed_vision_keeps_rounds_and_no_coverage(self):
         self.add(image=True)
         async def chat(**kw):raise RuntimeError('vision failed')
         self.start(chat);await self.drain()
-        self.assertEqual(material.coverage(self.db,SCOPE),{})
+        self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_summary_coverage'").fetchone())
         self.assertEqual(self.db.execute('SELECT count(*) FROM memory_rounds').fetchone()[0],30)
     async def test_recovered_private_material_joins_next_ordinary_summary(self):
         self.add(start=100)
@@ -274,7 +290,7 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
         # A stale unified summary result is discarded before its transaction;
         # cancellation is an implementation detail, not retirement evidence.
         await self.drain()
-        self.assertEqual(material.coverage(self.db,SCOPE),{})
+        self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_summary_coverage'").fetchone())
         self.assertEqual(self.db.execute('SELECT count(*) FROM memory_semantic_batches').fetchone()[0],1)
         self.assertEqual(self.db.execute('SELECT count(*) FROM memory_round_material').fetchone()[0],30)
     def test_redaction_and_budget_never_create_false_proof(self):
@@ -283,7 +299,7 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
         raw=self.db.execute('SELECT material FROM memory_round_material').fetchone()[0]
         self.assertNotIn('sk-abcdefghijklmnop',raw)
         self.assertEqual(json.loads(raw)['digest'],material.digest(msg))
-        self.assertEqual(material.coverage(self.db,SCOPE),{})
+        self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_summary_coverage'").fetchone())
     async def test_full_confirmed_reply_is_not_silently_cut_to_800(self):
         long_reply='真实内容。'*200+'这是末尾的重要更正'
         self.store.reflection.record(SCOPE,'12345678','long','问题',long_reply,materials=material.snapshots([message('long')],SCOPE))
@@ -303,7 +319,7 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
         self.store.reflection.maybe_start(SCOPE,{'memory':True,'memorySummary':True,'summaryRounds':30},summary_provider(chat),lambda:current,{},self.var)
         current=False
         await self.drain()
-        self.assertEqual(calls,[]);self.assertEqual(material.coverage(self.db,SCOPE),{})
+        self.assertEqual(calls,[]);self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_summary_coverage'").fetchone())
         self.assertEqual(self.db.execute('SELECT count(*) FROM memory_rounds').fetchone()[0],30)
 
     async def test_material_contract_rejects_wrong_scope_shape_and_future_version(self):
@@ -318,7 +334,7 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
         calls=[]
         async def chat(**kw):calls.append(kw);return NS(completion_text=json.dumps({'summary':'按现存片段整理，原文格式不可读取'}))
         self.start(chat);await self.drain()
-        self.assertEqual(len(calls),1);self.assertEqual(material.coverage(self.db,SCOPE),{})
+        self.assertEqual(len(calls),1);self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_summary_coverage'").fetchone())
         prompt=json.loads(calls[0]['prompt'])
         self.assertEqual(len(prompt['turns']),29)
         missing=next(row for row in prompt['incomplete_material'] if row['event']==event)

@@ -912,7 +912,7 @@ class Reflection:
 
     def _build_summary_request(self,scope,rows,cfg,insight_enabled):
         from semantic_batch import discard_failed_service_inputs,load
-        from summary_material import summary_claims,protected_claim,claim_view,model_view
+        from summary_material import summary_claims,protected_claim,claim_view,model_view,incomplete_view
         discard_failed_service_inputs(self.db,scope)
         if callable(self.recapture):self.recapture(scope,[r[2] for r in rows])
         payload=[{'sender_id':r[1],'event':r[2],'user':r[3],'bot':r[4],'at':r[5],'source':message_provenance.get(self.db,scope,r[2])} for r in rows]
@@ -952,11 +952,13 @@ class Reflection:
         from activation_rounds import split_material,metadata as activation_metadata
         dialogue_payload,activity_material=split_material(self.db,scope,payload)
         input_authors,_=split_material(self.db,scope,input_authors)
-        author_payload=summary_author_witnesses(scope,input_authors+dialogue_payload,[d for d in discarded if not activation_metadata(self.db,scope,d['event'])])
+        visible_discarded=[d for d in discarded if d['missing']!='previous_checkpoint']
+        visible_events={r['event'] for r in dialogue_payload}|{d['event'] for d in visible_discarded}
+        author_payload=summary_author_witnesses(scope,[r for r in input_authors if r['event'] in visible_events]+dialogue_payload,[d for d in visible_discarded if not activation_metadata(self.db,scope,d['event'])])
         persona=str(cfg.get('_persona',''))
         prompt={'source_scope':scope,'persona':persona[:5000],'persona_visibility':{'total_chars':len(persona),'shown_chars':min(5000,len(persona)),'partial':len(persona)>5000},'turns':dialogue_payload}
         if activity_material:prompt['autonomous_activations']=activity_material
-        if discarded:prompt['incomplete_material']=[{k:v for k,v in item.items() if k!='images'} for item in discarded]
+        if visible_discarded:prompt['incomplete_material']=incomplete_view(visible_discarded)
         if scope=='bot_shared':prompt['previous_summaries']=previous_products
         prior_claims=[];prior_ids=set()
         prior_summary_ids=[r[0] for r in foundation_bigs(self.db,scope)]+[r[0] for r in self.db.execute("SELECT s.id FROM memory_summaries s LEFT JOIN memory_summary_levels l ON l.id=s.id WHERE s.scope=? AND coalesce(l.kind,'small')='small' ORDER BY s.id",(scope,))]
@@ -990,15 +992,15 @@ class Reflection:
         system+=' previous_commitments是此前有来源的未完约定与未解决话题（含agreement和interpretation）；若本批同一说话人有更晚原话明确接受、完成、取消该约定，或明确解决、放弃该话题，在对应commitments条目附supersedes:[此前真实claim的id]，接受填accepted（尚未履行），完成填executed，取消或放弃填canceled；仅明确解决的话题填executed。没有明确关系或来源不一致则省略，不猜匹配，不得凭空宣布完成或解决。重要状态变化须写入summary，旧约定或旧话题不能继续描述成当前有效。'
         if callable(self.recapture):self.recapture(scope,[r['event'] for r in payload])
         materials,summary_images,image_bindings=load(self.db,scope,payload,allow_empty=bool(discarded))
-        if discarded:
-            for item in discarded:
+        if visible_discarded:
+            for item in visible_discarded:
                 for image in item['images']:
                     if image not in summary_images:
                         summary_images.append(image)
                         image_bindings.append({'id':hashlib.sha256(image.encode()).hexdigest(),'position':len(summary_images),'events':[item['event']]})
                     else:
                         image_bindings[summary_images.index(image)]['events'].append(item['event'])
-            system+=' incomplete_material仅包含尽力回采后确实仍存在的片段和图片；missing部分未提供，绝不声称看过或猜测补全。仅理解可见材料并提炼，缺失不是人物事实；本批产物成功提交并替换Journal后，现存热材料一并退休。'
+            system+=' incomplete_material仅包含尽力回采后确实仍存在的片段和图片，image_ref.id对应images.id的实际附图；missing部分未提供，绝不声称看过或猜测补全。仅理解可见材料并提炼，缺失不是人物事实；本批产物成功提交并替换Journal后，现存热材料一并退休。'
         prompt['observed_requests']=model_view(materials,payload)
         prompt['images']=image_bindings
         learning_batches=[];learning_epoch=None
@@ -1162,8 +1164,9 @@ class Reflection:
             self.db.execute('INSERT INTO memory_checkpoint_admin_overrides VALUES(?,?,?,?)',(checkpoint_id,_manual['administrator'],_manual['request_id'],time.time()))
         media_release=commit_batch(self.db,scope,checkpoint_id,materials,rows[-1][5],discarded=discarded,administrator=_manual.get('administrator') if _manual else None,request_id=_manual.get('request_id') if _manual else None)
         if discarded:
-            recovery_counts={kind:sum(item['missing']==kind for item in discarded) for kind in ('full_original','incomplete_original','conflicting_originals')}
+            recovery_counts={kind:sum(item['missing']==kind for item in discarded) for kind in ('full_original','incomplete_original','conflicting_originals','previous_checkpoint')}
             metrics['semanticMaterialRecovery']={'checkpointId':checkpoint_id,**recovery_counts}
+            self.checkpoint_issue(scope,checkpoint_id,'semantic_material_recovery',recovery_counts,resolved=True)
             if _manual is not None:_manual['discarded']=recovery_counts
         metrics['semanticMediaUntracked']=media_release.get('untracked',0)
         metrics['summariesSaved']=metrics.get('summariesSaved',0)+1

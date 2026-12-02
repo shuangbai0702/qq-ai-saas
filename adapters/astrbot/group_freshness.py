@@ -38,16 +38,17 @@ class PreDispatchRejected(RuntimeError):
 def guard_dispatch(event,store,current,action,params):
     """Fence the actual destination after coroutine scheduling/media awaits.
 
-    R7A: the same destination-cursor fence covers private chats. Only a scope
-    whose cursor was snapshotted for this Work is fenced; other conversations
-    never trigger anything here."""
+    A review owns its observed snapshot, not future conversation. Later input
+    remains queued; it cannot revoke the model's semantic keep judgment. Real
+    Work/permission invalidation and a lost observation owner still reject.
+    """
     if not current():raise PreDispatchRejected('stale_work')
     if action=='send_group_msg':destination='group:'+str(params.get('group_id'))
     elif action=='send_private_msg':destination='private:'+str(params.get('user_id'))
     else:return
     cursor=(event.get_extra('_hosted_freshness_cursors') or {}).get(destination)
-    if cursor is not None and (store is None or store.freshness.cursor(destination)!=cursor):
-        raise PreDispatchRejected('destination_changed_before_dispatch')
+    if cursor is not None and (store is None or store.freshness.cursor(destination)<cursor):
+        raise PreDispatchRejected('destination_review_owner_lost')
 
 
 def review_request(payload,persona,owner,self_id,group=True):
@@ -136,8 +137,8 @@ class GroupFreshness:
             if timeout<=0:raise TimeoutError('review_budget')
             raw=await asyncio.wait_for(call({'scope':scope,'draft':draft[:2400],'already_sent':confirmed[:2400],'latest_messages':changes}),timeout)
             if not valid():return {'action':'drop','cursor':version,'reason':'stale_work','checked':True}
-            # Never let a late reviewer bless messages it did not observe.
-            if self.cursor(scope)!=version:return {'action':'retry','cursor':cursor,'reason':'changed_during_review','checked':True}
+            # Judge the supplied snapshot once. Arrivals during this await are
+            # not covered/ignored by this decision and retain their own Work.
             from autonomy import parse_object
             value=parse_object(raw)
             if not isinstance(value,dict) or value.get('action') not in ('keep','replace','drop'):raise ValueError('invalid_decision')
@@ -155,12 +156,12 @@ class GroupFreshness:
             if not isinstance(covered,list) or len(covered)>12 or any(not isinstance(e,str) or e not in known for e in covered):raise ValueError('invalid_event_coverage')
             if not isinstance(ignored,list) or len(ignored)>12 or any(not isinstance(e,str) or e not in known for e in ignored) or set(ignored)&set(covered):raise ValueError('invalid_event_disposition')
             return {'action':action,'text':text if action=='replace' else '', 'cursor':version,'reason':str(value.get('reason','model'))[:80],'checked':True,
+                    **({'quote_original':True} if fallback and not confirmed and self.cursor(scope)!=version and action=='keep' else {}),
                     'responded_events':list(dict.fromkeys(covered)) if action in ('keep','replace') and not confirmed else [],
                     'ignored_events':list(dict.fromkeys(ignored))}
         except asyncio.CancelledError:raise
         except Exception:
             if not valid():return {'action':'drop','cursor':version,'reason':'stale_work','checked':True}
-            if self.cursor(scope)!=version:return {'action':'retry','cursor':cursor,'reason':'changed_during_review','checked':True}
             # A failed checker must not swallow an admitted real question.
             # The caller must pin this fallback to the original protocol ID.
             # Unsolicited output and partial tails have no such fallback.

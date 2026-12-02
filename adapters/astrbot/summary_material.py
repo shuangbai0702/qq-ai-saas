@@ -5,7 +5,7 @@ batches replace and retire their original hot content under the batch contract.
 Summaries add a bounded structured claims layer (schema_version=2) derived from
 trusted events, materials and recorded corrections; v1 rows are read as-is.
 """
-import asyncio,hashlib,json,re
+import asyncio,copy,hashlib,json,re
 from context_protocol import SOURCE,source,digest,reply_digest,image_notice,model_json,supported_block,tool_round_block,tools_digest,TOOL_ARGUMENT_CHARS,TOOL_RESULT_CHARS
 from memory_policy import DEFAULT_SUMMARY_ROUNDS
 MAX_TEXT=64000
@@ -371,6 +371,35 @@ def recover_archived_materials(db,scope,events):
         if valid_material(latest,scope) and latest.get('complete') is True:remember(db,scope,[latest])
     missing=sorted(event for event in initial if not complete(event))
     return {'recovered':len(initial)-len(missing),'missing':missing,'invalid_archives':invalid}
+
+
+def incomplete_view(items):
+    """Model-only fragments: inline images are already attached by exact ID.
+
+    Preserve unknown content and the physical block structure. Never rewrite
+    stored material or copy base64 image bodies into the text prompt as well.
+    """
+    result=[]
+    for item in items:
+        row=copy.deepcopy({k:v for k,v in item.items() if k!='images'})
+        images={url:hashlib.sha256(url.encode()).hexdigest() for url in item.get('images',[])}
+        for block in row.get('available_observations',[]):
+            for message in block:
+                content=message.get('content')
+                if not isinstance(content,list):continue
+                for index,part in enumerate(content):
+                    if not isinstance(part,dict) or part.get('type')!='image_url':continue
+                    attachment=part.get('image_url')
+                    if not isinstance(attachment,dict):continue
+                    url=attachment.get('url')
+                    if isinstance(url,str) and url in images:
+                        reference={**part,'type':'image_ref','id':images[url]}
+                        details={k:v for k,v in attachment.items() if k!='url'}
+                        if details:reference['image_url']=details
+                        else:reference.pop('image_url')
+                        content[index]=reference
+        result.append(row)
+    return result
 
 
 def model_view(materials,turns):

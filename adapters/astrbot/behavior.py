@@ -249,25 +249,16 @@ def install_runtime(core,settings):
             finally:
                 m['groupFreshnessLatencyMs']=round((time.monotonic()-started)*1000)
                 autonomy.decision_token_limit.reset(limit);current_message_event.reset(token)
-        # One retry handles a burst arriving during review. Continuous chatter
-        # cannot create an unbounded model loop or bless an unseen revision.
-        # Only this destination's observed conversation invalidates the draft.
-        # Shared memory stays live for new requests; its global epoch and row
-        # revisions do not attribute a change to the current conversation.
-        # The whole check shares one auxiliary disposition record: keep,
-        # replace and drop are applied decisions (adoption of the judgment,
-        # not proof of a send); an exhausted retry is honestly not adopted.
+        # One semantic decision per supplied snapshot. Later chat is queued,
+        # not a programmatic veto or proof that it has already been handled.
         from model_cache import auxiliary_scope,adopted,discarded
         with auxiliary_scope(provider,phase,work.event_id,scope):
-            for _ in range(2):
-                began=time.monotonic()
-                fallback=work.scope==scope and work.source in ('message','deferred_group') and bool(re.fullmatch(r'-?\d+',work.event_id)) and int(work.event_id)!=0
-                timeout=float(getattr(provider,'provider_config',{}).get('timeout',60) or 60)
-                decision=await st.freshness.check(scope,cursor,work.started,work.event_id,draft,confirmed,call,lambda:delivery_current(event) and stores.get(event.get_platform_id()) is st,timeout=max(0,timeout-event.get_extra('_hosted_freshness_elapsed',0)),fallback=fallback,
-                    seen_events=(event.get_extra('_hosted_model_seen_events') or {}).get(scope))
-                if decision.get('checked'):event.set_extra('_hosted_freshness_elapsed',event.get_extra('_hosted_freshness_elapsed',0)+time.monotonic()-began)
-                if decision['action']!='retry':break
-            if decision['action']=='retry':decision={**decision,'action':'drop','reason':'group_changed_during_review'}
+            began=time.monotonic()
+            fallback=work.scope==scope and work.source in ('message','deferred_group') and bool(re.fullmatch(r'-?\d+',work.event_id)) and int(work.event_id)!=0
+            timeout=float(getattr(provider,'provider_config',{}).get('timeout',60) or 60)
+            decision=await st.freshness.check(scope,cursor,work.started,work.event_id,draft,confirmed,call,lambda:delivery_current(event) and stores.get(event.get_platform_id()) is st,timeout=max(0,timeout-event.get_extra('_hosted_freshness_elapsed',0)),fallback=fallback,
+                seen_events=(event.get_extra('_hosted_model_seen_events') or {}).get(scope))
+            if decision.get('checked'):event.set_extra('_hosted_freshness_elapsed',event.get_extra('_hosted_freshness_elapsed',0)+time.monotonic()-began)
             if decision.get('checked') and decision['action'] in ('keep','replace','drop'):adopted('freshness_'+decision['action'])
             else:discarded('freshness_'+str(decision.get('action','unknown')))
         if decision['action']!='drop':
@@ -320,7 +311,7 @@ def install_runtime(core,settings):
         stores[id].reflection.binding=({**(s['config'].get('behavior') or {}),'_persona':s['config'].get('systemPrompt','')},provider,lambda:settings.get(id) is s and id not in core.event_bus.stopped_platforms,metrics.setdefault(id,{}),current_message_event)
         stores[id].reflection.recapture=journal_recapture(stores[id])
         async def learned_checkpoint(scope):
-            st=stores[id];cfg=s['config'].get('behavior') or {}
+            st=stores[id];cfg={**(s['config'].get('behavior') or {}),'_persona':s['config'].get('systemPrompt','')}
             if settings.get(id) is s:
                 from semantic_async import finish
                 st.semantic_native=(getattr(core,'conversation_manager',None),id)

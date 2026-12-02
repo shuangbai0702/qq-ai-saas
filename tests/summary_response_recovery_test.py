@@ -12,6 +12,17 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
  chat=SemanticSummary.chat
  run_summary=SemanticSummary.run_summary
  checkpoint=SemanticSummary.checkpoint
+ async def test_capacity_guard_can_adopt_paid_response_but_cannot_rebuy_oversized_input(self):
+  from unittest.mock import patch,AsyncMock
+  provider=NS(text_chat_stream=AsyncMock());request={'prompt':'large material'}
+  paid=NS(completion_text='{"summary":"paid valid result"}',raw_completion={'choices':[{'finish_reason':'stop'}]},is_chunk=False)
+  with patch('summary_response.MAX_INPUT_TEXT_CHARS',3):
+   result=await summary_model_output(provider,request,lambda:True,{},800,recovered=paid)
+   self.assertEqual(result[2],'paid valid result')
+   paid.completion_text='{}'
+   with self.assertRaisesRegex(ValueError,'semantic_summary_input_capacity'):
+    await summary_model_output(provider,request,lambda:True,{},800,recovered=paid)
+  provider.text_chat_stream.assert_not_called()
  async def test_null_provider_text_repairs_and_commits_in_original_retry_slot(self):
   self.record();original=self.chat
   async def chat(**kw):

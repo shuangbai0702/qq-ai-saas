@@ -187,12 +187,30 @@ class AutonomousRuntime:
         from astrbot.core.agent.tool import FunctionTool
         runtime=self;s=self.settings[id];st=self.store(id,s)
         event.set_extra('_hosted_handoff_available',True)
+        def unavailable():
+            # Only the real foreground owner can cancel its conversation.
+            # A task service permit expiring/changing rejects this tool, not
+            # the surrounding chat or its already completed model response.
+            if not current():raise asyncio.CancelledError('stale foreground Work')
+            live=runtime.policies.get(id)
+            reason=('runtime_closed' if runtime.closed else 'policy_unavailable' if not live else
+                    'member_replaced' if live['lease'] is not s else
+                    'policy_epoch_changed' if live['epoch']!=p['epoch'] else
+                    'mode_changed' if live['config']['mode']!='active' else
+                    'permit_expired' if not runtime.permit_current(live) else '')
+            if not reason:return None
+            from model_cache import record_diagnostic
+            work=event.get_extra('_hosted_pipeline')
+            record_diagnostic(s,{'kind':'task_tool_rejected','workId':getattr(work,'event_id',None),'reason':reason})
+            return json.dumps({'status':'rejected','queued':False,'reason':reason,
+                'meaning':'本次任务服务不可用，未新建或取消任务；继续回应真实用户，不声称已安排。'},ensure_ascii=False)
         class Propose(FunctionTool):
             async def call(self,context,objective,delay_seconds=0,kind='message',agreement_id='',agreement_revision=None,accept_agreement=False,run_at=''):
                 if context.context.event is not event:return json.dumps({'queued':False,'reason':'tool_event_mismatch'})
                 if event.get_extra('_hosted_tool_completion'):return json.dumps({'queued':False,'reason':'real_message_work_required'})
-                live=runtime.policies.get(id)
-                if not current() or not live or live['lease'] is not s or live['epoch']!=p['epoch'] or live['config']['mode']!='active' or live['until']<=time.time()*1000:raise asyncio.CancelledError('stale task handoff')
+                failure=unavailable()
+                if failure:return failure
+                live=runtime.policies[id]
                 work=event.get_extra('_hosted_pipeline')
                 if kind=='research' and getattr(work,'source',None) in ('scheduled_contact','owner_contact') and not s['config'].get('proactive'):return json.dumps({'queued':False,'reason':'autonomy_disabled'})
                 if not isinstance(objective,str) or not 1<=len(objective.strip())<=1000 or type(delay_seconds) is not int or not 0<=delay_seconds<=604800:return json.dumps({'queued':False,'reason':'invalid_task_proposal'})
@@ -226,8 +244,9 @@ class AutonomousRuntime:
         class Manage(FunctionTool):
             async def call(self,context,request_id=''):
                 if event.get_extra('_hosted_tool_completion'):return json.dumps({'status':'rejected','code':'real_message_work_required'})
-                live=runtime.policies.get(id)
-                if context.context.event is not event or not current() or not live or live['lease'] is not s or live['epoch']!=p['epoch'] or live['config']['mode']!='active' or live['until']<=time.time()*1000:raise asyncio.CancelledError('stale task management')
+                if context.context.event is not event:return json.dumps({'status':'rejected','reason':'tool_event_mismatch'})
+                failure=unavailable()
+                if failure:return failure
                 work=event.get_extra('_hosted_pipeline')
                 if not request_id:return json.dumps({'tasks':st.pipeline.handoff_catalog(work)},ensure_ascii=False)
                 try:value=st.pipeline.cancel_handoff(work,request_id)

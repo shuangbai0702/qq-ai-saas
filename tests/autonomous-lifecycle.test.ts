@@ -227,7 +227,10 @@ test('expired lease recovers pending effects as unknown and conservatively settl
  const{db,repo}=await fixture();try{
   await repo.configure('ta','a',1,{mode:'active'});await repo.applied('ta','a',2);
   const goalId=randomUUID();await handoffGoal(db,'a','ta',goalId);
+  await repo.wake('ta','a',2,'handoff-due',0,goalId);
   const c=await repo.claim('old-node');
+  c.activationWake=c.wakes.find((wake:any)=>wake.reason==='handoff-due');assert.ok(c.activationWake);
+  c.consumeWake=c.activationWake.dedupe_key;
   const out={action:await repo.planActivity(c,{})};await repo.markExecuting(c,out.action.id);
   // A pre-dispatch reservation survives the process crash as unknown cost.
   await qqExternalBudget(db,{id:'a',tenant_id:'ta'},{workId:out.action.id,epoch:c.epoch,logicalActionId:'fixture-effect',phase:'reserve'});
@@ -238,6 +241,13 @@ test('expired lease recovers pending effects as unknown and conservatively settl
   assert.equal((await repo.view('ta','a')).usage.external_actions,1);
   assert.equal((await db.query('SELECT usage FROM autonomy_cycles WHERE id=$1',[c.cycleId]))[0].usage.externalActions,1);
   assert.equal(await repo.renew(c),false);
+  const [wake]=await db.query("SELECT dedupe_key,extract(epoch FROM due_at-now()) AS wait FROM autonomy_wakes WHERE bot_id='a' AND scope=$1",[goalId]);
+  assert.equal(wake.dedupe_key,c.activationWake.dedupe_key);assert.ok(Number(wake.wait)>=299&&Number(wake.wait)<=301);
+  assert.ok(!restored.wakes.some((item:any)=>item.dedupe_key===wake.dedupe_key),'unresolved Goal is backed off rather than immediately replayed');
+  assert.deepEqual(await db.query('SELECT status,revision FROM autonomy_goals WHERE id=$1',[goalId]),[{status:'active',revision:1}]);
+  await repo.finish(c,{tokens:0,modelCalls:0,toolCalls:0,externalActions:0},'activity_completed');
+  assert.equal((await db.query('SELECT reason FROM autonomy_cycles WHERE id=$1',[c.cycleId]))[0].reason,'lease_expired','late completion cannot overwrite recovery');
+  assert.equal((await db.query("SELECT count(*)::int n FROM autonomy_wakes WHERE bot_id='a' AND dedupe_key=$1",[wake.dedupe_key]))[0].n,1,'late completion cannot consume retained responsibility');
  }finally{await db.close()}
 });
 

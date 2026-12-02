@@ -5,10 +5,10 @@ checkpoint transactions belong to their respective owners, outside this module.
 """
 import asyncio,copy,hashlib,json,math,re,sqlite3
 from context_protocol import model_json
+from decision_history import history_usage,MAX_RETAINED_TEXT_CHARS as MAX_INPUT_TEXT_CHARS
 from model_cache import SUMMARY_REQUEST_TIMEOUT_SECONDS
 
 class SummaryPersistenceError(RuntimeError):pass
-
 
 class SummaryResponseSlot:
     """Recover a response in the existing retry row; no new task authority."""
@@ -222,6 +222,12 @@ async def summary_model_output(provider,request,live,metrics,limit,on_decode=Non
         if not live():return None
         restored=recovered if attempt==0 else None
         if restored is None:
+            # Reuse the existing non-media character ceiling. Oversize input
+            # takes the explicit lossy checkpoint path, never silent truncation.
+            chars=len(request.get('prompt') or '')+len(request.get('system_prompt') or '')+history_usage(request.get('contexts') or [])['textChars']
+            if chars>MAX_INPUT_TEXT_CHARS:
+                metrics['summaryInputCapacity']={'chars':chars,'limit':MAX_INPUT_TEXT_CHARS}
+                raise ValueError('semantic_summary_input_capacity')
             if on_attempt:on_attempt()
             metrics['summaryRequests']=metrics.get('summaryRequests',0)+1
         try:

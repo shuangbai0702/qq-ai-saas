@@ -33,6 +33,26 @@ class SemanticSummary(unittest.IsolatedAsyncioTestCase):
   if not self.r.retry():return False
   await self.r.task;return True
  def checkpoint(self):return self.db.execute('SELECT id,round_count,state,pending_events FROM memory_reconstruction_checkpoints ORDER BY id DESC LIMIT 1').fetchone()
+ async def test_input_capacity_fails_before_http_and_commits_explicit_lossy_checkpoint(self):
+  from unittest.mock import patch
+  self.record()
+  with patch('summary_response.MAX_INPUT_TEXT_CHARS',100):await self.run_summary()
+  self.assertEqual(self.calls,[]);self.assertEqual(self.checkpoint()[1],30)
+  detail=json.loads(self.db.execute("SELECT detail FROM memory_checkpoint_issues WHERE kind='compression_degradation'").fetchone()[0])
+  self.assertEqual(detail['cause'],'semantic_summary_input_capacity')
+  self.assertEqual(self.db.execute('SELECT count(*) FROM memory_round_material').fetchone()[0],30)
+ async def test_local_previous_checkpoint_fragments_are_not_offered_again_but_new_rounds_survive(self):
+  self.record()
+  checkpoint=self.db.execute("INSERT INTO memory_reconstruction_checkpoints(scope,through_round_id,round_count,epoch,state,created) VALUES(?,0,30,0,'consumed',110)",(SCOPE,)).lastrowid
+  self.db.execute('INSERT INTO memory_semantic_batches VALUES(?,?,?,?,?,?,?,?)',(checkpoint,SCOPE,'prior','[]',110,'retired',110,110))
+  self.db.execute('INSERT INTO memory_pending VALUES(?,?,?,?,?,?)',(SCOPE,'12345678','old-pending','PREVIOUS_ORIGINAL','old reply',80));self.db.commit()
+  await self.run_summary()
+  self.assertEqual(len(self.calls),1);prompt=json.loads(self.calls[0]['prompt'])
+  self.assertEqual(len(prompt['turns']),30);self.assertNotIn('PREVIOUS_ORIGINAL',self.calls[0]['prompt'])
+  self.assertNotIn('incomplete_material',prompt)
+  self.assertEqual(self.metrics['semanticMaterialRecovery']['previous_checkpoint'],1)
+  members=json.loads(self.db.execute('SELECT members FROM memory_semantic_batches WHERE checkpoint_id=?',(self.checkpoint()[0],)).fetchone()[0])
+  self.assertIn(semantic_batch.event_key(SCOPE,'old-pending'),members)
  async def test_invalid_agreement_slot_retires_only_inside_legal_summary(self):
   import agreement_state
   row,error=agreement_state.apply_update(self.db,'propose','旧的单方投影','bot',['bot'],SCOPE,'old')

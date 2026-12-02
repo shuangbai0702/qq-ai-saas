@@ -323,6 +323,29 @@ class SharedSummaryIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.calls[0]['turns']),37)
         self.assertEqual(self.db.execute("SELECT round_count FROM memory_reconstruction_checkpoints WHERE scope='bot_shared'").fetchone(),(37,),str(self.db.execute('SELECT kind,detail FROM memory_checkpoint_issues').fetchall()))
 
+    async def test_previous_checkpoint_originals_are_cleanup_only_not_model_material(self):
+        self.populate();scope='bot_shared';channel='group:55555'
+        checkpoint=self.db.execute("INSERT INTO memory_reconstruction_checkpoints(scope,through_round_id,round_count,epoch,state,created) VALUES(?,0,30,?,'consumed',110)",(scope,self.reflection.epoch())).lastrowid
+        self.db.execute('INSERT INTO memory_semantic_batches VALUES(?,?,?,?,?,?,?,?)',(checkpoint,scope,'prior','[]',110,'retired',110,110))
+        for event,at,status in [('old',70,'deferred'),('old-terminal',80,'settled'),('fresh',115,'deferred')]:
+            raw={'post_type':'message','message_type':'group','group_id':55555,'user_id':87654321,'message_id':event,'message':[{'type':'text','data':{'text':'ORIGINAL_'+event}}]}
+            encoded=json.dumps(raw,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+            self.db.execute('INSERT INTO pipeline_work_inputs(scope,event,subject,status,payload,payload_sha,identity,addressed_self,created,observed_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                (channel,event,'87654321',status,encoded,hashlib.sha256(encoded.encode()).hexdigest(),'{}',0,at,at))
+        self.db.commit();await self.run_summary()
+        self.assertEqual(len(self.calls),1)
+        request=model_json(self.calls[0]);self.assertNotIn('ORIGINAL_old',request);self.assertIn('ORIGINAL_fresh',request)
+        self.assertEqual(len(self.calls[0]['turns']),30)
+        self.assertIsNotNone(self.db.execute("SELECT payload FROM pipeline_work_inputs WHERE event='old'").fetchone()[0],'no cleanup before Journal replacement')
+        latest=self.db.execute('SELECT checkpoint_id,members FROM memory_semantic_batches ORDER BY checkpoint_id DESC LIMIT 1').fetchone()
+        self.assertIn(event_key(scope,model_json([channel,'old-terminal'])),json.loads(latest[1]))
+        audit=json.loads(self.db.execute("SELECT detail FROM memory_checkpoint_issues WHERE kind='semantic_material_recovery'").fetchone()[0])
+        self.assertEqual(audit['previous_checkpoint'],2)
+        self.db.execute("UPDATE memory_semantic_batches SET state='retired' WHERE checkpoint_id=?",(latest[0],))
+        import semantic_batch
+        semantic_batch.purge(self.db,latest[0])
+        self.assertEqual(self.db.execute('SELECT count(*) FROM pipeline_work_inputs WHERE payload IS NOT NULL').fetchone()[0],0)
+
     async def test_checkpoint_retires_ambient_input_and_leaves_outstanding_ingress_usable(self):
         import time
         from readonly_journal import Prepared,ReadonlyJournal
@@ -445,7 +468,8 @@ class SharedCollectionProviderWire(unittest.IsolatedAsyncioTestCase):
             r.record('bot_shared','12345678',key,'显示文本','已发',now=100+i,materials=items)
         original='LEGACY_FULL_TEXT_BEGIN_'+('不可截断的旧会话原始材料'*130)+'_LEGACY_FULL_TEXT_END'
         message=event_message({'scope':'group:55555','sender_id':'87654321','event_id':'old-group','at':50},[
-            {'type':'text','text':original},{'type':'image_url','image_url':{'url':self.image}}])
+            {'type':'text','text':original},{'type':'image_url','image_url':{'url':self.image}},
+            {'type':'future_content','value':{'opaque':'EXACT_UNKNOWN_CONTENT'}}])
         value={'scope':model_json('group:55555'),'base':[message],'wire':[message],'state':{}}
         encoded,blobs=journal_storage.encode(value)
         db.executescript('CREATE TABLE memory_checkpoint_archives(scope,version,payload,sha); CREATE TABLE IF NOT EXISTS fishbot_readonly_journal_blobs(scope,sha,data,PRIMARY KEY(scope,sha));')
@@ -458,6 +482,9 @@ class SharedCollectionProviderWire(unittest.IsolatedAsyncioTestCase):
         wire=model_json(self.requests[0]['messages']);self.assertIn(original,wire);self.assertIn('LEGACY_SUMMARY_BODY_FULL',wire);self.assertNotIn('OBSOLETE_SOURCE_INDEX',wire)
         images=[p['image_url']['url'] for m in self.requests[0]['messages'] if isinstance(m.get('content'),list) for p in m['content'] if p.get('type')=='image_url']
         self.assertEqual(images,[self.image])
+        self.assertEqual(model_json(self.requests[0]).count(self.image),1,'no duplicate base64 in JSON text')
+        self.assertIn('image_ref',wire);self.assertIn('EXACT_UNKNOWN_CONTENT',wire)
+        self.assertEqual(db.execute('SELECT payload,sha FROM memory_checkpoint_archives').fetchone(),(encoded,hashlib.sha256(encoded.encode()).hexdigest()))
         self.assertIn('ACTUAL_ORPHAN_SAMPLE_NOT_A_COMPLETE_ORIGINAL',wire)
         self.assertEqual(db.execute('SELECT round_count FROM memory_reconstruction_checkpoints').fetchone()[0],30)
 

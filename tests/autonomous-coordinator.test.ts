@@ -237,7 +237,8 @@ test('coalesced handoffs yield the next activation to another due member',async(
   }
   await coordinator.tick();await coordinator.active?.task;await coordinator.tick();await coordinator.active?.task;
   assert.deepEqual(executed,['bot-0','bot-1']);
-  await coordinator.tick();await coordinator.active?.task;assert.equal(executed.length,2,'no per-Goal automatic dispatch');
+  await coordinator.tick();await coordinator.active?.task;assert.deepEqual(executed,['bot-0','bot-1','bot-0'],'distinct accepted tasks retain their individual activations after peer fairness');
+  await coordinator.tick();await coordinator.active?.task;assert.equal(executed.length,3,'unresolved task backoff prevents immediate polling');
   assert.equal((await coordinator.repo.view('tenant','bot-0')).goals.every(g=>g.status==='active'),true);
  }finally{await coordinator.stop();await db.close()}
 });
@@ -314,7 +315,7 @@ test('a failed observation commit remains eligible for the next bounded sample',
  }finally{await coordinator.stop();await db.close()}
 });
 
-test('accepted task result flows back, preserves the goal and leaves no polling wake',async()=>{
+test('accepted task result flows back without silently retiring unresolved goal responsibility',async()=>{
  const db=await fixture();const goalId='6c9a1bd2-2a4b-4a35-9f7b-1c2d3e4f5a6c';
  const coordinator=new AutonomyCoordinator(db,async(_bot,op,body:any)=>{
   if(op==='policy'||op==='snapshot')return{};
@@ -329,8 +330,10 @@ test('accepted task result flows back, preserves the goal and leaves no polling 
   assert.equal(view.goals[0].status,'active');assert.equal(view.settings.state,'sleeping');
   assert.equal(view.usage.used_tokens,1200);assert.equal(view.usage.reserved_tokens,0);assert.equal(coordinator.active,undefined);
   assert.equal(view.cycles[0].reason,'activity_completed');
-  assert.equal(await db.query("SELECT count(*)::int AS n FROM autonomy_wakes WHERE bot_id=$1 AND reason<>'activity'",['bot-0']).then((r:any)=>r[0].n),0,'terminal handoff leaves no task retry wake; periodic activity has its own wake');
-  // A new supervisor reads durable state only; the completed goal is not re-run.
+  const wakes=await db.query("SELECT scope,extract(epoch FROM due_at-now()) AS wait FROM autonomy_wakes WHERE bot_id=$1 AND reason='handoff-due'",['bot-0']);
+  assert.equal(wakes.length,1);assert.equal(wakes[0].scope,goalId);assert.ok(Number(wakes[0].wait)>=299&&Number(wakes[0].wait)<=900,'active Goal retains the original bounded retry wake; a confirmed operation alone cannot complete it');
+  // A new supervisor respects the durable backoff; an unrelated event cannot
+  // turn a confirmed result into a new send or an immediate model loop.
   const next=new AutonomyCoordinator(db,async(_bot,op,body:any)=>{
    if(op==='policy'||op==='snapshot')return{};
    if(op==='execute')throw Error('completed goal must not be re-executed');
@@ -669,11 +672,11 @@ test('two distinct due handoffs drain in order without automatically selecting G
   assert.deepEqual(executed,[undefined],'one wake does not automatically iterate or select Goals');
   const view=await coordinator.repo.view('tenant','bot-0');
   assert.equal(view.cycles.filter(c=>c.work_expires_at).length,1);assert.equal(view.goals.every((g:any)=>g.status==='active'),true);
-  assert.equal((await db.query("SELECT count(*)::int AS n FROM autonomy_wakes WHERE bot_id='bot-0' AND reason='handoff-due'"))[0].n,1,'a distinct activation must not be lost');
-  await db.query("UPDATE autonomy_wakes SET due_at=now() WHERE bot_id='bot-0' AND reason='handoff-due'");
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM autonomy_wakes WHERE bot_id='bot-0' AND reason='handoff-due'"))[0].n,2,'unresolved first task and distinct second task both retain responsibility');
   await coordinator.tick();await coordinator.active?.task;
   assert.deepEqual(executed,[undefined,undefined],'each true activation runs once and leaves Goal selection to the model');
-  assert.equal((await db.query("SELECT count(*)::int AS n FROM autonomy_wakes WHERE bot_id='bot-0' AND reason<>'activity'"))[0].n,0,'both dispatched activations are consumed');
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM autonomy_wakes WHERE bot_id='bot-0' AND reason='handoff-due'"))[0].n,2,'activation completion cannot consume an active task');
+  await coordinator.tick();await coordinator.active?.task;assert.equal(executed.length,2,'both unresolved tasks honor backoff');
  }finally{await coordinator.stop();await db.close()}
 });
 

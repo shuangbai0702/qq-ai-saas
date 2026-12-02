@@ -86,7 +86,7 @@ test('activity preserves IPC failure and conservative ceiling instead of reporti
 });
 
 
-test('distinct due activations retain order without selecting a goal or replaying its fields',async()=>{
+test('due activations carry exact references without replaying payloads and retain unresolved responsibility',async()=>{
  const f=await fixture();let n=0;
  const c=new AutonomyCoordinator(f.db,async(_b,op,body:any)=>{
   if(op==='tool')return{pending:[],effects:[]};
@@ -94,7 +94,14 @@ test('distinct due activations retain order without selecting a goal or replayin
   if(op==='execute'){
    n++;assert.equal(body.action.autonomousMoment,true);assert.equal(body.action.activationTrigger,'handoff-due');
    assert.equal(body.action.goalId,undefined);assert.equal(body.action.target,'');assert.equal(body.action.goalSnapshot,undefined);
+   const goalId=n===2?'00000000-0000-4000-8000-000000000002':'00000000-0000-4000-8000-000000000001';
+   assert.deepEqual({...body.action.dueGoal,notBefore:0},{id:goalId,revision:1,status:'active',notBefore:0});
    assert.ok(!JSON.stringify(body).includes('PRIVATE_GOAL_PAYLOAD'));
+   if(n>1){
+    const result=await c.repo.updateGoal({id:'b',tenant_id:'t',generation:body.work.generation,revision:body.work.revision},{scope:'self',senderId:'0',work:{id:body.work.id,epoch:body.work.epoch}},
+     {goalId,expectedRevision:1,changes:{status:n===2?'paused':'completed'}});
+    assert.equal(result.status,'updated');
+   }
    return{status:'completed',effects:[],evidence:[],unfinished:[],usage:{modelCalls:1,toolCalls:0,tokens:200}};
   }throw Error(op);
  });
@@ -109,11 +116,13 @@ test('distinct due activations retain order without selecting a goal or replayin
   for(const method of ['experience','dueHandoffs','planHandoff'])assert.equal(method in c.repo,false,'retired history/Goal dispatch entry must not remain callable');
   await c.tick();await c.active?.task;assert.equal(n,1);
   assert.deepEqual(await f.db.query('SELECT * FROM autonomy_goals ORDER BY id'),before);
-  const rows=await f.db.query("SELECT decision FROM autonomy_cycles WHERE work_expires_at IS NOT NULL");assert.deepEqual(rows,[{decision:{reason:'autonomous_moment',receiptPending:false,activationWakeConsumed:'handoff-due:'+before[0].id}}]);
-  await c.tick();await c.active?.task;assert.equal(n,1,'consumed due wakes do not loop over retained goals');
-  assert.equal((await f.db.query("SELECT count(*)::int n FROM autonomy_wakes WHERE reason='handoff-due'"))[0].n,1,'another real activation remains queued');
+  const rows=await f.db.query("SELECT decision FROM autonomy_cycles WHERE work_expires_at IS NOT NULL");assert.deepEqual(rows,[{decision:{reason:'autonomous_moment',receiptPending:false}}]);
+  const [remaining]=await f.db.query("SELECT extract(epoch FROM due_at-now()) AS wait FROM autonomy_wakes WHERE scope=$1",[before[0].id]);assert.ok(Number(remaining.wait)>=299&&Number(remaining.wait)<=900);
+  await c.tick();await c.active?.task;assert.equal(n,2,'another due activation is not postponed by the first goal');
+  assert.equal((await f.db.query("SELECT count(*)::int n FROM autonomy_wakes WHERE reason='handoff-due'"))[0].n,1,'unresolved first goal keeps its original wake; model-paused goal stops');
+  await c.tick();await c.active?.task;assert.equal(n,2,'no immediate polling loop');
   await f.db.query("UPDATE autonomy_wakes SET due_at=now()-interval '1 second' WHERE reason='handoff-due'");
-  await c.tick();await c.active?.task;assert.equal(n,2);
+  await c.tick();await c.active?.task;assert.equal(n,3);
   assert.equal((await f.db.query("SELECT count(*)::int n FROM autonomy_wakes WHERE reason='handoff-due'"))[0].n,0);
  }finally{await c.stop();await f.close()}
 });

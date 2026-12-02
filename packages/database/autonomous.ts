@@ -262,7 +262,10 @@ export class AutonomyRepository {
  private async recover(s:any,tx:Sql){
   const lost=await tx.query("SELECT * FROM autonomy_cycles WHERE bot_id=$1 AND tenant_id=$2 AND finished_at IS NULL FOR UPDATE",[s.bot_id,s.tenant_id]);
   for(const cycle of lost){
-   if(cycle.state==='acting'&&cycle.budget.activationWake){await tx.query("UPDATE autonomy_cycles SET decision=coalesce(decision,'{}'::jsonb)||jsonb_build_object('activationWakeConsumed',$2::text) WHERE id=$1",[cycle.id,cycle.budget.activationWake]);await tx.query('DELETE FROM autonomy_wakes WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND dedupe_key=$4',[s.bot_id,s.tenant_id,cycle.epoch,cycle.budget.activationWake]);}
+   if(cycle.state==='acting'&&cycle.budget.activationWake){
+    const [wake]=await tx.query('SELECT dedupe_key,reason,scope FROM autonomy_wakes WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND dedupe_key=$4',[s.bot_id,s.tenant_id,cycle.epoch,cycle.budget.activationWake]);
+    if(wake)await this.settleActivationWake({...s,cycleId:cycle.id,epoch:cycle.epoch},wake,300,tx);
+   }
    const reserved=cycle.budget.cycleTokenBudget,externalActions=await externalCount(tx,cycle.id),requests=modelRequestTotals(cycle.budget);
    // No returned usage after a crash is charged conservatively, not refunded.
    await tx.query('UPDATE autonomy_daily_usage SET reserved_tokens=GREATEST(0,reserved_tokens-$3),used_tokens=used_tokens+$3,external_actions=external_actions+$5,model_calls=model_calls+$6 WHERE bot_id=$1 AND tenant_id=$2 AND day=$4',[s.bot_id,s.tenant_id,reserved,cycle.budget.day,externalActions,requests.modelCalls]);
@@ -286,10 +289,15 @@ export class AutonomyRepository {
   return this.db.transaction(async tx=>{
    const [s]=await tx.query("SELECT * FROM autonomy_settings WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND lease_owner=$4 AND lease_until>now() FOR UPDATE",[claim.bot_id,claim.tenant_id,claim.epoch,claim.owner]);
    if(!s||!AutonomyConfigSchema.parse(s.config).activityEnabled&&!claim.wakes?.some((w:any)=>['handoff-due','operator-wake'].includes(w.reason)))throw new AutonomyConflict();
+   let dueGoal:any;
+   if(claim.activationWake?.reason==='handoff-due'&&claim.activationWake.scope){
+    const [goal]=await tx.query("SELECT id,revision,status,source FROM autonomy_goals WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 AND status='active' AND source->>'handoffId'=id",[claim.activationWake.scope,claim.bot_id,claim.tenant_id]);
+    if(goal&&Number(goal.source?.notBefore||0)<=Date.now())dueGoal={id:goal.id,revision:goal.revision,status:goal.status,notBefore:Number(goal.source?.notBefore||0)};
+   }
    if(claim.activationWake)await tx.query("UPDATE autonomy_cycles SET budget=jsonb_set(budget,'{activationWake}',$2::jsonb) WHERE id=$1",[claim.cycleId,JSON.stringify(claim.activationWake.dedupe_key)]);
    const [cycle]=await tx.query("UPDATE autonomy_cycles SET decision=jsonb_build_object('reason','autonomous_moment'),usage=$4,state='planned',work_expires_at=now()+($5*interval '1 second') WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 AND state='thinking' AND finished_at IS NULL RETURNING id",[claim.cycleId,claim.bot_id,claim.tenant_id,JSON.stringify(usage),claim.config.cycleSeconds]);
    if(!cycle)throw new AutonomyConflict();
-   return{id:cycle.id,kind:'research',target:'',objective:'根据当前真实状态自主选择行动或休息'};
+   return{id:cycle.id,kind:'research',target:'',objective:'根据当前真实状态自主选择行动或休息',...(dueGoal?{dueGoal}:{})};
   });
  }
  async planToolContinuation(claim:any,usage:any,job:any){
@@ -351,8 +359,25 @@ export class AutonomyRepository {
   await tx.query("INSERT INTO autonomy_wakes(bot_id,tenant_id,dedupe_key,epoch,due_at,reason,scope) VALUES($1,$2,'budget-reset:',$3,(date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai')+interval '1 day') AT TIME ZONE 'Asia/Shanghai','budget-reset','') ON CONFLICT(bot_id,dedupe_key) DO UPDATE SET epoch=excluded.epoch,due_at=excluded.due_at",[bot.bot_id,bot.tenant_id,bot.epoch]);
   await tx.query("UPDATE autonomy_settings SET state='budget_wait',last_error=$4,next_wake_at=(SELECT min(due_at) FROM autonomy_wakes WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3) WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3",[bot.bot_id,bot.tenant_id,bot.epoch,message]);
  }
+ private async settleActivationWake(claim:any,wake:any,seconds:number,tx:Sql){
+  // The model owns Goal disposition. Completing an activation is not proof
+  // of fulfilling its accepted task. Keep the same wake, with bounded backoff;
+  // never synthesize a send, a completed Goal or another history authority.
+  if(wake.reason==='handoff-due'&&wake.scope){
+   const [goal]=await tx.query("SELECT source FROM autonomy_goals WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 AND status='active' AND source->>'handoffId'=id FOR UPDATE",[wake.scope,claim.bot_id,claim.tenant_id]);
+   if(goal){
+    const due=Math.max(Number(goal.source?.notBefore)||0,Date.now()+Math.max(300,Math.min(900,seconds))*1000);
+    await tx.query('UPDATE autonomy_wakes SET due_at=to_timestamp($5/1000.0) WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND dedupe_key=$4',[claim.bot_id,claim.tenant_id,claim.epoch,wake.dedupe_key,due]);
+    return;
+   }
+  }
+  await tx.query("UPDATE autonomy_cycles SET decision=coalesce(decision,'{}'::jsonb)||jsonb_build_object('activationWakeConsumed',$2::text) WHERE id=$1",[claim.cycleId,wake.dedupe_key]);
+  await tx.query('DELETE FROM autonomy_wakes WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND dedupe_key=$4',[claim.bot_id,claim.tenant_id,claim.epoch,wake.dedupe_key]);
+ }
  async finish(claim:any,usage:{tokens:number;modelCalls:number;toolCalls:number;externalActions:number;charges?:unknown[]},reason:string,fault?:Record<string,unknown>){
   await this.db.transaction(async tx=>{
+   // Same settings -> cycle -> Goal lock order as configure/update/recovery.
+   await tx.query('SELECT bot_id FROM autonomy_settings WHERE bot_id=$1 AND tenant_id=$2 FOR UPDATE',[claim.bot_id,claim.tenant_id]);
    // The usage JSON keeps its historical totals and now also carries the
    // charge ledger (actual/estimated/unknown per request); the fault context
    // is merged into the cycle decision JSON without changing any schema.
@@ -365,17 +390,15 @@ export class AutonomyRepository {
    const settled=['no_due_work','handoff_executed','activity_completed','goal_awaits_model_decision'].includes(reason);
    const done=await tx.query("UPDATE autonomy_cycles SET state=$2,usage=$3,reason=$4,finished_at=now(),decision=COALESCE(decision,'{}'::jsonb)||CASE WHEN work_expires_at IS NOT NULL AND NOT (COALESCE(decision,'{}'::jsonb) ? 'receiptPending') THEN '{\"receiptPending\":true}'::jsonb ELSE '{}'::jsonb END||$5::jsonb WHERE id=$1 AND bot_id=$6 AND tenant_id=$7 AND finished_at IS NULL RETURNING id",[claim.cycleId,settled?'completed':'ended',JSON.stringify(usage),reason,faultJson,claim.bot_id,claim.tenant_id]);
    if(!done.length)return;
-   if(claim.consumeWake)await tx.query("UPDATE autonomy_cycles SET decision=decision||jsonb_build_object('activationWakeConsumed',$2::text) WHERE id=$1",[claim.cycleId,claim.consumeWake]);
    for(const wake of claim.wakes||[]){
     const activation=['activity','handoff-due','operator-wake'].includes(wake.reason);
-    if(!activation||claim.consumeWake===wake.dedupe_key)await tx.query('DELETE FROM autonomy_wakes WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND dedupe_key=$4',[claim.bot_id,claim.tenant_id,claim.epoch,wake.dedupe_key]);
-    else await tx.query("UPDATE autonomy_wakes SET due_at=GREATEST(due_at,now()+($5*interval '1 second')) WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND dedupe_key=$4",[claim.bot_id,claim.tenant_id,claim.epoch,wake.dedupe_key,claim.retrySeconds??15]);
+    if(activation&&claim.consumeWake===wake.dedupe_key)await this.settleActivationWake(claim,wake,claim.retrySeconds??300,tx);
+    else if(!activation)await tx.query('DELETE FROM autonomy_wakes WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND dedupe_key=$4',[claim.bot_id,claim.tenant_id,claim.epoch,wake.dedupe_key]);
+    else if(!claim.consumeWake)await tx.query("UPDATE autonomy_wakes SET due_at=GREATEST(due_at,now()+($5*interval '1 second')) WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND dedupe_key=$4",[claim.bot_id,claim.tenant_id,claim.epoch,wake.dedupe_key,claim.retrySeconds??15]);
    }
    await tx.query('UPDATE autonomy_daily_usage SET reserved_tokens=GREATEST(0,reserved_tokens-$3),used_tokens=used_tokens+$4,model_calls=model_calls+$5,tool_calls=tool_calls+$6,external_actions=external_actions+$7 WHERE bot_id=$1 AND tenant_id=$2 AND day=$8',[claim.bot_id,claim.tenant_id,claim.tokenLimit??claim.config.cycleTokenBudget,Math.max(0,usage.tokens),usage.modelCalls,usage.toolCalls,usage.externalActions,claim.day]);
-   // No polling wake: the event-driven cycle re-arms 'handoff-due' itself
-   // before finishing whenever due work remains. next_wake_at keeps pointing
-   // at the nearest future handoff deadline, or nothing until the next
-   // accepted handoff / event / config change writes a wake.
+   // Unresolved accepted work retains its original wake. Model changes to a
+   // terminal/paused state stop it; ordinary activity keeps its own interval.
    const sleepState=reason==='waiting_receipt'||reason==='handoff_retry_wait'?'waiting_receipt':settled?'sleeping':'backoff';
    await tx.query("UPDATE autonomy_settings SET lease_owner=NULL,lease_until=NULL,state=$5,last_error=$6,next_wake_at=(SELECT min(due_at) FROM autonomy_wakes WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3),updated_at=now() WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND lease_owner=$4 RETURNING epoch",[claim.bot_id,claim.tenant_id,claim.epoch,claim.owner,sleepState,settled?null:reason]);
   });

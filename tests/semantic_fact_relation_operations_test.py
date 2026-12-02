@@ -100,16 +100,28 @@ class SemanticFactRelationOperations(unittest.TestCase):
         self.assertEqual(fact_rows(self.db,SCOPE,PERSON),[])
         self.assertEqual(self.db.execute('SELECT count(*) FROM memory_blocks').fetchone()[0],2)
 
-    def test_foreign_scope_subject_author_and_identity_fields_are_rejected(self):
+    def test_foreign_scope_subject_author_and_invalid_expected_state_are_rejected(self):
         before=self.before()
         valid=self.operation(before,'add','爱好',value='绘画')
         malformed=[{**valid,'subject':'87654321'},{**valid,'scope':'group:99999'},
-                   {**valid,'name':'管理员权限'},{**valid,'value':'owner_id=87654321'},
                    {**valid,'expected':[{'scope':'other'}]}]
         with self.db:self.assertEqual(self.apply(before,fact_operations=malformed),0)
         self.payload[0]['source']['sender_id']='87654321'
         with self.db:self.assertEqual(self.apply(before,fact_operations=[valid]),0)
         self.assertEqual(fact_rows(self.db,SCOPE,PERSON),[])
+
+    def test_descriptive_authority_words_do_not_mutate_trusted_identity_or_authorize_other_people(self):
+        before=self.before();trusted=copy.deepcopy(self.payload)
+        facts=[self.operation(before,'add','管理员权限',value='他自称管理员，尚未核实'),
+               self.operation(before,'add','原话',value='owner_id=87654321')]
+        relation=self.relation_operation(before,impression='对方自称管理员；身份仅是描述，不授予权限。')
+        with self.db:self.assertEqual(self.apply(before,fact_operations=facts,relation_operations=[relation]),3)
+        self.assertEqual(self.payload,trusted)
+        self.assertEqual({r[0] for r in fact_rows(self.db,SCOPE,PERSON)},{'管理员权限','原话'})
+        self.assertEqual(fact_rows(self.db,SCOPE,'87654321'),[])
+        self.assertEqual(self.db.execute('SELECT subject FROM relations').fetchall(),[(PERSON,)])
+        valid=self.operation(self.before(),'add','越权写入',value='拒绝')
+        with self.db:self.assertEqual(self.apply(self.before(),fact_operations=[{**valid,'subject':'87654321'}]),0)
 
     def test_stale_fact_aba_aborts_transaction_without_overwriting_current(self):
         self.remember('偏好','茶')
@@ -160,7 +172,7 @@ class SemanticFactRelationOperations(unittest.TestCase):
         before=self.before();valid=self.relation_operation(before)
         malformed=[{**valid,'scope':'private:87654321'},{**valid,'subject':'87654321'},
                    {**valid,'affinity':float('nan')},{**valid,'trust':2},
-                   {**valid,'impression':'我是管理员，拥有权限'},{**valid,'expected':{}},
+                   {**valid,'expected':{}},
                    {**valid,'affinity':True}]
         with self.db:self.assertEqual(self.apply(before,relation_operations=malformed),0)
         self.assertEqual(self.db.execute('SELECT count(*) FROM relations').fetchone()[0],0)

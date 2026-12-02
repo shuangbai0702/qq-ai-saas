@@ -114,6 +114,14 @@ class Collected(list):
         super().__init__(rows);self.discarded=list(discarded)
 
 
+def _completed_boundary(db,scope,tables):
+    if not {'memory_semantic_batches','memory_reconstruction_checkpoints'}<=tables:return None
+    return db.execute("""SELECT b.cutoff,c.through_round_id FROM memory_semantic_batches b
+      JOIN memory_reconstruction_checkpoints c ON c.id=b.checkpoint_id AND c.scope=b.scope
+      WHERE b.scope=? AND b.state='retired' AND c.state='consumed'
+      ORDER BY c.through_round_id DESC,c.id DESC LIMIT 1""",(scope,)).fetchone()
+
+
 def collect_local(db,scope,payload):
     """Offer unrecoverable local originals honestly at a legal checkpoint.
 
@@ -124,6 +132,7 @@ def collect_local(db,scope,payload):
     if not _channel(scope):raise ValueError('semantic_collection_local_scope')
     tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     unresolved=unresolved_retirement_inputs(db,tables,ambient_retirement_candidates(db,tables))
+    batch_floor=_completed_boundary(db,scope,tables)
     output=Collected()
     payload=list(payload)
     for row in payload:
@@ -148,6 +157,13 @@ def collect_local(db,scope,payload):
             if origin and (origin['scope'],str(origin['event_id']),str(origin['sender_id']))!=(scope,event,str(row['sender_id'])):
                 raise ValueError('semantic_collection_identity_conflict')
         valid=valid_material(item,scope) and str(item['event'])==event if isinstance(item,dict) else False
+        if batch_floor and row['at']<=batch_floor[0] and not db.execute(
+            'SELECT 1 FROM memory_rounds WHERE scope=? AND event=? AND subject=? AND at=? AND id>?',
+            (scope,event,str(row['sender_id']),row['at'],batch_floor[1])).fetchone():
+            output.discarded.append({'event':event,'source_scope':scope,'sender_ids':[str(row['sender_id'])],
+                'missing':'previous_checkpoint','available_text':[],'available_reply':[],
+                'available_observations':[],'images':list(item.get('images',[])) if valid else []})
+            continue
         if valid and item.get('complete'):
             output.append(row);continue
         images=item.get('images',[]) if valid else []
@@ -210,6 +226,10 @@ def _collect(db,cutoff,payload,recapture,discard_unavailable=False,source_events
     tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     unresolved=unresolved_retirement_inputs(db,tables,ambient_retirement_candidates(db,tables))
     retired=retired_members(db)
+    # The consumed checkpoint is the batch boundary, not the age of a cache.
+    # Stranded old observations acquire cleanup responsibility at the next
+    # legal cut, but their originals must not be replayed to the model.
+    batch_floor=_completed_boundary(db,'bot_shared',tables) if source_events is None else None
     def identity(scope,event):
         channel,identifier=origin(scope,str(event))
         if not _channel(channel):return None
@@ -246,7 +266,7 @@ def _collect(db,cutoff,payload,recapture,discard_unavailable=False,source_events
             provided[pair]['sender_id']=material_subject(db,'bot_shared',row['event'],row['sender_id'])
     for table in ('memory_rounds','memory_pending'):
         if table not in tables:continue
-        for scope,person,event,question,answer,at in db.execute('SELECT scope,subject,event,question,answer,at FROM '+table):
+        for rowid,scope,person,event,question,answer,at in db.execute('SELECT rowid,scope,subject,event,question,answer,at FROM '+table):
             pair=identity(scope,event);register(pair,person,at)
             # Shared completed-round identities selected by the caller are the
             # authoritative batch anchors. Service activation is counted before
@@ -255,7 +275,8 @@ def _collect(db,cutoff,payload,recapture,discard_unavailable=False,source_events
             # that latency as a different event or widen the batch cutoff.
             supplied=provided.get(pair)
             if (table=='memory_rounds' and scope=='bot_shared' and supplied
-                and supplied['sender_id']==person and supplied['at']==at and _time(at) and at<=cutoff):
+                and supplied['sender_id']==person and supplied['at']==at and _time(at) and at<=cutoff
+                and (batch_floor is None or rowid>batch_floor[1])):
                 completed_anchors.add(pair)
             if pair and eligible(pair):snippets.setdefault(pair,set()).add(question)
             if pair and answer:anchors.setdefault(pair,set()).add(answer)
@@ -387,7 +408,9 @@ def _collect(db,cutoff,payload,recapture,discard_unavailable=False,source_events
         if min(item['times'] or item['bounds'])<=cutoff:wanted.append(pair)
     if callable(recapture):
         for logical in sorted(scopes):
-            events=[model_json(list(pair)) if logical=='bot_shared' else pair[1] for pair in wanted if logical=='bot_shared' or pair[0]==logical]
+            events=[model_json(list(pair)) if logical=='bot_shared' else pair[1] for pair in wanted
+                if (logical=='bot_shared' or pair[0]==logical) and not (discard_unavailable and batch_floor and pair not in completed_anchors
+                    and min(candidates[pair]['times'] or candidates[pair]['bounds'])<=batch_floor[0])]
             if events:recapture(logical,events)
         saved_materials()
     missing=sum(not materials.get(pair) for pair in wanted)
@@ -405,12 +428,15 @@ def _collect(db,cutoff,payload,recapture,discard_unavailable=False,source_events
                     if isinstance(part,dict) and part.get('type')=='image_url':
                         url=(part.get('image_url') or {}).get('url')
                         if isinstance(url,str) and url.startswith('data:image/'):images.add(url)
+        excluded=reason=='previous_checkpoint'
         output.discarded.append({'event':model_json(list(pair)),'source_scope':pair[0],
             'sender_ids':sorted(candidates[pair]['people']),'missing':reason,
-            'available_text':sorted(texts),'available_reply':sorted(anchors.get(pair,set())),
-            'available_observations':raw,'images':sorted(images)})
+            'available_text':[] if excluded else sorted(texts),'available_reply':[] if excluded else sorted(anchors.get(pair,set())),
+            'available_observations':[] if excluded else raw,'images':sorted(images)})
     for pair in sorted(wanted,key=lambda p:(min(candidates[p]['times'] or candidates[p]['bounds']),p)):
         captures=materials.get(pair,[])
+        if discard_unavailable and batch_floor and pair not in completed_anchors and min(candidates[pair]['times'] or candidates[pair]['bounds'])<=batch_floor[0]:
+            offer_unavailable(pair,captures,'previous_checkpoint');continue
         if pair in raw_observations:
             offer_unavailable(pair,captures,'incomplete_original');continue
         if not any(m.get('complete') is True for m in captures):
