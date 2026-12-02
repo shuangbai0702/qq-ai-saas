@@ -1210,7 +1210,8 @@ class BotPipeline:
         record_diagnostic(work.lease,{'kind':'pipeline_result','phase':'pipeline','workId':work.event_id,'logicalWorkId':work.work_id,
             'status':work.status,'reason':work.reason,'durationMs':round((time.monotonic()-work.started)*1000),
             'diagnosticDetail':json.dumps({'stage':value['stage'],'source':work.source,'finishedAt':finished,
-                'protocolAttempts':work.attempted,'protocolConfirmed':work.confirmed},separators=(',',':'))})
+                'protocolAttempts':work.attempted,'protocolConfirmed':work.confirmed,
+                'plannedMessages':work.planned_messages,'confirmedMessages':work.confirmed_messages},separators=(',',':'))})
 
 
 def stage(event,name):

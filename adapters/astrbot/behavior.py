@@ -129,15 +129,9 @@ def install_runtime(core,settings):
         event=current_message_event.get()
         if event and event.get_extra('_hosted_lease') is not None and not delivery_current(event):
             event.set_extra('_hosted_protocol_blocked',True);return
-        if event:
-            owned=stores.get(event.get_platform_id());work=event.get_extra('_hosted_pipeline')
-            # R7A: the media-await destination fence covers private chats too.
-            if owned and work:
-                cursor=(event.get_extra('_hosted_freshness_cursors') or {}).get(work.scope)
-                if cursor is not None and cursor!=owned.freshness.cursor(work.scope):
-                    event.set_extra('_hosted_protocol_blocked',True)
-                    event.set_extra('_hosted_freshness_history',event.get_extra('_hosted_final_text',''))
-                    bot_pipeline.stop(event,'freshness:changed_during_media','superseded');return
+        # The actual OneBot action uses group_freshness.guard_dispatch for its
+        # destination and observation owner. Later chat remains queued; it must
+        # not revoke an admitted draft or accumulate unsent plans across passes.
         if event and event.get_extra('_hosted_autonomy_reservation'):
             st=stores.get(event.get_platform_id())
             if st is None:return

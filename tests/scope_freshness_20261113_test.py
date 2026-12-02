@@ -46,13 +46,15 @@ class ScopeFreshness(unittest.IsolatedAsyncioTestCase):
         self.db.execute('UPDATE memory_reflection_control SET epoch=epoch+1')
         self.db.execute('INSERT INTO relations(scope,subject,affinity,trust,impression) VALUES(?,?,?,?,?)',(self.other,'11111111',2,.7,'新认知'))
         self.assertEqual((await self.check())['reason'],'unchanged');self.assertEqual(self.calls,[]);self.guard()
-    async def test_actual_target_message_requires_review_and_final_dispatch_fence(self):
+    async def test_later_target_input_keeps_admitted_draft_and_owner_fence(self):
         self.store.freshness.observe(self.scope,'new','22222222','目标会话真实补充')
-        with self.assertRaises(PreDispatchRejected):self.guard()
+        self.guard()
         decision=await self.check();self.assertEqual(decision['action'],'keep');self.assertEqual(len(self.calls),1)
         self.assertEqual(self.calls[0]['latest_messages'][0]['event'],'new')
         self.extra['_hosted_freshness_cursors'][self.scope]=decision['cursor'];self.guard()
         self.store.freshness.observe(self.scope,'later','22222222','复核后又来一条')
+        self.guard();self.assertEqual(len(self.calls),1)
+        self.extra['_hosted_freshness_cursors'][self.scope]=self.store.freshness.cursor(self.scope)+1
         with self.assertRaises(PreDispatchRejected):self.guard()
 
 

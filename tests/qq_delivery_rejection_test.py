@@ -1,4 +1,4 @@
-import ast,asyncio,sys,time,unittest
+import ast,asyncio,sqlite3,sys,time,unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'adapters/astrbot'))
@@ -6,6 +6,34 @@ import bot_pipeline
 class Failure(Exception):
  def __init__(self,result):self.result=result
 class Delivery(unittest.IsolatedAsyncioTestCase):
+ async def test_reply_dispatch_after_media_wait_keeps_review_and_real_receipt(self):
+  import group_freshness
+  tree=ast.parse((ROOT/'adapters/astrbot/behavior.py').read_text(encoding='utf-8'))
+  node=next(n for n in ast.walk(tree) if isinstance(n,ast.AsyncFunctionDef) and n.name=='dispatch')
+  extra={'_hosted_lease':{'botId':'b','generation':1},'_hosted_freshness_cursors':{'group:12345':1}}
+  event=NS(get_platform_id=lambda:'a',get_group_id=lambda:'12345',get_sender_id=lambda:'54321',get_self_id=lambda:'99999',message_obj=NS(message_id='101',timestamp=time.time()),get_extra=lambda k,d=None:extra.get(k,d),set_extra=lambda k,v:extra.__setitem__(k,v))
+  db=sqlite3.connect(':memory:');pipeline=bot_pipeline.BotPipeline(db);work=pipeline.bind(event,extra['_hosted_lease']);work.planned_messages=1
+  cursor=[1];current=[True];calls=[];store=NS(db=db,pipeline=pipeline,freshness=NS(cursor=lambda scope:cursor[0]))
+  async def native(cls,*args,**kwargs):
+   group_freshness.guard_dispatch(event,store,lambda:current[0],'send_group_msg',{'group_id':12345})
+   calls.append('sent');extra['_hosted_protocol_receipt_count']=extra.get('_hosted_protocol_receipt_count',0)+1
+   return {'message_id':789}
+  ns={'current_message_event':NS(get=lambda:event),'delivery_current':lambda e:current[0],'stores':{'a':store},'dispatch_original':native,'group_freshness':group_freshness,'bot_pipeline':bot_pipeline}
+  exec(compile(ast.fix_missing_locations(ast.Module(body=[node],type_ignores=[])),'dispatch','exec'),ns)
+  waiting=asyncio.Event();release=asyncio.Event()
+  async def after_media():waiting.set();await release.wait();return await ns['dispatch'](object)
+  try:
+   pending=asyncio.create_task(after_media());await waiting.wait();cursor[0]=2;release.set()
+   self.assertEqual(await pending,{'message_id':789});self.assertEqual(calls,['sent'])
+   self.assertEqual((work.attempted,work.confirmed),(1,1));self.assertEqual(extra['_hosted_freshness_cursors']['group:12345'],1,'later input is not claimed as reviewed or handled')
+   work.confirmed_messages=1;pipeline.finish(work,{})
+   self.assertEqual(work.status,'sent','a permitted draft needs no retry and cannot become a partial receipt')
+   current[0]=False
+   self.assertIsNone(await ns['dispatch'](object));self.assertTrue(extra['_hosted_protocol_blocked']);self.assertEqual(calls,['sent'])
+   current[0]=True;cursor[0]=0
+   with self.assertRaises(group_freshness.PreDispatchRejected):await ns['dispatch'](object)
+   self.assertEqual((work.attempted,work.confirmed),(1,1),'a lost observation owner retracts only its proven unsent attempt')
+  finally:db.close()
  def test_precise_rejection_and_unknown(self):
   for error in [TimeoutError(),RuntimeError('Ban state forbit write req'),Failure({'status':'failed','retcode':1200,'message':'other error'}),Failure({'status':'ok','retcode':0,'message':'Ban state forbit write req'})]:
    self.assertEqual(bot_pipeline.protocol_send_failure(error)['status'],'unknown')
