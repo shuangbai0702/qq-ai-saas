@@ -12,17 +12,18 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
  chat=SemanticSummary.chat
  run_summary=SemanticSummary.run_summary
  checkpoint=SemanticSummary.checkpoint
- async def test_capacity_guard_can_adopt_paid_response_but_cannot_rebuy_oversized_input(self):
-  from unittest.mock import patch,AsyncMock
-  provider=NS(text_chat_stream=AsyncMock());request={'prompt':'large material'}
+ async def test_large_input_is_complete_and_saved_paid_response_is_not_rebought(self):
+  calls=[]
+  async def stream(**kw):
+   calls.append(kw)
+   yield NS(completion_text='{"summary":"full material received"}',raw_completion={'choices':[{'finish_reason':'stop'}]},is_chunk=False)
+  provider=NS(text_chat_stream=stream);request={'prompt':'large material'+'字'*1100000}
   paid=NS(completion_text='{"summary":"paid valid result"}',raw_completion={'choices':[{'finish_reason':'stop'}]},is_chunk=False)
-  with patch('summary_response.MAX_INPUT_TEXT_CHARS',3):
-   result=await summary_model_output(provider,request,lambda:True,{},800,recovered=paid)
-   self.assertEqual(result[2],'paid valid result')
-   paid.completion_text='{}'
-   with self.assertRaisesRegex(ValueError,'semantic_summary_input_capacity'):
-    await summary_model_output(provider,request,lambda:True,{},800,recovered=paid)
-  provider.text_chat_stream.assert_not_called()
+  result=await summary_model_output(provider,request,lambda:True,{},800,recovered=paid)
+  self.assertEqual(result[2],'paid valid result');self.assertEqual(calls,[])
+  result=await summary_model_output(provider,request,lambda:True,{},800)
+  self.assertEqual(result[2],'full material received');self.assertEqual(len(calls),1)
+  self.assertEqual(calls[0]['prompt'],request['prompt'])
  async def test_null_provider_text_repairs_and_commits_in_original_retry_slot(self):
   self.record();original=self.chat
   async def chat(**kw):
@@ -151,18 +152,16 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
    result=await summary_model_output(NS(text_chat_stream=stream),{},lambda:True,{},800,on_response=slot.save)
   self.assertEqual(len(calls),1);self.assertEqual(len(writes),2);self.assertEqual(writes[0],writes[1])
   self.assertEqual(slot.recover().completion_text,result[0].completion_text);locker.close()
- async def test_final_audit_retains_page_validation_failures(self):
+ async def test_final_audit_retains_single_response_validation_failures(self):
   from summary_response import SummaryValidationError
   scope='private:12345678';epoch=self.r.epoch()
   self.db.execute('INSERT INTO memory_reflection_retry(scope,attempts,next_at) VALUES(?,1,0)',(scope,));self.db.commit()
-  page=SummaryResponseSlot(self.db,scope,1,epoch,'page-digest','family','0');page.dispatch()
-  page.record_validation(SummaryValidationError('expected_array','$.fact_operations'),1)
-  page.save(NS(completion_text='{}',raw_completion={'choices':[{'finish_reason':'stop'}]},is_chunk=False))
-  final=SummaryResponseSlot(self.db,scope,1,epoch,'final-digest','family','final');final.dispatch()
+  final=SummaryResponseSlot(self.db,scope,1,epoch,'digest');final.dispatch()
+  final.record_validation(SummaryValidationError('expected_array','$.fact_operations'),1)
   final.save(NS(completion_text='{"summary":"done"}',raw_completion={'choices':[{'finish_reason':'stop'}]},is_chunk=False))
   evidence=final.validation_evidence()
   self.assertEqual(evidence['total'],1);self.assertEqual(evidence['omitted'],0)
-  self.assertEqual(evidence['errors'][0]['part'],'0');self.assertEqual(evidence['errors'][0]['path'],'$.fact_operations')
+  self.assertEqual(evidence['errors'][0]['part'],'final');self.assertEqual(evidence['errors'][0]['path'],'$.fact_operations')
  async def test_final_is_saved_before_transport_close_failure_without_repurchase(self):
   epoch=self.r.epoch();self.db.execute('INSERT INTO memory_reflection_retry(scope,attempts,next_at) VALUES(?,1,0)',('private:12345678',));self.db.commit()
   slot=SummaryResponseSlot(self.db,'private:12345678',1,epoch,'digest');slot.dispatch()

@@ -118,12 +118,12 @@ def shared_context_active(db):
     return db.execute("SELECT 1 FROM fishbot_shared_context WHERE id=1 AND state='active'").fetchone() is not None
 
 
-def shared_recent(db,limit=12,budget=3000,scope=None,auxiliary=False):
+def shared_recent(db,limit=12,scope=None,auxiliary=False):
     """Bounded auxiliary judgment view of the ONE committed Journal."""
     from context_protocol import JOURNAL_SCOPE,source,model_json,scoped_event
     snapshot=read_snapshot(db,model_json(JOURNAL_SCOPE))
     if snapshot is None:return []
-    messages=snapshot.get('base',[]);result=[];selection=[]
+    messages=snapshot.get('base',[]);result=[]
     if auxiliary:
         from message_provenance import model_output_owners,incoming_item
         owners=model_output_owners(db,JOURNAL_SCOPE,messages)
@@ -135,9 +135,8 @@ def shared_recent(db,limit=12,budget=3000,scope=None,auxiliary=False):
             if scope is not None and origin['scope']!=scope:continue
             content=message.get('content');text=content if isinstance(content,str) else '\n'.join(p.get('text','') for p in content if p.get('type')=='text')
             result.append({'source_scope':origin['scope'],'sender_id':origin['sender_id'],'at':origin.get('at'),
-                           'source_event':origin['event_id'],'text':text.split('\n',1)[-1][:600],
+                           'source_event':origin['event_id'],'text':text.split('\n',1)[-1],
                            **({'attention':'[important]'} if origin.get('attention')=='[important]' else {})})
-            selection.append(copy.deepcopy(result[-1]))
             if auxiliary:
                 row=result[-1]
                 evidence=incoming_item(db,origin['scope'],origin['sender_id'],origin['event_id'],row['text'],row['at'])
@@ -152,8 +151,7 @@ def shared_recent(db,limit=12,budget=3000,scope=None,auxiliary=False):
                     media=[{'type':part.get('type'),'representation':'journal','source_event':str(origin['event_id'])} for part in content if isinstance(part,dict) and part.get('type')!='text']
                     if media:row['media']=media
         elif scope is None and message.get('role')=='assistant' and isinstance(message.get('content'),str) and message['content'].strip() not in ('','[NO_REPLY]'):
-            item={'role':'self','text':message['content'][:600],'delivery':'model_output_not_send_receipt'}
-            selection.append(copy.deepcopy(item))
+            item={'role':'self','text':message['content'],'delivery':'model_output_not_send_receipt'}
             if auxiliary:
                 owner=owners.get((anchor,index-anchor_index))
                 if owner:
@@ -162,8 +160,7 @@ def shared_recent(db,limit=12,budget=3000,scope=None,auxiliary=False):
                     if at:item['at']=at[0]
                 else:item['identity_status']='unproven'
             result.append(item)
-    result=result[-limit:];selection=selection[-limit:]
-    while result and len(model_json(selection))>budget:result.pop(0);selection.pop(0)
+    result=result[-limit:]
     return result
 
 

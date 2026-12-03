@@ -67,7 +67,7 @@ class Planner:
                         # This judgment has no native chat contexts. Keep a separate
                         # bounded private window so a busy group cannot displace it.
                         from shared_context import active,recent
-                        memory.update({'recent_private':recent(self.db,4,1200,scope=scope,auxiliary=True) if active(self.db) else pending_messages(self.db,scope,owner,now,limit=4,budget=1200,cross_scope=False),'recent_uncompressed':recent(self.db,4,1200,auxiliary=True) if active(self.db) else pending_messages(self.db,scope,owner,now,limit=4,budget=1200,owner=owner)})
+                        memory.update({'recent_private':recent(self.db,4,scope=scope,auxiliary=True) if active(self.db) else pending_messages(self.db,scope,owner,now,limit=4,cross_scope=False),'recent_uncompressed':recent(self.db,4,auxiliary=True) if active(self.db) else pending_messages(self.db,scope,owner,now,limit=4,owner=owner)})
                     timing={'last_private_user_at':contact[2],'last_private_bot_at':contact[3] or None,'last_owner_interaction_at':state[1],'owner_idle_seconds':max(0,int(now-state[1])),'private_idle_seconds':max(0,int(now-max(contact[2:4]))),'last_proactive_attempt_at':contact[4] or None}
                     # Background owner checks are not time-sensitive group admission.
                     # Allow the configured chat provider to finish; real conversation

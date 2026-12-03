@@ -389,7 +389,7 @@ class AutonomousRuntime:
                 if not isinstance(query,str) or not 1<=len(query)<=160:raise ValueError('invalid_query')
                 subject=scope[8:] if scope.startswith('private:') else '0' if scope=='self' else ''
                 enabled=(s['config'].get('behavior') or {}).get('memory',True)
-                facts=st.memory.recall(scope,subject,query,time.time(),limit=5,budget=1000) if enabled else []
+                facts=st.memory.recall(scope,subject,query,time.time(),limit=5) if enabled else []
                 summaries=st.reflection.foundation(scope) if enabled else []
                 runtime.running[id].evidence.append({'source':'existing_memory','reference':scope})
                 return json.dumps({'facts':facts,'summaries':summaries,'meaning':'已有记忆材料，不是网络检索或新的经历'},ensure_ascii=False)

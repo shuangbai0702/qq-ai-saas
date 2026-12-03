@@ -282,7 +282,7 @@ def own_item(db,scope,event,subject,at,text):
             'receipt':source.get('receipt','legacy_record_without_message_id')}
 
 
-def timeline(db,scope,subject,now,limit=16,budget=3600,since=None):
+def timeline(db,scope,subject,now,limit=16,since=None):
     """Same-destination observations and actual own sends, including tool sends.
 
     Cross-session person recall remains in memory_scope; this function must not
@@ -291,15 +291,13 @@ def timeline(db,scope,subject,now,limit=16,budget=3600,since=None):
     if not re.fullmatch(r'group:\d{4,20}',scope) and scope!='private:'+str(subject):return []
     since=max(now-7*86400,since if since is not None else now-1800)
     rows=db.execute('SELECT subject,event,question,at FROM memory_pending WHERE scope=? AND at>=? AND at<=? ORDER BY at DESC,rowid DESC LIMIT 12',(scope,since,now)).fetchall()
-    candidates=[incoming_item(db,scope,person,event,text[:500],at) for person,event,text,at in rows]
+    candidates=[incoming_item(db,scope,person,event,text,at) for person,event,text,at in rows]
     sent=db.execute('SELECT event,subject,at,reply FROM dialogue_feedback WHERE scope=? AND at>=? AND at<=? ORDER BY at DESC LIMIT 4',(scope,since,now)).fetchall()
-    candidates.extend(own_item(db,scope,event,person,at,text[:1200]) for event,person,at,text in sent)
-    # Reserve space for actual own sends before filling with group chatter.
-    selected=[];used=0
+    candidates.extend(own_item(db,scope,event,person,at,text) for event,person,at,text in sent)
+    # Prefer actual own sends within the same query's recent-message count.
+    selected=[]
     for item in sorted(candidates,key=lambda x:(x['role']!='self',-x['at'])):
-        size=len(json.dumps(item,ensure_ascii=False))
-        if used+size>budget:continue
-        selected.append(item);used+=size
+        selected.append(item)
         if len(selected)>=max(1,min(16,limit)):break
     return sorted(selected,key=lambda x:(x['at'],x['role']=='self',x['source_event']))
 

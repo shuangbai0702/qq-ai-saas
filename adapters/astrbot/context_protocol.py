@@ -202,8 +202,6 @@ def supported_block(messages):
     return True
 
 
-TOOL_ARGUMENT_CHARS=4000
-TOOL_RESULT_CHARS=8000
 
 
 def tool_round_block(messages):

@@ -6,11 +6,8 @@ Summaries add a bounded structured claims layer (schema_version=2) derived from
 trusted events, materials and recorded corrections; v1 rows are read as-is.
 """
 import asyncio,copy,hashlib,json,re
-from context_protocol import SOURCE,source,digest,reply_digest,image_notice,model_json,supported_block,tool_round_block,tools_digest,TOOL_ARGUMENT_CHARS,TOOL_RESULT_CHARS
+from context_protocol import SOURCE,source,digest,reply_digest,image_notice,model_json,supported_block,tool_round_block,tools_digest
 from memory_policy import DEFAULT_SUMMARY_ROUNDS
-MAX_TEXT=64000
-MAX_IMAGES_BYTES=4*1024*1024
-MAX_STORE_BYTES=24*1024*1024
 
 
 def checkpoint_round_gate(db,alias='c'):
@@ -21,7 +18,7 @@ def checkpoint_round_gate(db,alias='c'):
 
 
 def snapshots(messages,scope,signatures=None,db=None):
-    """Capture model-observed material, including quoted text, bounded images
+    """Capture complete model-observed material, including quoted text, images
     and this system's own complete tool round-trips (version 2)."""
     result=[]
     def settlement_view(value):
@@ -36,7 +33,7 @@ def snapshots(messages,scope,signatures=None,db=None):
         origin=source(message)
         if not origin or scope!='bot_shared' and origin['scope']!=scope:continue
         content=message.get('content');parts=[{'type':'text','text':content}] if isinstance(content,str) else content
-        text=[];images=[];size=0;complete=True
+        text=[];images=[];complete=True
         for part in parts:
             if not isinstance(part,dict):complete=False;continue
             if part.get('type')=='text':
@@ -45,21 +42,14 @@ def snapshots(messages,scope,signatures=None,db=None):
             elif part.get('type')=='image_url':
                 image=part.get('image_url');value=image.get('url','') if isinstance(image,dict) else ''
                 if not isinstance(value,str) or not value.startswith('data:image/'):complete=False;continue
-                size+=len(value)
-                if size>MAX_IMAGES_BYTES:complete=False;continue
                 images.append(value)
             else:complete=False
         text='\n'.join(text)
-        if len(text)>MAX_TEXT:complete=False;text=text[:MAX_TEXT]
         end=next((j for j in range(index+1,len(messages)) if isinstance(messages[j],dict) and messages[j].get('role')=='user'),len(messages))
         block=messages[index+1:end]
-        # One bounded material version for the tool round-trips this system
-        # itself produces (assistant tool_calls paired with tool results).
-        # Unknown shapes stay incomplete; oversized evidence stays incomplete.
+        # Preserve complete tool round-trips; only unknown shapes are incomplete.
         tools=tool_round_block(block)
-        if tools and (sum(len(t['arguments'])+len(t['result']) for t in tools)>MAX_TEXT or any(len(t['arguments'])>TOOL_ARGUMENT_CHARS or len(t['result'])>TOOL_RESULT_CHARS for t in tools)):
-            complete=False
-        elif tools is None and any(isinstance(m,dict) and (m.get('tool_calls') or m.get('role')=='tool') for m in block):
+        if tools is None and any(isinstance(m,dict) and (m.get('tool_calls') or m.get('role')=='tool') for m in block):
             complete=False
         replies=[];observed_reply=False
         for following in block:
@@ -76,7 +66,6 @@ def snapshots(messages,scope,signatures=None,db=None):
             elif isinstance(value,list):replies.extend(p['text'] for p in value if isinstance(p,dict) and p.get('type')=='text' and isinstance(p.get('text'),str))
             elif value is not None:complete=False
         reply='\n'.join(replies)
-        if len(reply)>MAX_TEXT:complete=False;reply=reply[:MAX_TEXT]
         identifier=model_json([origin['scope'],str(origin['event_id'])]) if scope=='bot_shared' else str(origin['event_id'])
         item={'version':2 if tools else 1,'event':identifier,'subject':str(origin['sender_id']),'scope':scope,'text':text,'reply':'' if scope=='bot_shared' else reply,'native_reply':reply if observed_reply else None,'images':images,'complete':complete,'digest':(signatures or {}).get(identifier,digest(message))}
         if tools:item['tools']=tools
@@ -122,8 +111,7 @@ def confirmed_reply(materials,event,reply):
     for original in materials or []:
         item=dict(original)
         if item.get('event')==str(event):
-            item['reply']=reply[:MAX_TEXT]
-            if len(reply)>MAX_TEXT:item['complete']=False
+            item['reply']=reply
         result.append(item)
     return result
 
@@ -150,8 +138,8 @@ def valid_material(item,scope):
     if version>=3:allowed=allowed|{'native_outputs','input_settlement'}
     if set(item)-allowed:return False
     if type(item.get('complete')) is not bool or not isinstance(item.get('digest'),str) or not re.fullmatch(r'[0-9a-f]{64}',item['digest']):return False
-    if not isinstance(item.get('text'),str) or len(item['text'])>MAX_TEXT or not isinstance(item.get('reply',''),str) or len(item.get('reply',''))>MAX_TEXT:return False
-    if item.get('native_reply') is not None and (not isinstance(item['native_reply'],str) or len(item['native_reply'])>MAX_TEXT):return False
+    if not isinstance(item.get('text'),str) or not isinstance(item.get('reply',''),str):return False
+    if item.get('native_reply') is not None and not isinstance(item['native_reply'],str):return False
     origin=source({'role':'user','content':item['text']})
     if not origin:return False
     identifier=model_json([origin['scope'],str(origin['event_id'])]) if scope=='bot_shared' else str(origin['event_id'])
@@ -165,15 +153,12 @@ def valid_material(item,scope):
             if not isinstance(tool,dict) or set(tool)!={'id','name','arguments','result'}:return False
             if not all(isinstance(tool[k],str) for k in ('id','name','arguments','result')):return False
             if not tool['id'] or not tool['name'] or len(tool['id'])>256 or len(tool['name'])>128:return False
-            if len(tool['arguments'])>TOOL_ARGUMENT_CHARS or len(tool['result'])>TOOL_RESULT_CHARS:return False
-        if sum(len(t['arguments'])+len(t['result']) for t in tools)>MAX_TEXT:return False
     if version>=3:
         def valid_settlement(value):
             return value is None or isinstance(value,dict) and set(value)=={'status','attempted','confirmed','planned','confirmed_messages'} and isinstance(value['status'],str) and all(type(value[k]) is int and value[k]>=0 for k in ('attempted','confirmed','planned','confirmed_messages'))
         if not valid_settlement(item.get('input_settlement')):return False
         outputs=item.get('native_outputs')
         if not isinstance(outputs,list):return False
-        if sum(len(o.get('text','')) for o in outputs if isinstance(o,dict) and isinstance(o.get('text'),str))>MAX_TEXT*2:return False
         for output in outputs:
             if not isinstance(output,dict) or set(output)!={'role','owner','text'} or output['role'] not in ('assistant','tool') or not isinstance(output['text'],str):return False
             owner=output['owner']
@@ -187,7 +172,7 @@ def valid_material(item,scope):
                 settlement=owner['settlement']
                 if not valid_settlement(settlement):return False
     images=item.get('images')
-    return isinstance(images,list) and all(isinstance(value,str) and value.startswith('data:image/') for value in images) and sum(len(value) for value in images)<=MAX_IMAGES_BYTES
+    return isinstance(images,list) and all(isinstance(value,str) and value.startswith('data:image/') for value in images)
 
 
 def material_storage_view(material):
@@ -208,7 +193,6 @@ def material_storage_view(material):
 
 
 def remember(db,scope,materials):
-    used=db.execute('SELECT COALESCE(sum(length(CAST(material AS BLOB))),0) FROM memory_round_material').fetchone()[0]
     for item in materials or []:
         if not valid_material(item,scope):continue
         # Apply the same storage boundary before both insert and v3 refresh.
@@ -235,11 +219,9 @@ def remember(db,scope,materials):
             extended_block=prior.get('version')==3 and raw_outputs(prior_outputs)==raw_outputs(next_outputs[:len(prior_outputs)]) and (prior.get('tools') or [])==(item.get('tools') or [])[:len(prior.get('tools') or [])]
             if item.get('version')==3 and (same_block or extended_block):
                 item={**item,'reply':prior.get('reply','') or item.get('reply','')}
-                previous_size=len(previous[0].encode())
                 encoded=json.dumps(item,ensure_ascii=False,separators=(',',':'))
-                if encoded!=previous[0] and used-previous_size+len(encoded.encode())<=MAX_STORE_BYTES:
+                if encoded!=previous[0]:
                     db.execute('UPDATE memory_round_material SET material=? WHERE scope=? AND event=?',(encoded,scope,item['event']))
-                    used+=len(encoded.encode())-previous_size
                 continue
             fill_reply=not prior.get('reply') and item.get('reply')
             fill_native=prior.get('native_reply') is None and item.get('native_reply') is not None
@@ -260,15 +242,9 @@ def remember(db,scope,materials):
                       **({'images':item['images']} if fill_complete and item.get('images') else {})}
                 if fill_complete:item['complete']=True
                 elif fill_native:item['complete']=prior['complete'] and item['complete']
-        available=used-(len(previous[0].encode()) if previous else 0)
         encoded=json.dumps(item,ensure_ascii=False,separators=(',',':'))
-        if available+len(encoded.encode())>MAX_STORE_BYTES:
-            # No coverage proof for material we could not retain completely.
-            item['images']=[];item['complete']=False
-            encoded=json.dumps(item,ensure_ascii=False,separators=(',',':'))
-            if available+len(encoded.encode())>MAX_STORE_BYTES:continue
         # Same immutable event cannot be silently rebound to other content.
-        db.execute('INSERT INTO memory_round_material VALUES(?,?,?,?) ON CONFLICT(scope,event) DO UPDATE SET material=excluded.material',(scope,item['event'],item['subject'],encoded));used=available+len(encoded.encode())
+        db.execute('INSERT INTO memory_round_material VALUES(?,?,?,?) ON CONFLICT(scope,event) DO UPDATE SET material=excluded.material',(scope,item['event'],item['subject'],encoded))
 
 
 def delete_events(db,scope,events):
@@ -688,10 +664,8 @@ def settle_commitments(db,scope,claims,previous,*,retired=()):
                 else:db.execute('UPDATE memory_summaries SET claims=? WHERE id=?',(json.dumps(stored,ensure_ascii=False,separators=(',',':')),identifier))
 
 
-def bound_claim_views(items,budget=1200,query=''):
-    """One measured evidence budget AFTER rolling, recall and core are joined.
-    Skip oversized entries without preventing smaller evidence from fitting.
-    Only the request view changes; stored claims and history are untouched."""
+def deduplicate_claim_views(items):
+    """Deduplicate current evidence without imposing a model context ceiling."""
     candidates=[];seen=set();used=2
     for item in items:
         if not isinstance(item,dict):continue
@@ -703,7 +677,6 @@ def bound_claim_views(items,budget=1200,query=''):
     for item,view in candidates:
         if view['id'] in seen:continue
         size=len(json.dumps(view,ensure_ascii=False,separators=(',',':')))+(1 if seen else 0)
-        if used+size>budget:continue
         item.setdefault('protected_claims',[]).append(view);seen.add(view['id']);used+=size
     return used
 

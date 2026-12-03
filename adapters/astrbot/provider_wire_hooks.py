@@ -183,7 +183,7 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
             import shared_context
             image_event.set_extra('_hosted_journal_scope',shared_context.main_journal_scope(owned.db))
         if (foreground or internal) and isinstance(projected,list):
-            from readonly_journal import ReadonlyJournal,visible_summary_ids,ContextCapacityExceeded,capacity_evidence
+            from readonly_journal import ReadonlyJournal,visible_summary_ids,capacity_evidence
             from context_protocol import request_identity,system_head,ContextRecoveryUnavailable
             import shared_context
             key=shared_context.main_journal_scope(owned.db) if foreground or main_activation else ('autonomous',work.event_id)
@@ -271,11 +271,6 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
                 if prepared:
                     metrics.setdefault(image_event.get_platform_id(),{})['contextCapacity']={**capacity_evidence(prepared.usage),'candidate':True}
             except BaseException as error:
-                if foreground and journal.last is not None and isinstance(error,ContextCapacityExceeded):
-                    owned.pipeline.wait_for_compression(work,key)
-                    owned.reflection.record_capacity_wait(key,error.capacity)
-                if getattr(error,'capacity',None):
-                    metrics.setdefault(image_event.get_platform_id(),{})['contextCapacity']={**error.capacity,'candidateRejected':True}
                 if foreground and journal.last is None:owned.model_journals.pop(key,None)
                 from model_cache import record_diagnostic
                 evidence=model_json(owned.reflection and journal.refusal_evidence() or {})[:1024]
@@ -452,7 +447,7 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
 
     def record_provider_failure(error,*,settle=True):
         from model_cache import finish_attempt,record_error_site,AppendOnlyWireViolation
-        from readonly_journal import ContextCapacityExceeded,ContextPrefixViolation,ContextReconstructionDenied,ContextRecoveryUnavailable
+        from readonly_journal import ContextPrefixViolation,ContextReconstructionDenied,ContextRecoveryUnavailable
         from context_protocol import SystemContractViolation
         finish_attempt('failed',reason=type(error).__name__)
         record_error_site(error)
@@ -463,7 +458,7 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
             metric['lastFailure']={'time':time.time(),'type':type(error).__name__}
             e.set_extra('_hosted_model_error',True)
             e.set_extra('_hosted_model_error_type',type(error).__name__)
-            if isinstance(error,(ContextCapacityExceeded,ContextPrefixViolation,ContextReconstructionDenied,ContextRecoveryUnavailable,SystemContractViolation,AppendOnlyWireViolation)):
+            if isinstance(error,(ContextPrefixViolation,ContextReconstructionDenied,ContextRecoveryUnavailable,SystemContractViolation,AppendOnlyWireViolation)):
                 e.set_extra('_hosted_context_guard_error',type(error).__name__)
                 bot_pipeline.stop(e,'context_integrity:'+type(error).__name__,'error')
 

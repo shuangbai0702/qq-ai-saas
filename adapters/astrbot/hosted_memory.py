@@ -139,7 +139,7 @@ class ScopedMemory:
         forget_fact(self.db,subject,name)
         return '已按本人证据纠正资料'
 
-    def recall(self,scope,subject,query,now,limit=8,budget=1600):
+    def recall(self,scope,subject,query,now,limit=8):
         rows=fact_rows(self.db,scope,subject)
         q=tokens(query);docs=[tokens(r[0]+' '+r[1])for r in rows];df=collections.Counter(t for d in docs for t in d)
         scores=[]
@@ -156,13 +156,11 @@ class ScopedMemory:
         relevant=sorted((x for x in scores if x[1]>0),key=lambda x:(-x[1],-x[0][4]))
         anchors=sorted((x for x in scores if x[0][5]=='stable' and x[0][0] in ('称呼','生日')),key=lambda x:-x[0][6])[:2]
         fallback=sorted((x for x in scores if x[0][5]=='stable'),key=lambda x:-x[0][4])
-        selected=[];seen=set();used=0
+        selected=[];seen=set()
         for r,score,activation in relevant+anchors+fallback:
             if r[0] in seen:continue
-            size=len(r[0])+len(r[1])
-            if used+size>budget:continue
             selected.append(fact_item(r,subject,'topic_match' if score>0 else 'profile' if r[0] in ('称呼','生日') else 'recent_fact'))
-            seen.add(r[0]);used+=size
+            seen.add(r[0])
             if len(selected)>=limit:break
         return selected
 

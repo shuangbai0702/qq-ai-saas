@@ -127,13 +127,16 @@ class SubmissionEvidenceTests(unittest.TestCase):
     def test_stage_failure_keeps_previous_row_and_guard_state(self):
         p=self.staged()
         before=self.row()
-        # Fill the shared persisted budget: staging must refuse without
-        # corrupting the previous snapshot or the journal's guard state.
-        with patch.object(journal_module,'MAX_PERSISTED_JOURNAL_BYTES',1):
+        # A real SQLite failure must preserve the prior snapshot and guard.
+        self.db.execute("CREATE TRIGGER reject_stage BEFORE INSERT ON fishbot_readonly_journals BEGIN SELECT RAISE(ABORT,'injected disk failure'); END");self.db.commit()
+        try:
             p2=self.j.prepare(base_messages()+[{'role':'assistant','content':'x'},sourced('9','y'),event_packet({'sender_id':'12345678'}),packet({'state':{'facts':[]}})],('t','b',1),now=4,strict=True,guarded=True)
-            self.assertFalse(self.j.stage_candidate(p2))
+            with self.assertRaisesRegex(sqlite3.IntegrityError,'injected disk failure'):
+                self.j.stage_candidate(p2)
             self.assertEqual(self.j.recovery_error,None,'staging refusal must not poison later prepares')
             self.assertEqual(self.row()[1],before[1])
+        finally:
+            self.db.execute('DROP TRIGGER reject_stage');self.db.commit()
         # Once storage is available, the candidate can be saved. Runtime must
         # not send it while staging refuses (covered at the provider boundary).
         self.assertTrue(self.j.stage_candidate(p2))

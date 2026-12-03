@@ -56,9 +56,10 @@ class MemoryTests(unittest.TestCase):
         for i in range(20):self.capture('茶'+str(i))
         r=self.capture('红茶');self.assertIn('额度',r['memory_status']);self.assertEqual(r['facts'][0]['value'],'茶19')
         self.assertEqual(self.say('更正记忆：饮料偏好=红茶')['facts'][0]['value'],'红茶')
-    def test_prompt_budget(self):
+    def test_selected_facts_are_complete_without_a_character_budget(self):
         for i in range(10):self.say('记住：条目'+str(i)+'='+'长'*300)
-        facts=self.say('条目')['facts'];self.assertLessEqual(sum(len(f['name'])+len(f['value'])for f in facts),1600)
+        facts=self.say('条目')['facts'];self.assertEqual(len(facts),8)
+        self.assertTrue(all(f['value']=='长'*300 for f in facts))
     def test_event_requires_relevance(self):
         self.say('记住事件：昨天午餐=拉面',now=1)
         self.assertEqual(self.say('你好',now=86400*365)['facts'],[])

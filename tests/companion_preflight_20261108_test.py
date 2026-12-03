@@ -67,7 +67,7 @@ class Preflight(unittest.IsolatedAsyncioTestCase):
         messages.extend(message('group:55555',str(i),'群聊'+str(i)) for i in range(20))
         payload=model_json({'scope':model_json(JOURNAL_SCOPE),'base':messages})
         self.db.execute('INSERT INTO fishbot_readonly_journals VALUES(?,?,1,?)',(model_json(JOURNAL_SCOPE),payload,hashlib.sha256(payload.encode()).hexdigest()))
-        view=recent(self.db,4,1200,scope='private:12345')
+        view=recent(self.db,4,scope='private:12345')
         self.assertEqual(len(view),1);self.assertEqual(view[0]['source_event'],'private')
         self.assertEqual(view[0]['sender_id'],'12345');self.assertEqual(view[0]['text'],'真实共同话题')
         self.assertEqual(self.db.execute('SELECT payload FROM fishbot_readonly_journals').fetchone()[0],payload)

@@ -1,7 +1,7 @@
 import copy,json,sqlite3,sys,unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'adapters/astrbot'))
-from readonly_journal import ReadonlyJournal,ContextReconstructionDenied,ContextCapacityExceeded,ContextRecoveryUnavailable,ContextPrefixViolation
+from readonly_journal import ReadonlyJournal,ContextReconstructionDenied,ContextRecoveryUnavailable,ContextPrefixViolation
 from context_protocol import READONLY_CURRENT,model_json,SOURCE
 from decision_history import apply_changes
 MAX_APPEND_IDLE_SECONDS=7200
@@ -101,10 +101,11 @@ class JournalTests(unittest.TestCase):
         self.first();latest={'state':{'facts':[]}}
         p=self.j.prepare(self.base+[packet(latest)],('tenant','bot',1),now=2)
         self.assertEqual(restore(p.wire),latest)
-        from decision_history import MAX_RETAINED_TEXT_CHARS
-        huge=self.base+[packet({'recent_messages':['x'*(MAX_RETAINED_TEXT_CHARS+1)]})]
+        huge=self.base+[packet({'recent_messages':['x'*1100000]})]
         committed=self.j.last
-        with self.assertRaises(ContextCapacityExceeded):self.j.prepare(huge,('tenant','bot',1),now=3)
+        candidate=self.j.prepare(huge,('tenant','bot',1),now=3)
+        self.assertEqual(candidate.wire[:len(committed.wire)],committed.wire)
+        self.assertIn('x'*1100000,json.dumps(candidate.wire))
         self.assertIs(self.j.last,committed)
 
     def test_frontend_strict_journal_accepts_no_memory_packet_and_rejects_ambiguity(self):

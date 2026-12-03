@@ -353,7 +353,7 @@ def settle_inputs(db,journal):
         journal.shared_input_window=None
 
 
-def delivery_view(db,journal=None,limit=8,budget=3000,exclude_scope=None,text_limit=1200,only_scope=None,auxiliary=False):
+def delivery_view(db,journal=None,limit=8,exclude_scope=None,text_limit=None,only_scope=None,auxiliary=False):
     """Read existing settled protocol evidence, not another message history.
 
     Terminal assistant messages are model drafts. Freshness may replace/drop
@@ -396,7 +396,7 @@ def delivery_view(db,journal=None,limit=8,budget=3000,exclude_scope=None,text_li
                       LEFT JOIN memory_message_sources s ON s.scope=p.scope AND s.event=p.event AND s.direction='outgoing'
                       WHERE p.status NOT IN ('received','sending','waiting','duplicate')
                       ORDER BY p.at DESC LIMIT 64''').fetchall()
-    result=[];used=0
+    result=[]
     has_signals=bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='companion_signals'").fetchone())
     for scope,subject,event,status,attempted,confirmed,text,at,raw,feedback_state,work_at in rows:
         if (scope,str(event)) not in known or only_scope is not None and scope!=only_scope:continue
@@ -412,7 +412,7 @@ def delivery_view(db,journal=None,limit=8,budget=3000,exclude_scope=None,text_li
             if receipt.get('confirmed_media_kinds'):item['confirmed_media_kinds']=receipt['confirmed_media_kinds']
         if proven:
             item.update(delivery='confirmed' if status=='sent' and receipt.get('complete') is True else 'partial',
-                        confirmed_text=text[:text_limit],text_complete=len(text)<2000 and len(text)<=text_limit,at=at)
+                        confirmed_text=text[:text_limit],text_complete=len(text)<2000 and (text_limit is None or len(text)<=text_limit),at=at)
         else:
             # A completed model response or an attempted protocol write does
             # not establish delivery. Never infer success from Work status.
@@ -428,11 +428,7 @@ def delivery_view(db,journal=None,limit=8,budget=3000,exclude_scope=None,text_li
             if signal:
                 evidence=json.loads(signal[0])
                 if isinstance(evidence,dict) and evidence.get('state')==feedback_state:item['feedback']=evidence
-        selection_item={k:v for k,v in item.items() if not auxiliary or k not in ('role','message_ids','confirmed_media_kinds')}
-        if auxiliary and not proven:selection_item.pop('at',None)
-        size=len(model_json(selection_item))
-        if used+size>budget:continue
-        result.append(item);used+=size
+        result.append(item)
         if len(result)>=limit:break
     return list(reversed(result))
 

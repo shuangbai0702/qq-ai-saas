@@ -44,7 +44,9 @@ export async function nativeModel({baseURL,model,keyEnv='FISHBOT_DSH_TEST_API_KE
   const pi=await native.load('dsh-llm-pi-ai');
   await ctx.plugin(pi,{providers:{'local-wire':{api:'openai-completions',baseURL,apiKeyEnv:keyEnv,
    requestImagePixelBudget:16777216,requestImageMaxBytes:VISION_MAX_BYTES,maxRequestImageBytes:6*1024*1024,
-   models:[{id:model,contextWindow:128000,maxTokens,input:['text','image'],reasoningEfforts:false}],timeoutMs:45000,streamIdleTimeoutMs:45000}}}).await();
+   // The pinned SDK requires a positive integer and also uses it to infer
+   // overflow from usage. Disable that guess; provider errors own capacity.
+   models:[{id:model,contextWindow:Number.MAX_SAFE_INTEGER,maxTokens,input:['text','image'],reasoningEfforts:false}],timeoutMs:45000,streamIdleTimeoutMs:45000}}}).await();
   return {images:references,registerImages,stream:options=>ctx.llm.stream({...options,provider:'local-wire',model,maxTokens:Math.min(maxTokens,options.maxTokens??maxTokens)}),close:async()=>{attachments.clear();await ctx.fiber.dispose()}};
  }catch(error){await ctx.fiber.dispose();throw error;}
 }

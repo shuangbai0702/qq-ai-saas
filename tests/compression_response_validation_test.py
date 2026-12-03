@@ -43,15 +43,13 @@ class Validation(unittest.IsolatedAsyncioTestCase):
    def reject(*args):raise ValueError(reason)
    with self.assertRaisesRegex(ValueError,reason):await summary_model_output(NS(text_chat_stream=stream),{},lambda:True,{},800,on_decode=reject)
    self.assertEqual(len(calls),1)
- async def test_optional_page_entry_does_not_retry_or_bypass_page_ownership(self):
-  from memory_review import validate_page
-  page={'fact_versions':[],'relation_versions':[],'products':{},'scope':'bot_shared'}
+ async def test_optional_entry_is_left_to_product_owner_without_an_extra_model_request(self):
   calls=[]
   async def stream(**kw):
    calls.append(kw)
-   yield response('{"fact_operations":[12]}' if len(calls)==1 else '{"fact_operations":[]}')
-  result=await summary_model_output(NS(text_chat_stream=stream),{},lambda:True,{},None,on_decode=lambda data,diagnostics:validate_page(data,page))
-  self.assertEqual(len(calls),1);self.assertEqual(result[1],{'fact_operations':[]})
+   yield response('{"summary":"valid","fact_operations":[12]}')
+  result=await summary_model_output(NS(text_chat_stream=stream),{},lambda:True,{},800)
+  self.assertEqual(len(calls),1);self.assertEqual(result[1],{'summary':'valid','fact_operations':[12]})
  async def test_failed_dispatch_does_not_count_or_send_a_model_request(self):
   from summary_response import SummaryPersistenceError
   calls=[];metrics={}

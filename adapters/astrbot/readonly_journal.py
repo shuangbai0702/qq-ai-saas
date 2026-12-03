@@ -15,31 +15,16 @@ from context_protocol import (
 )
 from journal_storage import semantic_retire_projection
 from memory_model_view import memory_json
-from decision_history import changes,apply_changes,summaries,history_usage,history_boundary,MAX_RETAINED_WIRE_CHARS,MAX_RETAINED_TEXT_CHARS
+from decision_history import changes,apply_changes,summaries,history_usage
 
-MAX_PERSISTED_JOURNAL_BYTES=16*1024*1024
-MAX_CHECKPOINT_ARCHIVE_BYTES=64*1024*1024
 MAX_PERSISTED_JOURNALS=64
 MAX_JOURNAL_TOMBSTONES=4096
 
 class ContextReconstructionDenied(RuntimeError):pass
-class ContextCapacityExceeded(RuntimeError):
-    """A rejected NEW candidate never authorizes mutation of submitted history."""
-    def __init__(self,message,*,usage=None):
-        self.capacity=capacity_evidence(usage) if usage else {}
-        super().__init__(message+((' capacity='+model_json(self.capacity)) if self.capacity else ''))
-
-
 def capacity_evidence(usage):
-    text=usage['textChars'];wire=usage['wireChars']
-    ratio=max(text/MAX_RETAINED_TEXT_CHARS,wire/MAX_RETAINED_WIRE_CHARS)
-    return {'state':'exhausted' if ratio>=1 else 'warning' if ratio>=0.8 else 'ready',
-            'textChars':text,'wireChars':wire,
-            'textLimit':MAX_RETAINED_TEXT_CHARS,'wireLimit':MAX_RETAINED_WIRE_CHARS,
-            'textHeadroom':max(0,MAX_RETAINED_TEXT_CHARS-text),
-            'wireHeadroom':max(0,MAX_RETAINED_WIRE_CHARS-wire),
-            'recovery':'authorized_admin_force_compress',
-            'historyRewriteAllowed':False}
+    """Measured transport usage; only the provider knows its context capacity."""
+    return {'state':'unknown','textChars':usage['textChars'],'wireChars':usage['wireChars'],
+            'limitSource':'provider','historyRewriteAllowed':False}
 
 # Pinned AstrBot utils/image_input.py adds this exact temporary TextPart to a
 # new montage, but deliberately omits it from saved native conversation data.
@@ -442,7 +427,7 @@ class ReadonlyJournal:
             if state=='retired' and payload is None:
                 if journal_storage.retired_source_receipt(self.db,json.loads(self.scope_key),sha):
                     self.retired_reason='owner_authorized_early_migration';return
-            if version not in (1,journal_storage.VERSION) or state not in ('ready','retired') or not isinstance(payload,str) or not isinstance(sha,str) or hashlib.sha256(payload.encode()).hexdigest()!=sha or len(payload.encode())>MAX_PERSISTED_JOURNAL_BYTES:
+            if version not in (1,journal_storage.VERSION) or state not in ('ready','retired') or not isinstance(payload,str) or not isinstance(sha,str) or hashlib.sha256(payload.encode()).hexdigest()!=sha:
                 self.recovery_error='journal_snapshot_integrity'
                 return
             if state=='retired':self.retired_reason='persisted_retirement'
@@ -520,8 +505,7 @@ class ReadonlyJournal:
         try:payload,blobs=self._snapshot_parts(prepared)
         except (TypeError,ValueError):self.recovery_error='journal_snapshot_serialize';return False
         encoded=payload.encode('utf-8');sha=hashlib.sha256(encoded).hexdigest()
-        # Capacity accounting and snapshot/permit commit share the same write
-        # lock, including separate connections serving different scopes.
+        # Snapshot and permit commit share the same write lock across scopes.
         self.db.execute('BEGIN IMMEDIATE')
         try:
             # Blob and referencing snapshot share one transaction. Never GC:
@@ -529,26 +513,13 @@ class ReadonlyJournal:
             for digest,raw in blobs.items():
                 row=self.db.execute('SELECT data FROM fishbot_readonly_journal_blobs WHERE scope=? AND sha=?',(self.scope_key,digest)).fetchone()
                 if row is not None and row[0]!=raw:raise ValueError('journal_blob_integrity')
-            blob_total=self.db.execute('SELECT coalesce(sum(length(data)),0) FROM fishbot_readonly_journal_blobs').fetchone()[0]
-            if consume_permit and prepared.reconstruction_permit.get('semanticBatch'):
-                blob_total-=journal_storage.prune_unreferenced_blobs(self.db,self.scope_key,
-                    replacement=(journal_storage.VERSION,payload),dry_run=True)
             new_blobs=[(digest,raw) for digest,raw in blobs.items() if not self.db.execute('SELECT 1 FROM fishbot_readonly_journal_blobs WHERE scope=? AND sha=?',(self.scope_key,digest)).fetchone()]
             existing=self.db.execute('SELECT length(cast(payload AS BLOB)) FROM fishbot_readonly_journals WHERE scope=?',(self.scope_key,)).fetchone()
-            used=self.db.execute("SELECT coalesce(sum(length(cast(payload AS BLOB))),0),sum(state='ready') FROM fishbot_readonly_journals WHERE state IN ('ready','retired')").fetchone()
+            ready_count=self.db.execute("SELECT count(*) FROM fishbot_readonly_journals WHERE state='ready'").fetchone()[0]
             overflow=self.db.execute('SELECT overflow FROM fishbot_readonly_journal_meta WHERE id=1').fetchone()[0]
-            # SELECT length(payload) returns a row whose value may be NULL when an
-            # unavailable tombstone already exists; distinguish that from no row.
-            next_total=used[0]-((existing[0] or 0) if existing is not None else 0)+len(encoded)+blob_total+sum(len(raw) for _,raw in new_blobs)
             count=self.db.execute('SELECT count(*) FROM fishbot_readonly_journals').fetchone()[0]
-            # Existing snapshots may progress under their actual row/byte
-            # limits. Preserve overflow as missing-scope recovery evidence;
-            # clearing it could mistake lost history for a new conversation.
-            # Account for UTF-8 snapshot bytes and all retained scoped blobs.
-            # A wire-character limit is not its storage-byte limit.
-            # The existing per-bot total still bounds every row and all scopes.
-            allowed=(next_total<=MAX_PERSISTED_JOURNAL_BYTES and
-                     (existing is not None or (used[1] or 0)<MAX_PERSISTED_JOURNALS) and (existing is not None or count<MAX_JOURNAL_TOMBSTONES))
+            # Scope-count protection is independent of model context size.
+            allowed=(existing is not None or ready_count<MAX_PERSISTED_JOURNALS and count<MAX_JOURNAL_TOMBSTONES)
             if not allowed:
                 if not tombstone:self.db.rollback()
                 else:
@@ -684,10 +655,7 @@ class ReadonlyJournal:
                 'recoveryError':self.recovery_error or '','refusal':self._last_refusal_reason,
                 'view':getattr(self,'_last_view_evidence',{}),'baseChars':old.base_chars,'capacity':capacity_evidence(usage),
                 'persistenceError':self._last_persist_error,
-                'textChars':usage['textChars'],'wireChars':usage['wireChars'],'turns':old.turns,
-                'addedTextHeadroom':max(0,MAX_RETAINED_TEXT_CHARS-usage['textChars']),
-                'textHeadroom':max(0,MAX_RETAINED_TEXT_CHARS-usage['textChars']),
-                'wireHeadroom':max(0,MAX_RETAINED_WIRE_CHARS-usage['wireChars'])}
+                'textChars':usage['textChars'],'wireChars':usage['wireChars'],'turns':old.turns}
 
     def checkpoint_system_boundary(self,scope):
         """Only the unsubmitted replacement inside a committed retirement."""
@@ -1014,27 +982,6 @@ class ReadonlyJournal:
                         wire[index:index]=person_additions(self.db,wire,[wire[index]])
                         break
         usage=history_usage(wire);base_chars=old.base_chars if reuse else usage['textChars']
-        # A foreground journal cannot rebuild at a cache-growth threshold.
-        # Existing absolute text/wire limits still require a real permit.
-        detail=history_boundary(usage['textChars'],base_chars,usage['wireChars'],growth_limit=False)
-        if detail:
-            if not reconstruction_permit and guarded:
-                from system_contract import request_identity
-                request_id=request_identity()
-                reconstruction_permit=self._reservation(reconstruction_authority,reconstruction_scope,request_id,summary_ids)
-            if reconstruction_permit is None and guarded:
-                raise ContextCapacityExceeded('The append-only request journal reached its configured capacity before an authorized 30-round reconstruction checkpoint. Existing history is unchanged; an authenticated administrator may request compression.',usage=usage)
-            if not semantic_prepared and reconstruction_permit and reconstruction_permit.get('semanticBatch'):
-                base,messages=semantic_checkpoint_view(base,messages,reconstruction_permit,old,suffix,excluded)
-            from context_foundation import checkpoint_state
-            state=checkpoint_state(state)
-            wire=reading_baseline(messages,state);reason='history_size_boundary';reuse=False
-            usage=history_usage(wire);base_chars=usage['textChars'];detail=history_boundary(usage['textChars'],base_chars,usage['wireChars'],growth_limit=False)
-            if detail:
-                if reconstruction_permit:reconstruction_authority.settle_context_reconstruction(reconstruction_permit,False)
-                raise ContextCapacityExceeded('The current complete request exceeds the configured bounded context capacity. Reject oversized NEW material before submission; never trim committed messages.',usage=usage)
-        # Both retirement-driven and capacity-driven reservations must keep
-        # every unproven native block byte-for-byte, including media/tools.
         self._validate_partial_retirement(reconstruction_permit,reconstruction_authority,reconstruction_scope,old,base)
         self.serial+=1
         turns=old.turns+sum(m.get('role')=='user' for m in suffix) if reuse else 1
@@ -1044,7 +991,7 @@ class ReadonlyJournal:
         if not reuse:
             from context_foundation import checkpoint_authority
             stored_authority=checkpoint_authority(event_packet if event_packets else authority,state)
-        candidate=Prepared(self.serial,stamp,base,wire,copy.deepcopy(state),turns,now,reason,group_turn,base_chars,detail,usage,stored_authority,retirement,reconstruction_permit,reconstruction_authority,None,retirement_deferred,False)
+        candidate=Prepared(self.serial,stamp,base,wire,copy.deepcopy(state),turns,now,reason,group_turn,base_chars,'',usage,stored_authority,retirement,reconstruction_permit,reconstruction_authority,None,retirement_deferred,False)
         candidate.main_conversation=bool(old and old.main_conversation)
         return candidate
 
@@ -1083,8 +1030,6 @@ class ReadonlyJournal:
         messages=base+([copy.deepcopy(event_authority)] if event_authority is not None else [])
         messages.append({'role':'user','content':READONLY_CURRENT+'\n'+model_json(state)})
         wire=reading_baseline(messages,state);usage=history_usage(wire)
-        if history_boundary(usage['textChars'],usage['textChars'],usage['wireChars'],growth_limit=False):
-            raise ContextCapacityExceeded('The complete lawful reconstruction candidate exceeds Journal capacity; the existing Journal and checkpoint remain unchanged.',usage=usage)
         self.serial+=1
         stored_authority=checkpoint_authority(copy.deepcopy(event_authority),state)
         if stored_authority is None and self.last.authority is not None:
@@ -1110,10 +1055,6 @@ class ReadonlyJournal:
     def commit(self,prepared):
         if prepared.serial!=self.serial:
             self._settle(prepared,False);return False
-        usage=history_usage(prepared.wire)
-        if history_boundary(usage['textChars'],prepared.base_chars,usage['wireChars'],growth_limit=False):
-            self._settle(prepared,False)
-            return False
         return self._commit_candidate(prepared,submitted=False)
 
     def _commit_candidate(self,prepared,*,submitted):
@@ -1144,8 +1085,6 @@ class ReadonlyJournal:
                                      wire=copy.deepcopy(self.last.wire)+[copy.deepcopy(message)])
         usage=history_usage(candidate.wire)
         candidate.usage=usage
-        if history_boundary(usage['textChars'],candidate.base_chars,usage['wireChars'],growth_limit=False):
-            raise ContextCapacityExceeded('The terminal completion exceeds Journal capacity.')
         if not self._persist(candidate,'ready',settle_cutover=False,model_origin=model_origin):
             raise ContextRecoveryUnavailable('The terminal completion could not be persisted.')
         self.last=candidate

@@ -61,13 +61,14 @@ class Sync(unittest.TestCase):
         other=BehaviorStore(Path(self.tmp.name)/'other.sqlite')
         try:self.assertEqual(conversation_context(other,self.cfg,self.group,self.owner,'q',self.now+1)['recent_cross_session_messages'],[])
         finally:other.close()
-    def test_bounded_and_fair_under_flood(self):
+    def test_recent_selection_stays_fair_without_clipping_long_messages(self):
         self.incoming(self.private,self.owner,'p','owner requirement',self.now-1)
         for i in range(60):self.incoming(self.other,self.owner,str(i),'x'*800,self.now+i/1000)
         rows=pending_messages(self.db,self.group,self.owner,self.now+1,owner=self.owner)
         self.assertIn('p',{r['source_event'] for r in rows});self.assertLessEqual(len(rows),16)
-        self.assertLessEqual(sum(len(model_json(r)) for r in rows),3000)
-        self.assertTrue(any(r.get('excerpt') for r in rows))
+        self.assertGreater(sum(len(model_json(r)) for r in rows),3000)
+        self.assertTrue(all(r['text']=='x'*800 for r in rows if r['source_event']!='p'))
+        self.assertFalse(any(r.get('excerpt') for r in rows))
     def test_future_and_invalid_private_sources_excluded(self):
         self.incoming(self.private,self.owner,'future','later',self.now+100)
         self.incoming('private:'+self.peer,self.owner,'wrong','misattributed')

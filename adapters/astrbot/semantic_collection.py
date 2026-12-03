@@ -26,14 +26,14 @@ def _time(value):
     return type(value) in (int,float) and math.isfinite(value) and value>0
 
 
-def previous_summaries(db):
+def previous_summaries(db,scope=None):
     """Full bot-local semantic products, with no original event ID indexes."""
     from memory_scope import valid_scope
     from summary_material import summary_claims,claim_view
     result=[]
-    for identifier,scope,text,level in db.execute("SELECT s.id,s.scope,s.text,coalesce(l.kind,'small') FROM memory_summaries s LEFT JOIN memory_summary_levels l ON l.id=s.id ORDER BY s.id"):
-        if not valid_scope(scope):continue
-        origins=[r[0] for r in db.execute('SELECT scope FROM memory_summary_origins WHERE summary_id=? ORDER BY scope',(identifier,))] or [scope]
+    for identifier,product_scope,text,level in db.execute("SELECT s.id,s.scope,s.text,coalesce(l.kind,'small') FROM memory_summaries s LEFT JOIN memory_summary_levels l ON l.id=s.id WHERE (? IS NULL OR s.scope=?) ORDER BY s.id",(scope,scope)):
+        if not valid_scope(product_scope):continue
+        origins=[r[0] for r in db.execute('SELECT scope FROM memory_summary_origins WHERE summary_id=? ORDER BY scope',(identifier,))] or [product_scope]
         if not all(valid_scope(x) for x in origins):raise ValueError('semantic_collection_summary_origin_unknown')
         people=[r[0] for r in db.execute('SELECT subject FROM memory_summary_people WHERE summary_id=? ORDER BY subject',(identifier,))]
         claims=[]
@@ -42,7 +42,7 @@ def previous_summaries(db):
             for key in ('delivery','protected'):
                 if key in claim:view[key]=claim[key]
             claims.append(view)
-        result.append({'id':identifier,'scope':scope,'text':text,'level':level,'source_scopes':origins,'subjects':people,'claims':claims})
+        result.append({'id':identifier,'scope':product_scope,'text':text,'level':level,'source_scopes':origins,'subjects':people,'claims':claims})
     return result
 
 

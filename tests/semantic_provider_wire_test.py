@@ -206,7 +206,7 @@ class SemanticProviderWire(unittest.IsolatedAsyncioTestCase):
         self.environment.stop()
         self.temp.cleanup()
 
-    def populate(self):
+    def populate(self, text_repeat=170):
         from context_protocol import SOURCE, model_json
         from readonly_journal import Prepared, ReadonlyJournal
         import summary_material
@@ -220,7 +220,7 @@ class SemanticProviderWire(unittest.IsolatedAsyncioTestCase):
         for i in range(30):
             event = f'ORIGINAL_EVENT_{i:02d}_END'
             # Long, distinct beginnings and endings detect clipping of any round.
-            text = f'RAW_TEXT_{i:02d}_BEGIN_' + ('完整原文和视觉交流' * 170) + f'_RAW_TEXT_{i:02d}_END'
+            text = f'RAW_TEXT_{i:02d}_BEGIN_' + ('完整原文和视觉交流' * text_repeat) + f'_RAW_TEXT_{i:02d}_END'
             answer = f'RAW_CONFIRMED_REPLY_{i:02d}_END'
             parts = [{'type': 'text', 'text': SOURCE + model_json({
                 'scope': SCOPE, 'sender_id': '12345678', 'event_id': event}) + '\n' + text}]
@@ -318,6 +318,30 @@ class SemanticProviderWire(unittest.IsolatedAsyncioTestCase):
         with Image.open(io.BytesIO(base64.b64decode(images[0].split(',', 1)[1]))) as image:
             self.assertEqual(image.size, (3, 2))
             image.verify()
+
+    async def test_large_batch_and_all_prior_products_use_one_complete_sdk_request(self):
+        db=self.store.db
+        old=[]
+        for level,text in [('big','旧有重要经历'),('small','尚未合并的近期经历')]:
+            identifier=db.execute('INSERT INTO memory_summaries(scope,text,sources,updated) VALUES(?,?,?,0)',(SCOPE,text,'[]')).lastrowid
+            db.execute('INSERT INTO memory_summary_levels VALUES(?,?)',(identifier,level))
+            db.execute('INSERT INTO memory_summary_origins VALUES(?,?)',(identifier,SCOPE))
+            old.append(identifier)
+        db.commit()
+        self.cfg['_persona']='完整角色设定'+'性格'*3000+'_PERSONA_END'
+        self.populate(text_repeat=4000)
+        await self.summarize()
+        self.assert_complete_summary_http()
+        wire=json.dumps(self.requests[0]['messages'],ensure_ascii=False)
+        self.assertGreater(len(wire),1_024_000)
+        for text in ['旧有重要经历','尚未合并的近期经历',self.cfg['_persona']]:self.assertIn(text,wire)
+        self.assertEqual(db.execute('SELECT text FROM memory_summaries').fetchall(),[(SUMMARY,)])
+        self.assertEqual(db.execute('SELECT kind FROM memory_summary_levels').fetchall(),[('big',)])
+        self.assertFalse(any(row[0] in old for row in db.execute('SELECT id FROM memory_summaries')))
+        self.assertEqual(sum(result['retired'] for _,result in self.callbacks),1)
+        self.assertEqual(db.execute('SELECT count(*) FROM memory_round_material').fetchone()[0],0)
+        self.assertIn(self.system,self.journal.last.wire)
+        self.assertIn(self.new,self.journal.last.wire)
 
     async def test_summary_http_then_checkpoint_retires_originals_before_next_http(self):
         self.store.memory.remember(SCOPE, '12345678', '绘画偏好', '旧偏好水彩', 'old-explicit', 1)

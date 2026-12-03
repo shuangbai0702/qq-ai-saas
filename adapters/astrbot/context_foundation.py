@@ -8,7 +8,6 @@ from memory_model_view import memory_json
 from context_protocol import FOUNDATION_CURRENT,EVENT_CONTEXT_CURRENT,READONLY_CURRENT,system_head,is_card,is_note,is_persona_reference
 from core_note import CORE_NOTE_POLICY
 from memory_policy import core_note_visible
-MAX_FACT_CHARS=12000
 
 
 def foundation_bigs(db,scope,owner=''):
@@ -25,33 +24,20 @@ def foundation_bigs(db,scope,owner=''):
 def summary_foundation(db,scope,owner=''):
     """Read the complete fixed big/small summary basis without query selection."""
     from memory_scope import summary_item
-    from summary_material import bound_claim_views
+    from summary_material import deduplicate_claim_views
     rows=db.execute("SELECT s.id,s.text,s.sources,s.updated,s.scope,coalesce(l.kind,'small') FROM memory_summaries s LEFT JOIN memory_summary_levels l ON s.id=l.id WHERE (s.scope=? OR l.kind='big') AND coalesce(l.kind,'small') IN ('big','small') ORDER BY s.id",(scope,)).fetchall()
     bigs=foundation_bigs(db,scope,owner)
-    if len(bigs)>1:raise RuntimeError('summary_foundation_merge_required')
     smalls=[r for r in rows if r[5]=='small' and r[4]==scope]
-    # Legacy overfull scopes remain conservative while mandatory recovery
-    # merges run: never publish a three-small baseline.
-    selected=bigs[-1:]+smalls[:2]
+    # All current products remain visible until the next lawful single rollup.
+    selected=bigs+smalls
     result=[{**summary_item(r[:5],'checkpoint_foundation',db=db),'level':r[5],
              'source_scopes':[x[0] for x in db.execute('SELECT scope FROM memory_summary_origins WHERE summary_id=? ORDER BY scope',(r[0],))] or [r[4]]} for r in selected]
-    bound_claim_views(result,budget=10**9)
+    deduplicate_claim_views(result)
     return result
 
 
-def summaries(db,logical,owner='',previous=None):
-    try:return summary_foundation(db,logical,owner)
-    except RuntimeError as error:
-        if str(error)!='summary_foundation_merge_required':raise
-        if previous is None and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fishbot_readonly_journals'").fetchone():
-            from journal_storage import read_snapshot
-            snapshot=read_snapshot(db,model_json(logical))
-            previous=snapshot.get('state') if snapshot else None
-        if previous is None:raise
-        basis=previous.get('memory_foundation',previous.get('state',{}))
-        # This is the already-committed legacy basis, not a ranked selection
-        # or permission to retire it. Checkpoint processing owns consolidation.
-        return copy.deepcopy(basis.get('conversation_summaries',[]))
+def summaries(db,logical,owner=''):
+    return summary_foundation(db,logical,owner)
 
 
 def read(store,cfg,scope,subject):
@@ -61,16 +47,12 @@ def read(store,cfg,scope,subject):
     journal=getattr(store,'model_journals',{}).get(logical)
     if journal and journal.last and journal.last.retirement==store.reflection.reconstruction_stamp(logical) and 'memory_foundation' in journal.last.state:
         return copy.deepcopy(journal.last.state['memory_foundation'])
-    summary_rows=summaries(store.db,logical,str(cfg.get('ownerUin') or ''),journal.last.state if journal and journal.last else None) if cfg.get('memorySummary',True) else []
+    summary_rows=summaries(store.db,logical,str(cfg.get('ownerUin') or '')) if cfg.get('memorySummary',True) else []
     from relationships import active_people
     people=active_people(store.db,scope=logical)
     rows=[(person,row) for person in people for row in fact_rows(store.db,logical,person)]
     rows.sort(key=lambda entry:(-entry[1][6],-entry[1][4],entry[0],entry[1][0]))
-    facts=[];used=0
-    for person,row in rows:
-        item=fact_item(row,person,'checkpoint_foundation');size=len(model_json(item))
-        if used+size>MAX_FACT_CHARS:continue
-        facts.append(item);used+=size
+    facts=[fact_item(row,person,'checkpoint_foundation') for person,row in rows]
     from person_memory import relation_view
     relations=[row for person in people if (row:=relation_view(store.db,person)) is not None]
     from social import foundation_view
@@ -154,7 +136,6 @@ def arrange(messages,state):
     summaries=foundation.get('conversation_summaries',[])
     big=[row for row in summaries if row.get('level')=='big']
     small=[row for row in summaries if row.get('level')!='big']
-    if len(big)>1 or len(small)>2:raise ValueError('foundation_summary_shape')
     regions=[]
     note=state.get('foundation_core_note')
     if isinstance(note,dict) and note.get('text'):

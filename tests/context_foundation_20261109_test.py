@@ -65,10 +65,10 @@ class FoundationWire(unittest.TestCase):
     identifier=store.db.execute('INSERT INTO memory_summaries(scope,text,sources,updated) VALUES(?,?,?,0)',(scope,'legacy input','[]')).lastrowid
     store.db.execute("INSERT INTO memory_summary_levels VALUES(?,'big')",(identifier,))
    store.db.commit()
-   # Simulate restart: no cached Journal object yet. Read metadata without
-   # clearing history or inventing a legal checkpoint.
+   # Read all current products after restart. The Journal freezes its actual
+   # committed basis until a legal checkpoint, regardless of candidate shape.
    candidate=read(store,{'memory':True,'memorySummary':True},'private:12345678','12345678')
-   self.assertEqual(candidate['conversation_summaries'],old['state']['conversation_summaries'])
+   self.assertEqual([s['summary'] for s in candidate['conversation_summaries']],['legacy input','legacy input'])
    next_state={'memory_foundation':candidate,'state':{}}
    q=j.prepare(messages(raw+[{'role':'user','content':'next'}],next_state),store.reflection.reconstruction_stamp('bot_shared'))
    self.assertEqual(model_json(q.wire[:len(p.wire)]),prefix)

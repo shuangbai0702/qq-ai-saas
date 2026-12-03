@@ -5,33 +5,20 @@ checkpoint transactions belong to their respective owners, outside this module.
 """
 import asyncio,copy,hashlib,json,math,re,sqlite3
 from context_protocol import model_json
-from decision_history import history_usage,MAX_RETAINED_TEXT_CHARS as MAX_INPUT_TEXT_CHARS
 from model_cache import SUMMARY_REQUEST_TIMEOUT_SECONDS
 
 class SummaryPersistenceError(RuntimeError):pass
 
 class SummaryResponseSlot:
     """Recover a response in the existing retry row; no new task authority."""
-    def __init__(self,db,scope,attempt,epoch,digest,family=None,part=None):
+    def __init__(self,db,scope,attempt,epoch,digest):
         self.db=db;self.scope=scope;self.attempt=attempt;self.epoch=epoch;self.digest=digest
-        self.family=family;self.part=part
 
     def payload(self,data):
         if not isinstance(data,dict):raise SummaryPersistenceError('summary_saved_response_invalid_shape')
-        if self.part is None:return data
-        if data.get('epoch')!=self.epoch or data.get('digest')!=self.family:return {}
-        parts=data.get('parts',{})
-        if not isinstance(parts,dict):raise SummaryPersistenceError('summary_saved_parts_invalid_shape')
-        value=parts.get(self.part,{})
-        if not isinstance(value,dict):raise SummaryPersistenceError('summary_saved_response_invalid_shape')
-        return value
+        return data
 
     def write(self,data):
-        if self.part is not None:
-            row=self.db.execute('SELECT result FROM memory_reflection_retry WHERE scope=?',(self.scope,)).fetchone()
-            previous=json.loads(row[0]) if row and row[0] else {}
-            parts=previous.get('parts',{}) if previous.get('epoch')==self.epoch and previous.get('digest')==self.family else {}
-            data={'epoch':self.epoch,'digest':self.family,'parts':{**parts,self.part:data}}
         return self.db.execute('UPDATE memory_reflection_retry SET result=? WHERE scope=? AND attempts=?',(model_json(data),self.scope,self.attempt)).rowcount
 
     def recover(self):
@@ -60,25 +47,9 @@ class SummaryResponseSlot:
         except Exception as error:raise SummaryPersistenceError('summary_validation_read_failed') from error
 
     def validation_evidence(self):
-        """Bounded transaction audit of all pages, not only the final response."""
-        try:
-            row=self.db.execute('SELECT result FROM memory_reflection_retry WHERE scope=?',(self.scope,)).fetchone()
-            if not row or not row[0]:return {'total':0,'omitted':0,'errors':[]}
-            data=json.loads(row[0]);self.payload(data)
-            if self.part is None:parts={'final':data}
-            elif data.get('epoch')==self.epoch and data.get('digest')==self.family:parts=data.get('parts',{})
-            else:parts={}
-            errors=[];total=0
-            for part,value in sorted(parts.items()):
-                if not isinstance(value,dict):raise SummaryPersistenceError('summary_saved_parts_invalid_shape')
-                failures=value.get('validation_errors',[])
-                if not isinstance(failures,list):raise SummaryPersistenceError('summary_saved_validation_invalid_shape')
-                total+=len(failures)
-                for failure in failures:
-                    if len(errors)<16:errors.append({**failure,'part':part})
-            return {'total':total,'omitted':max(0,total-len(errors)),'errors':errors}
-        except SummaryPersistenceError:raise
-        except Exception as error:raise SummaryPersistenceError('summary_validation_read_failed') from error
+        """Validation receipt for the single recoverable response."""
+        failures=self.validation_failures()
+        return {'total':len(failures),'omitted':0,'errors':[{**failure,'part':'final'} for failure in failures]}
 
     def record_validation(self,error,attempt):
         try:
@@ -222,12 +193,6 @@ async def summary_model_output(provider,request,live,metrics,limit,on_decode=Non
         if not live():return None
         restored=recovered if attempt==0 else None
         if restored is None:
-            # Reuse the existing non-media character ceiling. Oversize input
-            # takes the explicit lossy checkpoint path, never silent truncation.
-            chars=len(request.get('prompt') or '')+len(request.get('system_prompt') or '')+history_usage(request.get('contexts') or [])['textChars']
-            if chars>MAX_INPUT_TEXT_CHARS:
-                metrics['summaryInputCapacity']={'chars':chars,'limit':MAX_INPUT_TEXT_CHARS}
-                raise ValueError('semantic_summary_input_capacity')
             if on_attempt:on_attempt()
             metrics['summaryRequests']=metrics.get('summaryRequests',0)+1
         try:

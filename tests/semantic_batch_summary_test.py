@@ -25,7 +25,7 @@ class SemanticSummary(unittest.IsolatedAsyncioTestCase):
   if self.mode=='failed':raise RuntimeError('provider unavailable')
   if self.mode=='truncated':return NS(completion_text='{"summary":"截断"}',raw_completion={'choices':[{'finish_reason':'length'}]})
   if self.mode=='stale':self.live=False
-  if self.mode=='oversized':return NS(completion_text=json.dumps({'summary':'记'*801}))
+  if self.mode=='oversized':return NS(completion_text=json.dumps({'summary':'记'*1501}))
   if self.mode=='claims_overflow':return NS(completion_text=json.dumps({'summary':'选择的事实','evidence':[{'event':str(i%30),'who':'user','quote':'看这个'} for i in range(97)]}))
   return NS(completion_text=json.dumps({'summary':'记住人物关系和重要经历，普通寒暄自主遗忘。'}))
  async def run_summary(self):
@@ -33,13 +33,15 @@ class SemanticSummary(unittest.IsolatedAsyncioTestCase):
   if not self.r.retry():return False
   await self.r.task;return True
  def checkpoint(self):return self.db.execute('SELECT id,round_count,state,pending_events FROM memory_reconstruction_checkpoints ORDER BY id DESC LIMIT 1').fetchone()
- async def test_input_capacity_fails_before_http_and_commits_explicit_lossy_checkpoint(self):
-  from unittest.mock import patch
+ async def test_actual_provider_context_rejection_commits_explicit_lossy_checkpoint(self):
   self.record()
-  with patch('summary_response.MAX_INPUT_TEXT_CHARS',100):await self.run_summary()
-  self.assertEqual(self.calls,[]);self.assertEqual(self.checkpoint()[1],30)
+  async def capacity(**kw):
+   self.calls.append(kw)
+   raise ValueError('context_length_exceeded')
+  self.chat=capacity;await self.run_summary()
+  self.assertEqual(len(self.calls),1);self.assertEqual(self.checkpoint()[1],30)
   detail=json.loads(self.db.execute("SELECT detail FROM memory_checkpoint_issues WHERE kind='compression_degradation'").fetchone()[0])
-  self.assertEqual(detail['cause'],'semantic_summary_input_capacity')
+  self.assertEqual(detail['cause_type'],'ValueError')
   self.assertEqual(self.db.execute('SELECT count(*) FROM memory_round_material').fetchone()[0],30)
  async def test_local_previous_checkpoint_fragments_are_not_offered_again_but_new_rounds_survive(self):
   self.record()
@@ -104,7 +106,7 @@ class SemanticSummary(unittest.IsolatedAsyncioTestCase):
   self.db.commit();ordinary=self.chat
   async def first_oversized(**kw):
    result=await ordinary(**kw)
-   if len(self.calls)==1:result.completion_text=json.dumps({'summary':'记'*801})
+   if len(self.calls)==1:result.completion_text=json.dumps({'summary':'记'*1501})
    return result
   self.chat=first_oversized;await self.run_summary()
   self.assertEqual(len(self.calls),2);self.assertEqual(self.calls[0]['prompt'],self.calls[1]['prompt'])

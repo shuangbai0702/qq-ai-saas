@@ -150,15 +150,15 @@ def decision_memory(db,cfg,scope,subject,now,recent=True,subjects=()):
     participants=latest_speakers(db,scope) if scope.startswith('group:') and not subjects else list(subjects)
     if subject and subject not in participants:participants=[subject,*participants]
     result['relations']=selected(db,participants[:6] if scope.startswith('group:') else participants)
-    if recent:result['recent_cross_session_messages']=shared_recent(db,8,auxiliary=True) if unified else pending_messages(db,scope,subject,now,limit=6,budget=1600,people=people,owner=owner)
+    if recent:result['recent_cross_session_messages']=shared_recent(db,8,auxiliary=True) if unified else pending_messages(db,scope,subject,now,limit=6,people=people,owner=owner)
     if unified:
         from shared_context import delivery_view
         # Current-scope confirmations already have a timeline/last_bot_text.
         # A cross-scope draft in shared_recent is explicitly NOT a send; pair
         # it with this small projection of existing actual protocol evidence.
-        result['cross_scope_deliveries']=delivery_view(db,limit=4,budget=3000,exclude_scope=scope,auxiliary=True)
+        result['cross_scope_deliveries']=delivery_view(db,limit=4,exclude_scope=scope,auxiliary=True)
         feedback=[]
-        for receipt in delivery_view(db,limit=4,budget=1600,only_scope=scope,text_limit=0,auxiliary=True):
+        for receipt in delivery_view(db,limit=4,only_scope=scope,text_limit=0,auxiliary=True):
             if 'feedback' not in receipt:continue
             feedback.append({k:v for k,v in receipt.items() if k not in ('confirmed_text','text_complete')})
         if feedback:result['current_scope_feedback']=feedback

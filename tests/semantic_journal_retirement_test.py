@@ -79,9 +79,8 @@ class SemanticJournalTests(unittest.TestCase):
         self.assertIn('unknown work',model_json(prepared.base))
     def test_nonmember_drop_is_rejected_without_coverage(self):
         with self.assertRaises(ContextPrefixViolation):self.j._validate_partial_retirement(self.permit,self.authority,'bot_shared',self.p,[self.system])
-    def test_retirement_capacity_counts_only_surviving_images(self):
-        with patch('readonly_journal.MAX_PERSISTED_JOURNAL_BYTES',5000):
-            self.assertTrue(self.j.retire_semantic_batch(self.permit,self.authority,{}))
+    def test_retirement_cleans_retired_images(self):
+        self.assertTrue(self.j.retire_semantic_batch(self.permit,self.authority,{}))
         self.assertEqual(self.db.execute('SELECT count(*) FROM fishbot_readonly_journal_blobs').fetchone()[0],0)
     def test_gc_preserves_archive_and_other_scope_references(self):
         # References belong to an unretired event. Another active Journal

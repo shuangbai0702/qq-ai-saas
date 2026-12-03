@@ -7,16 +7,6 @@ import copy,difflib,json
 from pathlib import Path
 
 MAX_TURNS=json.loads((Path(__file__).resolve().parents[2]/'packages/contracts/memory-defaults.json').read_text(encoding='utf-8'))['summaryRounds']
-# Permit normal growth up to the shared round boundary without repeatedly
-# rebuilding a large baseline; absolute text/wire limits below still apply.
-MAX_ADDED_CHARS=256000
-# Active append journals budget text separately from encoded image transport.
-# The baseline is authoritative; growth is bounded relative to that baseline,
-# rather than giving a large baseline only a few remaining kilobytes.
-# Keep bounded append-only headroom while a legal checkpoint is pending.
-# This is a local transport limit, not a reconstruction permit or token limit.
-MAX_RETAINED_TEXT_CHARS=1024000
-MAX_RETAINED_WIRE_CHARS=4*1024*1024
 
 def encode(value):return json.dumps(value,ensure_ascii=False,separators=(',',':'))
 
@@ -35,12 +25,6 @@ def history_usage(messages):
                     images+=1;url=(part.get('image_url') or {}).get('url') if isinstance(part.get('image_url'),dict) else None
                     if isinstance(url,str) and url.startswith('data:image/') and ';base64,' in url:media+=len(url)
     return {'wireChars':wire,'textChars':wire-media,'plainTextChars':text,'mediaChars':media,'imageCount':images}
-
-def history_boundary(chars,base_chars,wire_chars=0,*,growth_limit=True):
-    if wire_chars>MAX_RETAINED_WIRE_CHARS:return 'wire_size_limit'
-    if chars>MAX_RETAINED_TEXT_CHARS:return 'text_size_limit'
-    if growth_limit and chars-base_chars>MAX_ADDED_CHARS:return 'added_text_limit'
-    return ''
 
 def changes(before,after,path=()):
     """Send changed fields, never repeat a parent merely to shorten JSON."""

@@ -7,7 +7,7 @@ import {prepareHistoryModel} from '../packages/dsh/history-content.mjs';
 test('real DSH HTTP wire: history -> see image -> publish; Session retains references, main receives final only',async t=>{
  const root=await mkdtemp(path.join(os.tmpdir(),'dsh-qq-history-wire-'));
  const image=(await readFile('tests/fixtures/model-vision-probe.jpg')).toString('base64');
- const source='qh_'+'a'.repeat(24),rawText='FULL_PRIVATE_HISTORY_SENTINEL 澪的照片';
+ const source='qh_'+'a'.repeat(24),rawText='FULL_PRIVATE_HISTORY_SENTINEL 澪的照片'+'历史正文'.repeat(17000)+'_HISTORY_END';
  const page={kind:'qq_history_page',scope:'private:12345',refs:['b'.repeat(64)],more:false,before:null};
  const pageData={scope:page.scope,entries:[{event_id:'original-photo-event-100',sender_id:'12345',at:'2026-11-20',text:rawText,images:[{source_id:source,position:1}]}]};
  const picture={kind:'qq_history_image',scope:page.scope,source_id:source};
@@ -17,7 +17,7 @@ test('real DSH HTTP wire: history -> see image -> publish; Session retains refer
   .map(([name,capability,effect,parameters])=>({id:name,capability,effect,available:true,version:'1',definition:{name,description:String(name),parameters,output:{schema:{}}}}));
  const wires=[],executed=[];let materializations=0;
  const server=http.createServer(async(req,res)=>{
-  let raw='';for await(const chunk of req)raw+=chunk;const wire=JSON.parse(raw);wires.push(wire);
+  const chunks=[];for await(const chunk of req)chunks.push(chunk);const raw=Buffer.concat(chunks).toString('utf8'),wire=JSON.parse(raw);wires.push(wire);
   const index=wires.length-1;
   assert.equal(wire.messages[0].role,'system');assert(!raw.includes('MAIN_JOURNAL_FULL_REPLAY'));
   if(index>0){assert(raw.includes(rawText));assert(raw.includes('2026-11-20'));}

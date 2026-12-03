@@ -12,13 +12,14 @@ test('DSH private/group history shares the original history switch; QQ space fol
  assert(!delegatedCapabilityEnabled({},'ungranted'));
 });
 
-test('model proxy checks Work after the request body await before dispatch',async()=>{
+test('model proxy accepts a large UTF8 body and rechecks Work before dispatch',async()=>{
  const {DshHost}=await import('../apps/node-agent/src/dsh-host.js');
  const {Readable}=await import('node:stream');const {EventEmitter}=await import('node:events');
  const host:any=new DshHost({} as any);let bodyRead=false,checks=0;
  const id='fishbot-'+'a'.repeat(64);
  host.modelRoutes.set(id,{token:'token',signal:new AbortController().signal,assertCurrent:async()=>{checks++;assert(bodyRead);throw Error('stale_work')}});
- const req:any=Readable.from((async function*(){yield '{}';bodyRead=true})());
+ const raw=Buffer.from(JSON.stringify({messages:[{role:'user',content:'多字节'.repeat(1_000_000)}]}));
+ const req:any=Readable.from((async function*(){yield raw.subarray(0,40);yield raw.subarray(40);bodyRead=true})());
  req.url='/model/'+id+'/v1/chat/completions';req.method='POST';req.headers={authorization:'Bearer token'};
  await assert.rejects(host.modelRequest(req,new EventEmitter()),/stale_work/);
  assert.equal(checks,1);
@@ -28,6 +29,17 @@ test('production delegation tokens and parent bind tenant, Bot and exact generat
  for(const change of [{id:'other'},{tenant_id:'other'},{generation:2},{revision:3}])assert.notEqual(token,dshToken(key,{...bot,...change}));
  assert(dshParentMatches(bot,parent));
  for(const change of [{tenant_id:'other'},{generation:2},{config_revision:3},{authority:'autonomous'},{origin_event:null}])assert(!dshParentMatches(bot,{...parent,...change}));
+});
+
+test('history callback preserves complete multibyte evidence without a local context byte limit',async()=>{
+ const {DshHost}=await import('../apps/node-agent/src/dsh-host.js');
+ const {Readable}=await import('node:stream');const host:any=new DshHost({} as any);
+ const text='历史证据'.repeat(100_000);let received:any;
+ host.callbacks.set('history',{operation:'history_content',token:'token',resolve:(value:any)=>{received=value},reject:()=>assert.fail('valid evidence rejected')});
+ const bytes=Buffer.from(JSON.stringify({id:'history',ok:true,value:{text}}));
+ const req:any=Readable.from([bytes.subarray(0,61),bytes.subarray(61)]);req.method='POST';req.headers={authorization:'Bearer token'};
+ await host.toolResult(req,{end(){},writeHead(){assert.fail('valid callback refused')}});
+ assert.equal(received.text,text);assert.equal(host.callbacks.size,0);
 });
 test('production Bilibili waits original receipt, preserves unknown and never claims another task',async()=>{
  let reads=0,checks=0;const result={execution:'failed',receipt:{status:'unknown'}};
@@ -44,9 +56,9 @@ test('production host uses original model security transport, returns final only
  const {DshHost}=await import('../apps/node-agent/src/dsh-host.js');
  const {mkdtemp,readFile,access}=await import('node:fs/promises');const path=await import('node:path');const os=await import('node:os');const http=await import('node:http');
  const root=await mkdtemp(path.join(os.tmpdir(),'fishbot-dsh-production-'));
- const final='final only\nhttps://example.com/';let modelCalls=0,visionCalls=0,toolPrompt='INITIAL_TOOL_PROMPT';
+ const final='final only\nhttps://example.com/',background='多'.repeat(3_000_000)+'_BACKGROUND_END';let modelCalls=0,visionCalls=0,toolPrompt='INITIAL_TOOL_PROMPT';
  const image=(await readFile(path.join('tests','fixtures','model-vision-probe.jpg'))).toString('base64');
- const upstream=http.createServer(async(req,res)=>{let raw='';for await(const c of req)raw+=c;if(req.url==='/autonomous/tool'){if(live.revision!==bot.revision){assert.equal(req.headers['x-member-revision'],String(live.revision));assert.equal(JSON.parse(raw).requestRevision,bot.revision)}res.end(JSON.stringify({valid:true}));return}
+ const upstream=http.createServer(async(req,res)=>{const chunks:Buffer[]=[];for await(const c of req)chunks.push(c);const raw=Buffer.concat(chunks).toString('utf8');if(req.url==='/autonomous/tool'){if(live.revision!==bot.revision){assert.equal(req.headers['x-member-revision'],String(live.revision));assert.equal(JSON.parse(raw).requestRevision,bot.revision)}res.end(JSON.stringify({valid:true}));return}
   modelCalls++;assert.equal(req.headers.authorization,'Bearer synthetic-server-key');assert.equal(req.url,'/v1/chat/completions');const body=JSON.parse(raw);assert.equal(body.model,'delegated-fixture');assert(!raw.includes('main Journal'));assert(!raw.includes(DSH_MAIN_REPLY_REMINDER));
   if(body.messages[1]?.content?.some?.((part:any)=>part.type==='image_url')){
    visionCalls++;
@@ -55,7 +67,7 @@ test('production host uses original model security transport, returns final only
    assert(!body.tools?.length);
    assert.equal(body.messages[1].content.find((part:any)=>part.type==='image_url').image_url.url,'data:image/jpeg;base64,'+image);
   }
-  if(!body.messages[1]?.content?.some?.((part:any)=>part.type==='image_url')){assert(raw.includes(toolPrompt));assert.equal(raw.split(toolPrompt).length-1,1);if(toolPrompt==='UPDATED_TOOL_PROMPT')assert(!raw.includes('INITIAL_TOOL_PROMPT'));}
+  if(!body.messages[1]?.content?.some?.((part:any)=>part.type==='image_url')){assert(raw.includes(toolPrompt));assert.equal(raw.split(toolPrompt).length-1,1);if(toolPrompt==='UPDATED_TOOL_PROMPT')assert(!raw.includes('INITIAL_TOOL_PROMPT'));assert(raw.includes(background));}
   const followup=body.messages.some((m:any)=>typeof m.content==='string'&&m.content.includes('followup-goal'));
   if(followup){assert(body.messages.some((m:any)=>typeof m.content==='string'&&m.content.includes('\"goal\":\"fixture\"')));assert(body.messages.some((m:any)=>typeof m.content==='string'&&m.content.includes(final)));}
   const answer=followup?'followup conclusion':final;
@@ -71,7 +83,7 @@ test('production host uses original model security transport, returns final only
   bilibili:{repo:{settings:async()=>({revision:1,config:{enabled:false,scopes:[]}})},catalog:()=>[]}};
  const host=new DshHost(agent,async()=>({discover:async()=>[],close:async()=>{}}));await host.start();t.after(()=>host.stop());
  const file=path.join(root,'bots',bot.id,'ai/dsh-bridge.json'),manifest=JSON.parse(await readFile(file,'utf8'));
- const payload={protocol:2,parent,delegationId:'call',input:{goal:'fixture'}};
+ const payload={protocol:2,parent,delegationId:'call',input:{goal:'fixture',background}};
  const response=(body:any=payload)=>fetch(manifest.url,{method:'POST',headers:{Authorization:'Bearer '+manifest.token,'Content-Type':'application/json'},body:JSON.stringify(body)});
  const denied=await fetch(manifest.url,{method:'POST',headers:{Authorization:'Bearer invalid'},body:JSON.stringify(payload)});assert.equal(denied.status,409);assert.equal(modelCalls,0);
  const followup={...payload,delegationId:'followup-call',continueDelegationId:'call',input:{goal:'followup-goal'}};

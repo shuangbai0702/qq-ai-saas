@@ -108,14 +108,7 @@ def finish_semantic_batches(st,cfg,scope):
             if not permit or permit.get('id')!=checkpoint or not permit.get('semanticBatch'):
                 if permit:st.reflection.settle_context_reconstruction(permit,False)
                 _issue(st,scope,checkpoint,'checkpoint_not_reservable');result['pending']+=1;continue
-            from readonly_journal import ContextCapacityExceeded
-            try:
-                replaced=journal.retire_semantic_batch(permit,st.reflection,state,retirement=st.reflection.reconstruction_stamp(scope),persona=cfg.get('_persona'),system_contract=st.system_contract)
-            except ContextCapacityExceeded as capacity_error:
-                from summary_fallback import reconstruction
-                smaller=reconstruction(state)
-                replaced=journal.retire_semantic_batch(permit,st.reflection,smaller,retirement=st.reflection.reconstruction_stamp(scope),persona=cfg.get('_persona'),system_contract=st.system_contract)
-                with st.db:st.reflection.checkpoint_issue(scope,checkpoint,'compression_degradation',{'mode':'bounded_cognitive_projection','cause':'reconstruction_capacity_exceeded','originalCapacity':capacity_error.capacity,'persistentProductsDeleted':False,'externalOperationsReplayed':False})
+            replaced=journal.retire_semantic_batch(permit,st.reflection,state,retirement=st.reflection.reconstruction_stamp(scope),persona=cfg.get('_persona'),system_contract=st.system_contract)
             if not replaced:
                 st.reflection.settle_context_reconstruction(permit,False)
                 _issue(st,scope,checkpoint,'journal_replace_refused');result['pending']+=1;continue
@@ -127,10 +120,7 @@ def finish_semantic_batches(st,cfg,scope):
             if permit:
                 row=st.db.execute('SELECT state FROM memory_reconstruction_checkpoints WHERE id=?',(permit['id'],)).fetchone()
                 if row and row[0]=='reserved':st.reflection.settle_context_reconstruction(permit,False)
-            from readonly_journal import ContextCapacityExceeded
-            reason=({'result':'reconstruction_capacity_exceeded','capacity':error.capacity,'automatic_recovery':'local_retry_without_model','history_unchanged':True}
-                    if isinstance(error,ContextCapacityExceeded)
-                    else str(error) if str(error) in ('semantic_active_journal_reconstruction_required','semantic_batch_input_responsibility_pending') else 'error:'+type(error).__name__)
+            reason=str(error) if str(error) in ('semantic_active_journal_reconstruction_required','semantic_batch_input_responsibility_pending') else 'error:'+type(error).__name__
             _issue(st,scope,checkpoint,reason);result['pending']+=1
     if scope=='bot_shared' and semantic_batch.owner_cleanup_pending(st.db):
         stamp=semantic_batch.owner_cleanup_stamp(st.db)

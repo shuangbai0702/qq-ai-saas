@@ -2,7 +2,7 @@
 import json,sqlite3,sys,unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'adapters/astrbot'))
-from summary_material import fit_claims,protected_claim,inherit_claims,govern_claims,claim_view,bound_claim_views,settle_commitments
+from summary_material import fit_claims,protected_claim,inherit_claims,govern_claims,claim_view,deduplicate_claim_views,settle_commitments
 
 def claim(i,**extra):
  return dict(id=f'{i:016x}',text=f'evidence {i}',kind='correction',speaker={'role':'human','id':'123456'},sourceRefs=[{'scope':'private:123456','event':str(i),'role':'user'}],occurredAt=i,status='applied',visibility='private:123456',protected=True,**extra)
@@ -37,7 +37,7 @@ class Governance(unittest.TestCase):
  def test_views_deduplicate_by_id_not_text(self):
   a,b=claim(1),claim(2);b['text']=a['text']
   rows=[{'protected_claims':[a,b]},{'protected_claims':[a]}]
-  bound_claim_views(rows,budget=10**9)
+  deduplicate_claim_views(rows)
   self.assertEqual(sum(len(r.get('protected_claims',[])) for r in rows),2)
   self.assertNotIn('parents',claim_view(a))
  def test_revision_is_monotonic_even_when_host_clock_moves_back(self):

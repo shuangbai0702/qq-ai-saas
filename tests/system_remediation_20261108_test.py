@@ -65,26 +65,24 @@ class Durability(unittest.TestCase):
             with patch.object(self.j,'_persist',**kwargs):self.assertFalse(self.j.abort_candidate(p))
             self.assertEqual(self.j.last.wire,ReadonlyJournal(self.db,self.scope).last.wire)
             self.assertEqual(self.j.last.wire,p.wire)
-    def test_separate_scope_connections_share_one_atomic_capacity_bound(self):
+    def test_separate_scope_connections_share_atomic_scope_count_admission(self):
         from concurrent.futures import ThreadPoolExecutor
         import threading
         barrier=threading.Barrier(2)
         with tempfile.TemporaryDirectory() as root:
             path=Path(root)/'journals.sqlite'
             db=sqlite3.connect(path);ReadonlyJournal(db,'private:11111');db.close()
-            sample=self.j.prepare(self.base+[self.packet],'one')
-            limit=len(self.j._snapshot(sample).encode())+200
             def stage(scope):
                 db=sqlite3.connect(path,timeout=5)
                 try:
                     j=ReadonlyJournal(db,scope);p=j.prepare(self.base+[self.packet],'one')
                     barrier.wait(timeout=3);return j.stage_candidate(p)
                 finally:db.close()
-            with patch('readonly_journal.MAX_PERSISTED_JOURNAL_BYTES',limit),ThreadPoolExecutor(max_workers=2) as pool:
+            with patch('readonly_journal.MAX_PERSISTED_JOURNALS',1),ThreadPoolExecutor(max_workers=2) as pool:
                 futures=[pool.submit(stage,scope) for scope in ('private:11111','private:22222')]
                 self.assertEqual(sorted(f.result(timeout=8) for f in futures),[False,True])
             db=sqlite3.connect(path)
-            try:self.assertLessEqual(db.execute('SELECT sum(length(cast(payload AS BLOB))) FROM fishbot_readonly_journals').fetchone()[0],limit)
+            try:self.assertEqual(db.execute("SELECT count(*) FROM fishbot_readonly_journals WHERE state='ready'").fetchone()[0],1)
             finally:db.close()
 
     def test_successful_unsent_abort_restores_previous_stage(self):

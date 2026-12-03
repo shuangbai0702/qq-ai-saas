@@ -149,17 +149,15 @@ class Reliability(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import patch
         import json
         before=copy.deepcopy(self.st.model_journals[fixture.SCOPE].last.wire)
-        from decision_history import MAX_RETAINED_TEXT_CHARS
-        candidate={'memory_foundation':{'relations':[{'impression':'x'*(MAX_RETAINED_TEXT_CHARS+1)}]}}
+        candidate={'memory_foundation':{'relations':[{'impression':'x'*1100000}]}}
         with patch('semantic_runtime._fresh_state',return_value=candidate):
             result=finish_semantic_batches(self.st,{},fixture.SCOPE)
         self.assertEqual(result['pending'],0);self.assertEqual(result['retired'],1)
         self.assertNotEqual(self.st.model_journals[fixture.SCOPE].last.wire,before)
         self.assertEqual(self.st.db.execute('SELECT state FROM memory_reconstruction_checkpoints').fetchone()[0],'consumed')
         self.assertEqual(self.st.db.execute('SELECT state FROM memory_semantic_batches').fetchone()[0],'retired')
-        detail=json.loads(self.st.db.execute("SELECT detail FROM memory_checkpoint_issues WHERE kind='compression_degradation'").fetchone()[0])
-        self.assertEqual(detail['cause'],'reconstruction_capacity_exceeded');self.assertFalse(detail['persistentProductsDeleted'])
-        self.assertGreater(detail['originalCapacity']['wireChars'],0)
+        self.assertIn('x'*1100000,json.dumps(self.st.model_journals[fixture.SCOPE].last.wire))
+        self.assertEqual(self.st.db.execute("SELECT count(*) FROM memory_checkpoint_issues WHERE kind='compression_degradation'").fetchone()[0],0)
         self.assertEqual(finish_semantic_batches(self.st,{},fixture.SCOPE)['retired'],0)
 
     async def test_queued_burst_waits_for_checkpoint_without_draining_more_rounds(self):

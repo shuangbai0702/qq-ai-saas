@@ -6,7 +6,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'adapters/astrbot'))
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'references/astrbot'))
 from context_protocol import SOURCE
 from readonly_journal import window_reload_extension
-from readonly_journal import ReadonlyJournal,MAX_PERSISTED_JOURNAL_BYTES
+from readonly_journal import ReadonlyJournal
 from context_protocol import READONLY_CURRENT,model_json
 from decision_history import changes,apply_changes,encode
 from inner_tools import tool_context_view
@@ -86,7 +86,7 @@ class DurableCapacity(unittest.TestCase):
             blob_size=db.execute('SELECT sum(length(data)) FROM fishbot_readonly_journal_blobs').fetchone()[0]
             self.assertLess(size,10000)
             self.assertGreater(blob_size,1300000)
-            self.assertLess(size+blob_size,MAX_PERSISTED_JOURNAL_BYTES)
+            self.assertLess(size+blob_size,2*blob_size,'the storage codec must not duplicate media')
             restored=ReadonlyJournal(db,'private:12345678')
             self.assertIsNone(restored.recovery_error)
             self.assertEqual(restored.last.wire,p.wire)

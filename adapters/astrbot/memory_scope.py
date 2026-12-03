@@ -187,7 +187,7 @@ def summary_item(row,reason=None,db=None):
     return result
 
 
-def pending_messages(db,scope,subject,now,limit=16,budget=3000,cross_scope=True,people=None,owner=''):
+def pending_messages(db,scope,subject,now,limit=16,cross_scope=True,people=None,owner=''):
     """Uncompressed recent material for this scope's request view.
 
     ``cross_scope=False`` keeps this conversation's own rows. The historical
@@ -198,7 +198,7 @@ def pending_messages(db,scope,subject,now,limit=16,budget=3000,cross_scope=True,
     if not shared_person(scope,subject):return []
     if cross_scope:
         from journal_storage import shared_context_active as active,shared_recent as recent
-        if active(db):return recent(db,limit,budget)
+        if active(db):return recent(db,limit)
     if not cross_scope:
         where,args='scope=? AND subject=?',(scope,subject)
     else:
@@ -218,36 +218,31 @@ def pending_messages(db,scope,subject,now,limit=16,budget=3000,cross_scope=True,
     rows=[row[:6] for row in raw]
     if cross_scope:
         # First pass reserves one recent observation per person/source. Extra
-        # rows fill the remaining budget; a busy group cannot monopolise it.
+        # rows fill the remaining selection; a busy group cannot monopolise it.
         first=[];rest=[];seen=set()
         for row in rows:
             key=(row[0],row[1])
             (rest if key in seen else first).append(row);seen.add(key)
         first.sort(key=lambda r:(r[1]!=str(owner),-r[5]))
         rows=first+rest
-    result=[];used=0
+    result=[]
     for source,person,event,question,answer,at in rows:
         if not valid_scope(source):continue
         if cross_scope:
             provenance=message_provenance.get(db,source,event)
             # Legacy aggregate Work text is not proven single-author speech.
             item={'kind':'recent_uncompressed_message','role':'member','source_scope':source,'source_event':event,
-                  'sender_id':person,'at':at,'text':question[:400]}
-            if len(question)>400:item['excerpt']=True
+                  'sender_id':person,'at':at,'text':question}
             if provenance.get('sender_id')==person:
                 item.update({k:provenance[k] for k in ('sender_name','mentions','reply_to') if provenance.get(k)})
                 if person==str(owner):item['attention']='[important]'
             else:item['attribution']='legacy_author_unverified'
-            size=len(json.dumps(item,ensure_ascii=False,separators=(',',':')))
-            if used+size>budget:continue
-            result.append(item);used+=size
+
+            result.append(item)
             if len(result)>=min(16,max(1,limit)):break
             continue
-        question=question[:400];answer=answer[:400]
-        if used+len(question)+len(answer)>budget:continue
         result.append({'kind':'recent_uncompressed_message','source_scope':source,'sender_id':person,'source_event':event,'at':at,'age_seconds':max(0,int(now-at)),'user':question,'bot':answer})
         result[-1]['source']=message_provenance.get(db,source,event)
-        used+=len(question)+len(answer)
     if cross_scope and result and len(result)<min(16,max(1,limit)):
         # Read actual destination sends, never treat pending.answer (possibly
         # a whole multi-author Work) as a reply to this particular person.
@@ -261,12 +256,10 @@ def pending_messages(db,scope,subject,now,limit=16,budget=3000,cross_scope=True,
                 proof=message_provenance.get(db,source,event,'outgoing')
                 if proof.get('receipt')!='confirmed' or not proof.get('message_ids'):continue
                 item={'kind':'recent_uncompressed_message','role':'self','source_scope':source,'source_event':event,
-                      'recipient_id':person,'at':at,'text':text[:400],
+                      'recipient_id':person,'at':at,'text':text,
                       'receipt':'confirmed','message_ids':proof['message_ids']}
-                if len(text)>400:item['excerpt']=True
-                size=len(json.dumps(item,ensure_ascii=False,separators=(',',':')))
-                if used+size>budget:continue
-                result.append(item);used+=size
+
+                result.append(item)
                 if len(result)>=min(16,max(1,limit)):break
     # Equal protocol timestamps are common. Preserve ingestion order instead
     # of sorting new event IDs ahead of retained rows and resending their text.

@@ -20,7 +20,7 @@ export async function prepareHistoryModel(options,{resolve,registerImages,assert
    let value;
    try{value=await resolve(reference);await assertCurrent();}
    catch(error){await assertCurrent();content.push({type:'text',text:'历史来源已不可读取或已退休；没有恢复旧原文或图片，不能据此发表。'});continue;}
-   if(typeof value?.text!=='string'||value.text.length>65536||value.images&&(!Array.isArray(value.images)||value.images.length!==1))throw Error('Invalid history material');
+   if(typeof value?.text!=='string'||value.images&&(!Array.isArray(value.images)||value.images.length!==1))throw Error('Invalid history material');
    content.push({type:'text',text:prefix+value.text});
    if(value.images)content.push(...registerImages(value.images));
   }

@@ -184,8 +184,8 @@ export class DshHost{
   let task:string|undefined;let release!:()=>void;const abort=new AbortController();
   req.once('aborted',()=>abort.abort());res.once('close',()=>{if(!res.writableEnded)abort.abort()});
   try{
-   let raw='';for await(const chunk of req){raw+=chunk;if(Buffer.byteLength(raw)>65536)throw Error('request_too_large')}
-   const body=JSON.parse(raw),parent=body.parent;
+   const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(chunk);
+   const body=JSON.parse(Buffer.concat(chunks).toString('utf8')),parent=body.parent;
    if(!parent||typeof parent.bot_id!=='string')throw Error('trusted_parent_required');
    const storedBot=await findActiveBotForDsh(this.agent.db,parent.bot_id);
    const bot=storedBot?{...storedBot}:undefined;
@@ -360,9 +360,8 @@ export class DshHost{
   const callbackId=req.headers['x-fishbot-vision-callback'];
   const vision=typeof callbackId==='string'?this.callbacks.get(callbackId):undefined;
   if(callbackId&&(!vision||vision.operation!=='vision_images'||!bearerEqual(req.headers.authorization,vision.token))){res.writeHead(403);res.end('{}');return}
-  const limit=(vision?6:1)*1024*1024;
-  let raw='';for await(const chunk of req){raw+=chunk;if(Buffer.byteLength(raw)>limit)throw Error('callback_too_large')}
-  const value=JSON.parse(raw),pending=this.callbacks.get(value.id);
+  const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(chunk);
+  const value=JSON.parse(Buffer.concat(chunks).toString('utf8')),pending=this.callbacks.get(value.id);
   if(!pending||!bearerEqual(req.headers.authorization,pending.token)||(vision&&value.id!==callbackId)||(pending.operation==='vision_images'&&pending!==vision)){res.writeHead(403);res.end('{}');return}
   this.callbacks.delete(value.id);value.ok===true?pending.resolve(value.value):pending.reject(Error('original_tool_rejected'));
   res.end('{}');
@@ -373,7 +372,8 @@ export class DshHost{
   if(!route||this.closing||req.method!=='POST'||req.headers.origin||!bearerEqual(req.headers.authorization,route.token)){res.writeHead(403);res.end('{}');return}
   const canceled=new AbortController();req.once('aborted',()=>canceled.abort());res.once('close',()=>{if(!res.writableEnded)canceled.abort()});
   const signal=AbortSignal.any([route.signal,canceled.signal]);signal.throwIfAborted();
-  let body='';for await(const chunk of req){body+=chunk;if(Buffer.byteLength(body)>8*1024*1024)throw Error('model_request_too_large')}
+  const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(chunk);
+  const body=Buffer.concat(chunks).toString('utf8');
   await route.assertCurrent();signal.throwIfAborted();
   // Preserve the existing DNS pinning, redirect rejection and private-origin policy.
   const response=await modelHttp(route.baseUrl.replace(/\/+$/,'')+'/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+route.apiKey,'Content-Type':'application/json'},body,signal});

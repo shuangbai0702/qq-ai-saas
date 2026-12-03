@@ -54,14 +54,14 @@ class StorageTests(unittest.TestCase):
             self.db.commit()
             self.assertEqual(ReadonlyJournal(self.db,'bot_shared').recovery_error,'journal_snapshot_invalid')
             self.db.execute('DELETE FROM fishbot_readonly_journal_blobs');self.db.commit()
-    def test_quota_includes_blobs_and_refusal_preserves_existing(self):
-        self.save();before=self.db.execute('SELECT payload FROM fishbot_readonly_journals').fetchone()[0]
-        self.p.wire.append({'role':'user','content':'data:image/png;base64,'+'X'*9000})
-        size=self.db.execute('SELECT sum(length(data)) FROM fishbot_readonly_journal_blobs').fetchone()[0]
-        with patch('readonly_journal.MAX_PERSISTED_JOURNAL_BYTES',size+len(before.encode())+100):
-            self.assertFalse(self.j._persist(self.p))
-        self.assertEqual(self.db.execute('SELECT payload FROM fishbot_readonly_journals').fetchone()[0],before)
-        self.assertEqual(self.db.execute('SELECT count(*) FROM fishbot_readonly_journal_blobs').fetchone()[0],1)
+    def test_large_blob_beyond_old_storage_threshold_persists_and_restores_exactly(self):
+        self.save()
+        self.p.wire.append({'role':'user','content':[{'type':'image_url','image_url':{'url':'data:image/png;base64,'+'X'*(17*1024*1024)}}]})
+        self.assertTrue(self.j._persist(self.p))
+        restored=ReadonlyJournal(self.db,'bot_shared')
+        self.assertIsNone(restored.recovery_error)
+        self.assertEqual(restored.last.wire,self.p.wire)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM fishbot_readonly_journal_blobs').fetchone()[0],2)
     def test_snapshot_failure_rolls_back_blob_insertion(self):
         self.db.execute("CREATE TRIGGER reject_snapshot BEFORE INSERT ON fishbot_readonly_journals BEGIN SELECT RAISE(ABORT,'simulated disk write failure'); END")
         self.db.commit()

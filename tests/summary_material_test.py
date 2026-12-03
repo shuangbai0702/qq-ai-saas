@@ -75,7 +75,12 @@ class ProjectionTests(unittest.TestCase):
         original=message(image=True);before=copy.deepcopy(original)
         item=material.snapshots([original],SCOPE)[0]
         self.assertTrue(item['complete']);self.assertIn('其他人',item['text']);self.assertEqual(len(item['images']),1)
-        with patch.object(material,'MAX_IMAGES_BYTES',2):self.assertFalse(material.snapshots([original],SCOPE)[0]['complete'])
+        large=copy.deepcopy(original);large['content'][0]['text']+='长'*65001
+        large['content'].append({'type':'image_url','image_url':{'url':'data:image/png;base64,'+'A'*(4*1024*1024)}})
+        captured=material.snapshots([large],SCOPE)[0]
+        self.assertTrue(captured['complete']);self.assertTrue(material.valid_material(captured,SCOPE))
+        self.assertEqual(captured['text'],'\n'.join(p['text'] for p in large['content'] if p['type']=='text'))
+        self.assertEqual(captured['images'],[p['image_url']['url'] for p in large['content'] if p['type']=='image_url'])
         original['content'].append({'type':'image_url','image_url':'broken'})
         self.assertFalse(material.snapshots([original],SCOPE)[0]['complete'])
         self.assertEqual(before['content'],original['content'][:-1])
