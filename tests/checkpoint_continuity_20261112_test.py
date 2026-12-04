@@ -21,6 +21,7 @@ class CheckpointContinuity(unittest.IsolatedAsyncioTestCase):
     setUp = fixture.ReflectionTests.setUp
     tearDown = fixture.ReflectionTests.tearDown
     add = fixture.ReflectionTests.add
+    record = fixture.ReflectionTests.record
     drain = fixture.ReflectionTests.drain
     finish = fixture.ReflectionTests.finish
 
@@ -65,7 +66,7 @@ class CheckpointContinuity(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(cp1, cp2)
         self.assertEqual(len(calls), 1)
         self.assertNotIn(first, calls[0]['prompt'], 'old continuity is not summary/observed-request material')
-        self.assertEqual(len(json.loads(calls[0]['prompt'])['turns']), 30)
+        self.assertEqual(sum('event' in msg for msg in json.loads(calls[0]['prompt'])['context']), 31)
         self.finish()
         current = json.dumps(continuity.view(self.db, fixture.SCOPE), ensure_ascii=False)
         self.assertIn(second, current)
@@ -144,7 +145,8 @@ class CheckpointContinuity(unittest.IsolatedAsyncioTestCase):
             raise TimeoutError('offline fixture')
         calls = await self.summarize(None, start=30, chat=failed)
         self.assertEqual(len(calls), 2)
-        self.assertEqual(continuity.view(self.db, fixture.SCOPE), before)
+        self.assertEqual(continuity.view(self.db, fixture.SCOPE)['items'], before['items'])
+        self.finish();before=continuity.view(self.db,fixture.SCOPE)
         self.db.execute('DELETE FROM memory_reflection_retry'); self.db.commit()
         import semantic_batch
         original_commit = semantic_batch.commit
@@ -152,12 +154,12 @@ class CheckpointContinuity(unittest.IsolatedAsyncioTestCase):
             original_commit(*args, **kwargs)
             raise RuntimeError('fixture fault after batch write')
         with patch.object(semantic_batch, 'commit', side_effect=fail_after_batch_write):
-            calls = await self.summarize(self.product('不得泄漏的事务内新版'), start=30)
+            calls = await self.summarize(self.product('不得泄漏的事务内新版'), start=60)
         self.assertEqual(len(calls), 1)
         self.assertEqual(continuity.view(self.db, fixture.SCOPE), before)
-        self.assertEqual(self.db.execute('SELECT count(*) FROM memory_reconstruction_checkpoints').fetchone()[0], 1)
-        self.assertEqual(self.db.execute('SELECT count(*) FROM memory_summaries').fetchone()[0], 1)
-        self.assertEqual(self.db.execute('SELECT summary_watermark FROM memory_reflection_progress WHERE scope=?', (fixture.SCOPE,)).fetchone()[0], 30)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM memory_reconstruction_checkpoints').fetchone()[0], 2)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM memory_summaries').fetchone()[0], 2)
+        self.assertEqual(self.db.execute('SELECT summary_watermark FROM memory_reflection_progress WHERE scope=?', (fixture.SCOPE,)).fetchone()[0], 60)
         self.assertEqual(self.db.execute('SELECT count(*) FROM memory_rounds').fetchone()[0], 30)
 
 

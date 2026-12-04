@@ -55,10 +55,10 @@ class Catchup(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(db.execute('SELECT scope,round_count,state FROM memory_reconstruction_checkpoints').fetchall(),[(scope,30,'consumed')])
         self.assertEqual(ReadonlyJournal(db,other).last.wire,other_prefix)
         self.assertEqual(r.force_compress_once(scope,administrator='fixture-admin',request_id=req['requestId'])['reason'],'request_already_committed')
-    def populate(self,count):
+    def populate(self,count,start=0):
         db=self.store.db;r=self.store.reflection;r.shared_context=True
         native=[{'role':'system','content':'Stable persona'}]
-        for i in range(count):
+        for i in range(start,start+count):
             message=event_message({'scope':fixture.SCOPE,'sender_id':'12345678','event_id':str(i),'at':100+i},'Completed dialogue '+str(i))
             native.extend([message,{'role':'assistant','content':'Confirmed reply'}])
             r.record('bot_shared','12345678',model_json([fixture.SCOPE,str(i)]),'Completed dialogue '+str(i),'Confirmed reply',now=100+i,materials=snapshots([message,{'role':'assistant','content':'Confirmed reply'}],'bot_shared',db=db))
@@ -68,19 +68,20 @@ class Catchup(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(journal.commit(Prepared(1,None,copy.deepcopy(native),copy.deepcopy(native),{},count,time.time(),'initial')))
         self.store.model_journals['bot_shared']=journal
 
-    async def test_failed_batch_then_idle_boundary_catchup_keeps_all_accepted_rounds(self):
+    async def test_failed_batch_cuts_honest_loss_once_then_next_batch_recovers_normally(self):
         self.populate(78);db=self.store.db;r=self.store.reflection
         rows_before=db.execute('SELECT * FROM memory_rounds ORDER BY id').fetchall()
         async def no_retry(provider,error,*args,**kwargs):raise error
         self.mode='network_error'
         with patch.object(type(self.provider),'_handle_api_error',no_retry):
             await self.summarize()
-        self.assertEqual((db.execute("SELECT summary_watermark FROM memory_reflection_progress WHERE scope='bot_shared'").fetchone() or (0,))[0],0)
-        self.assertEqual(db.execute('SELECT * FROM memory_rounds ORDER BY id').fetchall(),rows_before)
-        self.assertEqual(db.execute('SELECT count(*) FROM memory_reconstruction_checkpoints').fetchone()[0],0)
-        self.assertFalse(r.retry())  # Persisted backoff, no immediate spin.
+        self.assertEqual(db.execute("SELECT summary_watermark FROM memory_reflection_progress WHERE scope='bot_shared'").fetchone()[0],rows_before[-1][0])
+        self.assertEqual(db.execute('SELECT count(*) FROM memory_rounds').fetchone()[0],0)
+        self.assertEqual(db.execute('SELECT round_count,state FROM memory_reconstruction_checkpoints').fetchall(),[(78,'consumed')])
+        self.assertIsNotNone(db.execute("SELECT 1 FROM memory_operation_audits WHERE reason='degraded_checkpoint' AND state='committed'").fetchone())
+        self.assertFalse(r.retry())
         failed_calls=len(self.requests);self.assertEqual(failed_calls,2)
-        self.mode='stop';db.execute('UPDATE memory_reflection_retry SET next_at=0');db.commit()
+        self.mode='stop';self.populate(30,start=78)
         self.assertTrue(r.retry())
         # The success callback schedules the same existing retry owner. Await
         # task identities, never rely on wall-clock sleeps to win the race.
@@ -88,15 +89,15 @@ class Catchup(unittest.IsolatedAsyncioTestCase):
             task=r.task;await task;await asyncio.sleep(0)
             if r.task is task:break
         checkpoints=db.execute("SELECT through_round_id,round_count FROM memory_reconstruction_checkpoints WHERE scope='bot_shared' ORDER BY id").fetchall()
-        self.assertEqual(checkpoints,[(rows_before[-1][0],78)])
+        self.assertEqual(checkpoints,[(rows_before[-1][0],78),(rows_before[-1][0]+30,30)])
         watermark=db.execute("SELECT summary_watermark FROM memory_reflection_progress WHERE scope='bot_shared'").fetchone()[0]
-        self.assertEqual(watermark,rows_before[-1][0])
+        self.assertEqual(watermark,rows_before[-1][0]+30)
         self.assertEqual(db.execute("SELECT event FROM memory_rounds WHERE scope='bot_shared' AND id>? ORDER BY id",(watermark,)).fetchall(),[])
         self.assertFalse(r.retry())
         self.assertEqual(len(self.requests)-failed_calls,1)
         for index,request in enumerate(self.requests[failed_calls:]):
-            prompt=next(json.loads(m['content']) for m in request['messages'] if isinstance(m.get('content'),str) and m['content'].startswith('{') and '"turns"' in m['content'])
-            self.assertEqual([json.loads(row['event'])[1] for row in prompt['turns']],[str(i) for i in range(78)])
+            prompt=next(json.loads(m['content']) for m in request['messages'] if isinstance(m.get('content'),str) and m['content'].startswith('{') and '"context"' in m['content'])
+            self.assertEqual([json.loads(row['event'])[1] for row in prompt['context'] if 'event' in row],[str(i) for i in range(78,108)])
 
     async def test_manual_result_reports_all_completed_rounds_at_idle(self):
         import contextvars
@@ -142,7 +143,7 @@ class Catchup(unittest.IsolatedAsyncioTestCase):
             release.set();result=await task
         self.assertEqual(len(self.requests),1)
         if change_original:
-            self.assertFalse(result['ok']);self.assertEqual(result['reason'],'RuntimeError')
+            self.assertFalse(result['ok']);self.assertEqual(result['reason'],'summary_checkpoint_stale')
             self.assertEqual(self.metrics['summaryFailures'],1)
             self.assertEqual(db.execute('SELECT count(*) FROM memory_reconstruction_checkpoints').fetchone()[0],0)
             self.assertEqual((db.execute("SELECT summary_watermark FROM memory_reflection_progress WHERE scope='bot_shared'").fetchone() or (0,))[0],0)

@@ -70,7 +70,9 @@ class SemanticProviderWire(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(existing['facts'][0]['value'], '旧偏好水彩')
                 self.assertEqual(existing['relations'][0]['impression'], '早期交流仍在互相了解')
                 self.assertEqual(existing['relations'][0]['trust'], .1)
-                self.assertEqual(len(prompt['turns']), 30)
+                self.assertEqual(sum('event' in message for message in prompt['context']), 30)
+                self.assertNotIn('turns', prompt)
+                self.assertNotIn('observed_requests', prompt)
                 self.assertEqual(existing['writable'], {'facts': True, 'relations': True})
                 output.update({
                     'fact_operations': [{'op': 'revise', 'scope': SCOPE, 'subject': '12345678',
@@ -342,6 +344,22 @@ class SemanticProviderWire(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(db.execute('SELECT count(*) FROM memory_round_material').fetchone()[0],0)
         self.assertIn(self.system,self.journal.last.wire)
         self.assertIn(self.new,self.journal.last.wire)
+
+    async def test_unadopted_pending_is_cleanup_only_at_actual_sdk_http_boundary(self):
+        self.populate()
+        db=self.store.db
+        db.executemany('INSERT INTO memory_pending VALUES(?,?,?,?,?,?)',[
+            (SCOPE,'12345678','unseen-'+str(i),'UNADOPTED_ONLY_'+str(i)+'x'*800,'',120)
+            for i in range(11006)])
+        db.commit()
+        await self.summarize()
+        self.assert_complete_summary_http()
+        wire=json.dumps(self.requests[0],ensure_ascii=False)
+        self.assertNotIn('UNADOPTED_ONLY_',wire)
+        self.assertNotIn('incomplete_material',wire)
+        self.assertNotIn('observed_requests',wire)
+        self.assertEqual(db.execute('SELECT count(*) FROM memory_pending').fetchone()[0],0)
+        self.assertEqual(self.metrics['semanticMaterialRecovery']['not_adopted'],11006)
 
     async def test_summary_http_then_checkpoint_retires_originals_before_next_http(self):
         self.store.memory.remember(SCOPE, '12345678', '绘画偏好', '旧偏好水彩', 'old-explicit', 1)

@@ -70,15 +70,15 @@ class Audit:
                 self.details[(category,position)]=entry
                 if not valid:self.mark(category,position,'rejected','invalid_container')
 
-    def input_coverage(self,prompt):
+    def input_coverage(self,prompt,*,current_memory=None):
         """Count offered candidates, never claim that a model verified truth.
 
         Stored in the existing content-free receipt; no memory/history copy.
         Scope/author eligibility is resolved by the authoritative snapshot.
         """
-        state=prompt.get('existing_memory',{})
+        state=current_memory if current_memory is not None else prompt.get('existing_memory',{})
         groups={'facts':state.get('facts',[]),'relations':state.get('relations',[]),
-                'core_note':[prompt['core_note']] if prompt.get('core_note',{}).get('text') else [],
+                'core_note':[prompt['core_note']] if prompt.get('core_note',{}).get('text') or prompt.get('core_note',{}).get('in_context') else [],
                 'products':[row for rows in state.get('products',{}).values() for row in rows],
                 'agreements':state.get('agreements',[])}
         for name,rows in groups.items():

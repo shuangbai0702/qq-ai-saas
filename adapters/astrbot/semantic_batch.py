@@ -145,7 +145,12 @@ def load(db,scope,payload,*,allow_empty=False):
     return materials,list(images.values()),[{'id':key,'position':i+1,'events':bindings[key]} for i,key in enumerate(images)]
 
 
-def verify(db,scope,materials):
+def verify(db,scope,materials,*,journal_proof=None):
+    if journal_proof is not None:
+        from summary_context import verify as verify_journal
+        if journal_proof.get('scope')!=model_json(scope):raise ValueError('semantic_journal_scope_changed')
+        verify_journal(db,journal_proof)
+        return
     for event,item in materials.items():
         row=db.execute('SELECT material FROM memory_round_material WHERE scope=? AND event=?',(scope,event)).fetchone()
         if not row or json.loads(row[0])!=item:raise ValueError('semantic_batch_material_changed')
@@ -165,9 +170,45 @@ def semantic_claims(claims):
     return result
 
 
-def commit(db,scope,checkpoint_id,materials,cutoff,*,discarded=(),administrator=None,request_id=None):
+def cleanup_inputs(db,scope,cutoff,known=()):
+    """Unadopted hot-copy identities, never model text or new business rounds.
+
+    Read only identity/time columns. Existing Work/input/effect ownership is
+    checked here and again by commit/purge; cleanup needs no model coverage.
+    """
+    discard_failed_service_inputs(db,scope)
+    from memory_scope import valid_scope
+    from input_reconciliation import checkpoint_inputs,ambient_retirement_candidates,unresolved_retirement_inputs
+    tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    ambient=ambient_retirement_candidates(db,tables)
+    unresolved=unresolved_retirement_inputs(db,tables,ambient)
+    candidates={}
+    def add(channel,event,person,at):
+        if not valid_scope(channel) or scope!='bot_shared' and channel!=scope:return
+        if type(at) not in (int,float) or not 0<=at<=cutoff:return
+        identifier=model_json([channel,str(event)]) if scope=='bot_shared' and channel!=scope else str(event)
+        if identifier in known or (channel,str(event)) in unresolved or (scope,identifier) in unresolved:return
+        if 'pipeline_scope_work' in tables and db.execute('SELECT 1 FROM pipeline_scope_work WHERE scope=?',(channel,)).fetchone():return
+        if 'pipeline_work_inputs' in tables and db.execute("SELECT 1 FROM pipeline_work_inputs WHERE scope=? AND event=? AND status='owned'",(channel,str(event))).fetchone():return
+        item=candidates.setdefault(identifier,{'event':identifier,'source_scope':channel,'sender_ids':[],
+            'missing':'not_adopted','available_text':[],'available_reply':[],
+            'available_observations':[],'images':[]})
+        if person and str(person) not in item['sender_ids']:item['sender_ids'].append(str(person))
+    for channel,event,person,_,at,_,_ in checkpoint_inputs(db,tables,cutoff,ambient=ambient,include_payload=False):
+        add(channel,event,person,at)
+    pools=(('memory_pending','subject','at'),('social_samples','subject','created'),
+           ('relation_evidence','subject','at'),('relation_events','subject','at'),
+           ('dialogue_feedback','subject','at'),('companion_seen',None,'at'),('companion_signals',None,'at'))
+    for table,person,clock in pools:
+        if table not in tables:continue
+        for channel,event,subject,at in db.execute('SELECT scope,event,'+(person or 'NULL')+','+clock+' FROM '+table+' WHERE '+clock+'<=?',(cutoff,)):
+            add(channel,event,subject,at)
+    return [candidates[key] for key in sorted(candidates)]
+
+
+def commit(db,scope,checkpoint_id,materials,cutoff,*,discarded=(),administrator=None,request_id=None,journal_proof=None):
     """Called in the successful memory transaction; failures roll back all rows."""
-    initialize(db);verify(db,scope,materials)
+    initialize(db);verify(db,scope,materials,journal_proof=journal_proof)
     tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     from input_reconciliation import ambient_retirement_candidates,unresolved_retirement_inputs
     unresolved=unresolved_retirement_inputs(db,tables,ambient_retirement_candidates(db,tables))

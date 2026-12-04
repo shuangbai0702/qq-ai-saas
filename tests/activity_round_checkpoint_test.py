@@ -51,9 +51,10 @@ class ActivationCheckpoint(unittest.IsolatedAsyncioTestCase):
         self.append(30,1)
         await self.summarize()
         self.assertEqual(len(self.requests),1)
-        prompt=next(json.loads(m['content']) for m in self.requests[0]['messages'] if isinstance(m.get('content'),str) and m['content'].startswith('{') and '"turns"' in m['content'])
-        self.assertEqual(prompt['turns'],[])
-        self.assertEqual(len(prompt['autonomous_activations']),30)
+        prompt=next(json.loads(m['content']) for m in self.requests[0]['messages'] if isinstance(m.get('content'),str) and m['content'].startswith('{') and '"context"' in m['content'])
+        self.assertEqual(sum('event' in msg for msg in prompt['context']),30)
+        self.assertNotIn('autonomous_activations',prompt)
+        self.assertEqual(json.dumps(prompt).count('platform_service_not_user'),30)
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM memory_summaries').fetchone()[0],1,self.metrics)
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM memory_reconstruction_checkpoints WHERE round_count=30').fetchone()[0],1)
         from readonly_journal import ReadonlyJournal
@@ -67,7 +68,8 @@ class ActivationCheckpoint(unittest.IsolatedAsyncioTestCase):
         self.append(37,29)
         await self.summarize()
         self.assertEqual(len(self.requests),2)
-        self.assertEqual(self.store.db.execute('SELECT count(*) FROM memory_summaries').fetchone()[0],2,self.metrics)
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM memory_summaries').fetchone()[0],1,self.metrics)
+        self.assertEqual(self.metrics['summariesSaved'],2)
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM memory_reconstruction_checkpoints WHERE round_count=30').fetchone()[0],2)
 
 

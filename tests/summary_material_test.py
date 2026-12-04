@@ -104,8 +104,9 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
         self.var=contextvars.ContextVar('summary_test',default=None)
         self.journal=ReadonlyJournal(self.db,SCOPE)
         self.store.model_journals[SCOPE]=self.journal
+        self.history=[{'role':'system','content':'unchanged tenant System'}]
     def tearDown(self):self.store.close();self.tmp.cleanup()
-    async def test_old_pending_joins_complete_batch_without_counting_as_new_round(self):
+    async def test_old_pending_is_cleanup_only_without_counting_as_new_round(self):
         self.add()
         held=material.snapshots([message('old-held')],SCOPE)[0]
         self.db.execute('INSERT INTO memory_pending VALUES(?,?,?,?,?,?)',(SCOPE,'12345678','old-held',held['text'],'',0))
@@ -117,8 +118,8 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
             return NS(completion_text=json.dumps({'summary':'本批经历'}))
         self.start(chat);await self.drain()
         self.assertTrue(seen)
-        self.assertTrue(any(row['event']=='old-held' for row in seen[0]['turns']))
-        self.assertEqual(len(seen[0]['turns']),31)
+        self.assertNotIn('old-held',json.dumps(seen[0]))
+        self.assertEqual(sum('event' in msg for msg in seen[0]['context']),30)
         self.assertIsNotNone(self.db.execute('SELECT material FROM memory_round_material WHERE event=?',('old-held',)).fetchone())
         self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_hold_rounds'").fetchone())
         self.assertEqual(self.db.execute('SELECT round_count FROM memory_reconstruction_checkpoints').fetchone()[0],30)
@@ -129,7 +130,14 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
     def add(self,image=False,start=0):
         for i in range(start,start+30):
             msg=message(str(i),image=image)
-            self.store.reflection.record(SCOPE,'12345678',str(i),'看这个','已回复',materials=material.snapshots([msg],SCOPE))
+            self.record(SCOPE,'12345678',str(i),'看这个','已回复',materials=material.snapshots([msg],SCOPE))
+    def record(self,scope,person,event,question,answer,*,materials):
+        from summary_stream_fixture import commit_journal
+        item=materials[0]
+        content=[{'type':'text','text':item['text']}]+[{'type':'image_url','image_url':{'url':image}} for image in item['images']]
+        self.history.extend([{'role':'user','content':content},{'role':'assistant','content':item.get('native_reply') or answer}])
+        self.store.reflection.record(scope,person,event,question,answer,materials=materials)
+        self.journal=commit_journal(self.store,scope,self.history)
     async def drain(self):
         for _ in range(8):
             task=self.store.reflection.task
@@ -147,13 +155,14 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
         for event,raw in self.db.execute('SELECT event,material FROM memory_round_material WHERE scope=? ORDER BY rowid',(SCOPE,)):
             item=json.loads(raw);history.append({'role':'user','content':item['text']})
             if item.get('native_reply') or item.get('reply'):history.append({'role':'assistant','content':item.get('native_reply') or item['reply']})
-        current=message('not-compressed-current');history.append(current)
+        current=message('not-compressed-current-'+str(self.journal.serial));history.append(current)
         self.journal.serial+=1
         prepared=Prepared(self.journal.serial,None,copy.deepcopy(history),copy.deepcopy(history),{},1,time.time(),'fixture')
         self.assertTrue(self.journal._persist(prepared));self.journal.last=prepared
         result=finish_semantic_batches(self.store,{},SCOPE)
         self.assertEqual(result['pending'],0,result)
         self.assertEqual(self.journal.last.base[0],history[0]);self.assertIn(current,self.journal.last.base)
+        self.history=copy.deepcopy(self.journal.last.base)
         return result
     async def test_success_batch_permits_persist_rollup_retirement_and_forget(self):
         prompts=[]
@@ -166,10 +175,11 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
             await self.drain()
             self.finish()
         batches=self.db.execute('SELECT members,state FROM memory_semantic_batches').fetchall()
-        self.assertEqual(len(batches),3);self.assertTrue(all(len(json.loads(raw))==30 and state=='retired' for raw,state in batches))
+        self.assertEqual(len(batches),3);self.assertEqual([len(json.loads(raw)) for raw,_ in batches],[30,31,31]);self.assertTrue(all(state=='retired' for _,state in batches))
+        self.assertEqual(self.db.execute('SELECT round_count FROM memory_reconstruction_checkpoints ORDER BY id').fetchall(),[(30,),(30,),(30,)])
         self.assert_member('0');self.assert_member('89')
         self.assertEqual(self.db.execute('SELECT count(*) FROM memory_round_material').fetchone()[0],0)
-        self.assertIn('其他人',prompts[0]['observed_requests'][0]['text'])
+        self.assertIn('其他人',json.dumps(prompts[0]['context'],ensure_ascii=False))
         self.assertEqual(self.db.execute('SELECT count(*) FROM memory_summaries').fetchone()[0],1)
         self.store.close();self.store=BehaviorStore(Path(self.tmp.name)/'behavior.sqlite');self.db=self.store.db
         self.assertEqual(self.db.execute("SELECT count(*) FROM memory_semantic_batches WHERE state='retired'").fetchone()[0],3)
@@ -181,7 +191,7 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_exact_successful_30_round_summary_mints_single_use_permit(self):
         async def summarize(**kw):return NS(completion_text=json.dumps({'summary':'30轮已成功整理的真实摘要'}))
         for index in range(30):
-            self.store.reflection.record(SCOPE,'12345678',f'checkpoint-{index}',f'真实问题{index}',f'已确认回复{index}',materials=material.snapshots([message(f'checkpoint-{index}')],SCOPE))
+            self.record(SCOPE,'12345678',f'checkpoint-{index}',f'真实问题{index}',f'已确认回复{index}',materials=material.snapshots([message(f'checkpoint-{index}')],SCOPE))
         self.assertTrue(self.store.reflection.maybe_start(SCOPE,{'memorySummary':True,'summaryRounds':30,'naturalConversation':False},summary_provider(summarize),lambda:True,{},self.var))
         await self.drain()
         row=self.db.execute('SELECT round_count,state,summary_id FROM memory_reconstruction_checkpoints WHERE scope=?',(SCOPE,)).fetchone()
@@ -201,7 +211,7 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
         async def summarize(**kw):
             entered.set();await release.wait()
             return NS(completion_text=json.dumps({'summary':'本会话30轮完成的新摘要'}))
-        for index in range(30):self.store.reflection.record(SCOPE,'12345678',f'fence-{index}','真实问题','已确认答复',materials=material.snapshots([message(f'fence-{index}')],SCOPE))
+        for index in range(30):self.record(SCOPE,'12345678',f'fence-{index}','真实问题','已确认答复',materials=material.snapshots([message(f'fence-{index}')],SCOPE))
         before=self.store.reflection.context_dependency([],SCOPE)
         unrelated=self.store.reflection.context_dependency([],'private:87654321')
         self.assertTrue(self.store.reflection.maybe_start(SCOPE,{'memorySummary':True,'summaryRounds':30,'naturalConversation':False},summary_provider(summarize),lambda:True,{},self.var))
@@ -239,11 +249,11 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
         async def summarize(**kw):return NS(completion_text=json.dumps({'summary':'ordinary summary'}))
         # The converged contract: a 29-round batch is not even scheduled, and
         # it certainly never mints (B package).
-        for index in range(29):self.store.reflection.record(SCOPE,'12345678',f'ordinary-{index}',f'真问题{index}',f'已确认{index}',materials=material.snapshots([message(f'ordinary-{index}')],SCOPE))
+        for index in range(29):self.record(SCOPE,'12345678',f'ordinary-{index}',f'真问题{index}',f'已确认{index}',materials=material.snapshots([message(f'ordinary-{index}')],SCOPE))
         self.assertFalse(self.store.reflection.maybe_start(SCOPE,{'memorySummary':True,'summaryRounds':30,'naturalConversation':False},summary_provider(summarize),lambda:True,{},self.var))
         await self.drain()
         self.assertEqual(self.db.execute('SELECT count(*) FROM memory_reconstruction_checkpoints').fetchone()[0],0)
-        for index in range(30):self.store.reflection.record(SCOPE,'12345678',f'failed-{index}',f'问题{index}',f'回复{index}',materials=material.snapshots([message(f'failed-{index}')],SCOPE))
+        for index in range(30):self.record(SCOPE,'12345678',f'failed-{index}',f'问题{index}',f'回复{index}',materials=material.snapshots([message(f'failed-{index}')],SCOPE))
         calls=[]
         async def fail(**kw):calls.append(kw);raise RuntimeError('offline fixture failure')
         self.assertTrue(self.store.reflection.maybe_start(SCOPE,{'memorySummary':True,'summaryRounds':30,'naturalConversation':False},summary_provider(fail),lambda:True,{},self.var))
@@ -259,7 +269,7 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
         self.start(chat);await self.drain()
         self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_summary_coverage'").fetchone())
         self.assertEqual(self.db.execute('SELECT count(*) FROM memory_rounds').fetchone()[0],30)
-    async def test_recovered_private_material_joins_next_ordinary_summary(self):
+    async def test_unadopted_private_material_is_only_retired_at_next_checkpoint(self):
         self.add(start=100)
         old=material.snapshots([message('old')],SCOPE)[0]
         self.db.execute('INSERT INTO memory_pending VALUES(?,?,?,?,?,?)',(SCOPE,'12345678','old','旧引用','旧的确认回复',time.time()-60))
@@ -267,8 +277,8 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
         prompts=[]
         async def chat(**kw):prompts.append(json.loads(kw['prompt']));return NS(completion_text=json.dumps({'summary':'旧引用及本批真实对话一起整理'}))
         self.start(chat);await self.drain()
-        self.assertIn('old',{r['event'] for r in prompts[0]['turns']})
-        self.assertIn('old',{r['event'] for r in prompts[0]['observed_requests']})
+        self.assertNotIn('old',{r['event'] for r in prompts[0]['context'] if 'event' in r})
+        self.assertNotIn('旧引用',json.dumps(prompts[0],ensure_ascii=False))
         self.assert_member('old')
         self.assertEqual(len(json.loads(self.db.execute('SELECT members FROM memory_semantic_batches').fetchone()[0])),31)
         self.finish()
@@ -281,8 +291,7 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
             return NS(completion_text=json.dumps({'summary':'图中有红茶，引用来自其他人。'}))
         self.start(chat);await self.drain()
         self.assertEqual(len(calls),1);self.assertEqual(images[0],['data:image/png;base64,YQ=='])
-        self.assertEqual(len(calls[0]['images']),1)
-        self.assertEqual(len(calls[0]['images'][0]['events']),30)
+        self.assertEqual(sum(part.get('type')=='image_ref' for msg in calls[0]['context'] for part in msg.get('content') or [] if isinstance(part,dict)),30)
         self.assert_member('0');self.finish()
         self.add(image=True,start=30)
         entered=asyncio.Event();release=asyncio.Event()
@@ -300,20 +309,20 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.execute('SELECT count(*) FROM memory_round_material').fetchone()[0],30)
     def test_redaction_and_budget_never_create_false_proof(self):
         msg=message();msg['content'][1]['text']='key sk-abcdefghijklmnop'
-        self.store.reflection.record(SCOPE,'12345678','1','q','a',materials=material.snapshots([msg],SCOPE))
+        self.record(SCOPE,'12345678','1','q','a',materials=material.snapshots([msg],SCOPE))
         raw=self.db.execute('SELECT material FROM memory_round_material').fetchone()[0]
         self.assertNotIn('sk-abcdefghijklmnop',raw)
         self.assertEqual(json.loads(raw)['digest'],material.digest(msg))
         self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_summary_coverage'").fetchone())
     async def test_full_confirmed_reply_is_not_silently_cut_to_800(self):
         long_reply='真实内容。'*200+'这是末尾的重要更正'
-        self.store.reflection.record(SCOPE,'12345678','long','问题',long_reply,materials=material.snapshots([message('long')],SCOPE))
+        self.record(SCOPE,'12345678','long','问题',long_reply,materials=material.snapshots([message('long')],SCOPE))
         self.add(start=100)
         prompts=[]
         async def chat(**kw):prompts.append(json.loads(kw['prompt']));return NS(completion_text=json.dumps({'summary':'保留末尾的重要更正'}))
         self.start(chat);await self.drain()
-        captured=next(r for r in prompts[0]['observed_requests'] if r['event']=='long')
-        self.assertEqual(captured['confirmed_reply'],long_reply)
+        self.assertIn({'role':'assistant','content':long_reply},prompts[0]['context'])
+        self.assertEqual(json.dumps(prompts[0],ensure_ascii=False).count(long_reply),1)
         self.assert_member('long');self.finish()
         self.assertIsNone(self.db.execute("SELECT 1 FROM memory_round_material WHERE event='long'").fetchone())
         self.assertIsNone(self.db.execute("SELECT 1 FROM memory_round_material WHERE event='129'").fetchone())
@@ -341,29 +350,24 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
         self.start(chat);await self.drain()
         self.assertEqual(len(calls),1);self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_summary_coverage'").fetchone())
         prompt=json.loads(calls[0]['prompt'])
-        self.assertEqual(len(prompt['turns']),29)
-        missing=next(row for row in prompt['incomplete_material'] if row['event']==event)
-        self.assertEqual(missing['missing'],'incomplete_original')
-        self.assertEqual(missing['sender_ids'],['12345678'])
-        self.assertEqual(missing['available_text'],['看这个'])
+        self.assertEqual(sum('event' in msg for msg in prompt['context']),30)
+        self.assertNotIn('incomplete_material',prompt)
         self.assert_member(event)
         self.assertEqual(self.db.execute('SELECT count(*) FROM memory_rounds').fetchone()[0],30)
 
     async def test_native_view_and_confirmed_delivery_are_distinct_in_complete_batch(self):
         old=message('native-difference')
-        self.store.reflection.record(SCOPE,'12345678','native-difference','看这个','协议实际投递文本',materials=material.snapshots([old],SCOPE))
+        self.record(SCOPE,'12345678','native-difference','看这个','协议实际投递文本',materials=material.snapshots([old],SCOPE))
         native=[old,{'role':'assistant','content':'模型历史原文，包含后续被格式处理的内容'}]
         material.remember(self.db,SCOPE,material.snapshots(native,SCOPE));self.db.commit()
         saved=json.loads(self.db.execute('SELECT material FROM memory_round_material WHERE event=?',('native-difference',)).fetchone()[0])
         self.assertEqual(saved['reply'],'协议实际投递文本');self.assertEqual(saved['native_reply'],native[1]['content'])
+        self.history[-1]=native[1]
         self.add(start=100);prompts=[]
         async def chat(**kw):prompts.append(json.loads(kw['prompt']));return NS(completion_text=json.dumps({'summary':'按各自来源整理投递文本和模型历史'}))
         self.start(chat);await self.drain()
-        captured=next(r for r in prompts[0]['observed_requests'] if r['event']=='native-difference')
-        turn=next(r for r in prompts[0]['turns'] if r['event']=='native-difference')
-        self.assertEqual(turn['bot'],'协议实际投递文本')
-        self.assertNotIn('confirmed_reply',captured,'identical delivered text is provided once in turns')
-        self.assertEqual(captured['native_reply'],native[1]['content'])
+        self.assertIn(native[1],prompts[0]['context'])
+        self.assertNotIn('协议实际投递文本',json.dumps(prompts[0],ensure_ascii=False))
         self.assert_member('native-difference');self.finish()
         self.assertNotIn(native[1],self.journal.last.base)
         self.assertIsNone(self.db.execute("SELECT 1 FROM memory_round_material WHERE event='native-difference'").fetchone())

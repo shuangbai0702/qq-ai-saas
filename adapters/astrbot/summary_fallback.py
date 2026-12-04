@@ -15,10 +15,15 @@ def context(db,scope,rows):
     Only these exact members acquire retirement permission; unrelated or owned
     inputs retain their existing responsibility and cannot be swept away.
     """
-    from semantic_batch import load
-    from semantic_collection import unavailable_stamp
-    materials={};discarded=[]
+    from semantic_batch import load,cleanup_inputs
+    from summary_context import read
+    try:
+        journal=read(db,scope,rows)
+    except (ValueError,TypeError,KeyError,json.JSONDecodeError):
+        journal=None
+    materials=dict(journal['materials']) if journal else {};discarded=[]
     for row in rows:
+        if row[2] in materials:continue
         item={'event':row[2],'sender_id':row[1]}
         try:
             captures,_,_=load(db,scope,[item])
@@ -28,24 +33,12 @@ def context(db,scope,rows):
             discarded.append({'event':row[2],'source_scope':channel,'sender_ids':[],
                               'missing':'incomplete_original','available_text':[],
                               'available_reply':[],'available_observations':[],'images':[]})
-    if scope=='bot_shared' and rows:
-        from context_protocol import model_json
-        from input_reconciliation import checkpoint_inputs
-        tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        known=set(materials)|{item['event'] for item in discarded}
-        for channel,event,subject,_,_,_,_ in checkpoint_inputs(db,tables,rows[-1][5]):
-            identifier=model_json([channel,str(event)])
-            if identifier in known:continue
-            # The deadline path does not claim to have read these originals.
-            # Their existing source/receipt fences and CAS still own cleanup.
-            discarded.append({'event':identifier,'source_scope':channel,'sender_ids':[subject] if subject else [],
-                              'missing':'incomplete_original','available_text':[],
-                              'available_reply':[],'available_observations':[],'images':[]})
-            known.add(identifier)
+    if rows:discarded.extend(cleanup_inputs(db,scope,rows[-1][5],known=set(materials)|{item['event'] for item in discarded}))
     return {'previous_products':[],'previous_dependency':None,'replaced_product_ids':[],
             'payload':[],'author_payload':[],'before':None,'materials':materials,
             'learning_batches':[],'learning_epoch':None,'prior_claims':[],
-            'discarded':discarded,'discard_stamp':unavailable_stamp(db,discarded,scope=scope) if discarded else None,
+            'discarded':discarded,'discard_stamp':None,
+            'journal_proof':journal['journal_proof'] if journal else None,
             'degraded':True}
 
 

@@ -38,7 +38,9 @@ class StreamingSummary(SemanticSummary):
   await self.run_summary()
   row=self.db.execute('SELECT reason,decode_status FROM memory_operation_audits').fetchone()
   self.assertEqual(row,('request_failed','not_received'))
-  self.assertIsNone(self.checkpoint())
+  self.assertEqual(self.checkpoint()[1],30)
+  self.assertIsNotNone(self.db.execute("SELECT 1 FROM memory_operation_audits WHERE reason='degraded_checkpoint' AND state='committed'").fetchone())
+  self.assertEqual(self.db.execute('SELECT count(*) FROM memory_rounds').fetchone()[0],30)
  async def test_commit_failure_does_not_repeat_model_request(self):
   self.record()
   self.db.execute("CREATE TRIGGER reject_summary BEFORE INSERT ON memory_summaries BEGIN SELECT RAISE(ABORT,'fixture commit failure'); END")

@@ -7,7 +7,7 @@ sys.path[:0]=[str(ROOT/'references/astrbot'),str(ROOT/'adapters/astrbot'),str(RO
 from behavior import BehaviorStore
 from summary_material_test import message,SCOPE
 import summary_material as material
-from summary_stream_fixture import summary_provider
+from summary_stream_fixture import summary_provider,commit_journal
 from person_memory import expand
 
 
@@ -31,9 +31,12 @@ class CheckpointFoundation(unittest.IsolatedAsyncioTestCase):
   if self.mode=='fail':raise OSError('provider unavailable')
   return NS(completion_text=json.dumps({'summary':'持续记忆'+str(len(self.calls))}))
  async def batch(self,start,scope=SCOPE):
+  history=[{'role':'system','content':'fixture platform'}]
   for i in range(start,start+30):
    event=json.dumps([SCOPE,str(i)],separators=(',',':')) if scope=='bot_shared' else str(i)
-   self.r.record(scope,'12345678',event,'看这个','已回复',materials=material.snapshots([message(str(i))],scope))
+   block=[message(str(i)),{'role':'assistant','content':'已回复'}];history.extend(block)
+   self.r.record(scope,'12345678',event,'看这个','已回复',materials=material.snapshots(block,scope))
+  commit_journal(self.store,scope,history)
   self.r.binding=({'memory':True,'memorySummary':True},summary_provider(self.chat),lambda:self.live,{},self.var)
   self.assertTrue(self.r.retry());await self.r.task;await asyncio.sleep(0)
  async def first_two(self):

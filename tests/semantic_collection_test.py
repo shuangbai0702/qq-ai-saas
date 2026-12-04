@@ -7,7 +7,7 @@ from behavior import BehaviorStore
 from context_protocol import event_message,model_json
 import journal_storage,semantic_collection,summary_material
 from semantic_batch import event_key
-from summary_stream_fixture import summary_provider
+from summary_stream_fixture import summary_provider,commit_journal
 
 
 class CollectionTests(unittest.TestCase):
@@ -160,9 +160,11 @@ class CollectionTests(unittest.TestCase):
             {'role':'tool','tool_call_id':'call','content':body},
             {'role':'assistant','content':'real final response'}])
         rows=semantic_collection.collect(self.db,'bot_shared',100,[],discard_unavailable=True)
-        self.assertEqual(len(rows.discarded),1)
-        self.assertIn(body,model_json(rows.discarded))
-        self.assertIsNone(self.db.execute('SELECT 1 FROM memory_round_material').fetchone())
+        self.assertEqual(len(rows),1);self.assertEqual(rows.discarded,[])
+        saved=json.loads(self.db.execute('SELECT material FROM memory_round_material').fetchone()[0])
+        self.assertEqual(saved['tools'][0]['result'],body)
+        self.assertTrue(saved['complete'])
+        self.assertEqual(self.db.execute('SELECT count(*) FROM memory_rounds').fetchone()[0],0)
     def test_unknown_occurrence_time_uses_real_later_order_bound_only(self):
         first=event_message({'scope':self.channel,'sender_id':'12345678','event_id':'unknown-time'},'real old text')
         self.archive([first,self.message(event='next',at=90)])
@@ -274,12 +276,15 @@ class SharedSummaryIntegration(unittest.IsolatedAsyncioTestCase):
         self.reflection=self.store.reflection;self.reflection.shared_context=True;self.metrics={};self.calls=[]
     def tearDown(self):self.store.close();self.tmp.cleanup()
     def populate(self,count=30):
+        wire=[{'role':'system','content':'immutable platform'}]
         for i in range(count):
             message=event_message({'scope':'private:12345678','sender_id':'12345678','event_id':str(i),'at':100+i},'本批真实正文'+str(i))
             event=model_json(['private:12345678',str(i)])
             materials=summary_material.snapshots([message,{'role':'assistant','content':'已发回复'}],'bot_shared',db=self.db)
             materials[0]['reply']='已发回复'
             self.reflection.record('bot_shared','12345678',event,'显示文本','已发回复',now=100+i,materials=materials)
+            wire.extend([message,{'role':'assistant','content':'已发回复'}])
+        commit_journal(self.store,'bot_shared',wire)
         old=self.db.execute('INSERT INTO memory_summaries(scope,text,sources,updated) VALUES(?,?,?,?)',('group:55555','旧摘要完整正文_人物一起在海边画画',model_json(['raw_old_id']*173),50)).lastrowid
         self.db.execute("INSERT INTO memory_summary_levels VALUES(?,'small')",(old,));self.db.execute('INSERT INTO memory_summary_origins VALUES(?,?)',(old,'group:55555'))
         self.db.execute('INSERT INTO memory_summary_people VALUES(?,?)',(old,'87654321'))
@@ -300,7 +305,7 @@ class SharedSummaryIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.reflection.retry());await self.reflection.task
     async def test_same_call_consumes_legacy_product_relinks_checkpoint_and_keeps_30_rounds(self):
         old=self.populate();await self.run_summary();self.assertEqual(len(self.calls),1)
-        prompt=self.calls[0];self.assertEqual(len(prompt['turns']),30)
+        prompt=self.calls[0];self.assertEqual(sum('event' in msg for msg in prompt['context']),30)
         self.assertEqual(prompt['previous_summaries'][0]['text'],'旧摘要完整正文_人物一起在海边画画')
         self.assertNotIn('raw_old_id',model_json(prompt['previous_summaries']))
         self.assertIn('正文外真实语义：更喜欢水彩画',model_json(prompt['previous_summaries']))
@@ -320,13 +325,14 @@ class SharedSummaryIntegration(unittest.IsolatedAsyncioTestCase):
 
     async def test_idle_boundary_includes_37_completed_rounds(self):
         self.populate(37);await self.run_summary()
-        self.assertEqual(len(self.calls[0]['turns']),37)
+        self.assertEqual(sum('event' in msg for msg in self.calls[0]['context']),37)
         self.assertEqual(self.db.execute("SELECT round_count FROM memory_reconstruction_checkpoints WHERE scope='bot_shared'").fetchone(),(37,),str(self.db.execute('SELECT kind,detail FROM memory_checkpoint_issues').fetchall()))
 
     async def test_previous_checkpoint_originals_are_cleanup_only_not_model_material(self):
         self.populate();scope='bot_shared';channel='group:55555'
         checkpoint=self.db.execute("INSERT INTO memory_reconstruction_checkpoints(scope,through_round_id,round_count,epoch,state,created) VALUES(?,0,30,?,'consumed',110)",(scope,self.reflection.epoch())).lastrowid
-        self.db.execute('INSERT INTO memory_semantic_batches VALUES(?,?,?,?,?,?,?,?)',(checkpoint,scope,'prior','[]',110,'retired',110,110))
+        retired=[event_key(scope,model_json([channel,'prior-retired']))]
+        self.db.execute('INSERT INTO memory_semantic_batches VALUES(?,?,?,?,?,?,?,?)',(checkpoint,scope,'prior',model_json(retired),110,'retired',110,110))
         for event,at,status in [('old',70,'deferred'),('old-terminal',80,'settled'),('fresh',115,'deferred')]:
             raw={'post_type':'message','message_type':'group','group_id':55555,'user_id':87654321,'message_id':event,'message':[{'type':'text','data':{'text':'ORIGINAL_'+event}}]}
             encoded=json.dumps(raw,ensure_ascii=False,sort_keys=True,separators=(',',':'))
@@ -334,16 +340,15 @@ class SharedSummaryIntegration(unittest.IsolatedAsyncioTestCase):
                 (channel,event,'87654321',status,encoded,hashlib.sha256(encoded.encode()).hexdigest(),'{}',0,at,at))
         self.db.commit();await self.run_summary()
         self.assertEqual(len(self.calls),1)
-        request=model_json(self.calls[0]);self.assertNotIn('ORIGINAL_old',request);self.assertIn('ORIGINAL_fresh',request)
-        self.assertEqual(len(self.calls[0]['turns']),30)
+        request=model_json(self.calls[0]);self.assertNotIn('ORIGINAL_old',request);self.assertNotIn('ORIGINAL_fresh',request)
+        self.assertEqual(sum('event' in msg for msg in self.calls[0]['context']),30)
         self.assertIsNotNone(self.db.execute("SELECT payload FROM pipeline_work_inputs WHERE event='old'").fetchone()[0],'no cleanup before Journal replacement')
         latest=self.db.execute('SELECT checkpoint_id,members FROM memory_semantic_batches ORDER BY checkpoint_id DESC LIMIT 1').fetchone()
         self.assertIn(event_key(scope,model_json([channel,'old-terminal'])),json.loads(latest[1]))
         audit=json.loads(self.db.execute("SELECT detail FROM memory_checkpoint_issues WHERE kind='semantic_material_recovery'").fetchone()[0])
-        self.assertEqual(audit['previous_checkpoint'],2)
-        self.db.execute("UPDATE memory_semantic_batches SET state='retired' WHERE checkpoint_id=?",(latest[0],))
-        import semantic_batch
-        semantic_batch.purge(self.db,latest[0])
+        self.assertEqual(audit['not_adopted'],3)
+        from semantic_runtime import finish_semantic_batches
+        self.assertEqual(finish_semantic_batches(self.store,{},scope)['pending'],0)
         self.assertEqual(self.db.execute('SELECT count(*) FROM pipeline_work_inputs WHERE payload IS NOT NULL').fetchone()[0],0)
 
     async def test_checkpoint_retires_ambient_input_and_leaves_outstanding_ingress_usable(self):
@@ -353,12 +358,10 @@ class SharedSummaryIntegration(unittest.IsolatedAsyncioTestCase):
         self.populate();scope='bot_shared';channel='group:55555';subject='12345678'
         cases=(('ambient','deferred',0),('mention','deferred',1),('presence','deferred',0),
                ('capacity','waiting_compression',0),('pending','pending',0))
-        messages=[{'role':'system','content':'actual system'}]
+        messages=copy.deepcopy(self.store.model_journals[scope].last.wire)
         for event,status,addressed in cases:
             msg=event_message({'scope':channel,'sender_id':subject,'event_id':event,'at':90},'raw '+event)
-            messages.append(msg)
-            summary_material.remember(self.db,scope,summary_material.snapshots([msg],scope))
-            self.db.execute('INSERT INTO pipeline_work_inputs(scope,event,subject,owner,status,payload,identity,addressed_self) VALUES(?,?,?,?,?,?,?,?)',
+            self.db.execute('INSERT INTO pipeline_work_inputs(scope,event,subject,owner,status,payload,identity,addressed_self,created,observed_at) VALUES(?,?,?,?,?,?,?,?,90,90)',
                             (channel,event,subject,event,status,'raw '+event,'{}',addressed))
         self.db.execute('INSERT INTO autonomy_group_inbox VALUES(?,?,?,?,0)',(channel,'presence','raw presence',90))
         self.db.execute("INSERT INTO pipeline_events(scope,subject,event,status,reason) VALUES(?,?,?,'blocked',?)",
@@ -368,14 +371,14 @@ class SharedSummaryIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(journal.commit(Prepared(1,None,copy.deepcopy(messages),copy.deepcopy(messages),{},1,time.time(),'original')))
         self.store.model_journals[scope]=journal
         await self.run_summary()
-        prompt=model_json(self.calls[0]);self.assertIn('raw ambient',prompt)
-        for event,_,_ in cases[1:]:self.assertNotIn('raw '+event,prompt)
+        prompt=model_json(self.calls[0])
+        for event,_,_ in cases:self.assertNotIn('raw '+event,prompt)
         result=finish_semantic_batches(self.store,{},scope)
         self.assertEqual((result['retired'],result['pending']),(1,0),result)
         self.assertEqual(dict((event,(status,payload)) for event,status,payload in self.db.execute('SELECT event,status,payload FROM pipeline_work_inputs')),
                          {'ambient':('settled_retired_observation',None),'mention':('deferred','raw mention'),
                           'presence':('deferred','raw presence'),'capacity':('pending','raw capacity'),'pending':('pending','raw pending')})
-        self.assertEqual(ReadonlyJournal(self.db,scope).last.base,messages[:1]+messages[2:])
+        self.assertEqual(ReadonlyJournal(self.db,scope).last.base,messages[:1])
 
     async def test_compression_waits_for_accepted_dialogue_then_blocks_new_execution(self):
         import asyncio
@@ -462,14 +465,20 @@ class SharedCollectionProviderWire(unittest.IsolatedAsyncioTestCase):
     summarize=_Fixture.summarize
     async def test_full_shared_collection_reaches_actual_provider_http_once(self):
         db=self.store.db;r=self.store.reflection;r.shared_context=True;r.checkpoint_callback=None
+        wire=[{'role':'system','content':'immutable platform'}]
         for i in range(30):
             message=event_message({'scope':'private:12345678','sender_id':'12345678','event_id':str(i),'at':100+i},'新批正文'+str(i))
             key=model_json(['private:12345678',str(i)]);items=summary_material.snapshots([message,{'role':'assistant','content':'已发'}],'bot_shared',db=db)
             r.record('bot_shared','12345678',key,'显示文本','已发',now=100+i,materials=items)
+            wire.extend([message,{'role':'assistant','content':'已发'}])
+        # This message was actually adopted by the main request. The separate
+        # archive below must never become an alternative compression source.
         original='LEGACY_FULL_TEXT_BEGIN_'+('不可截断的旧会话原始材料'*130)+'_LEGACY_FULL_TEXT_END'
         message=event_message({'scope':'group:55555','sender_id':'87654321','event_id':'old-group','at':50},[
             {'type':'text','text':original},{'type':'image_url','image_url':{'url':self.image}},
             {'type':'future_content','value':{'opaque':'EXACT_UNKNOWN_CONTENT'}}])
+        wire[1:1]=[message]
+        commit_journal(self.store,'bot_shared',wire)
         value={'scope':model_json('group:55555'),'base':[message],'wire':[message],'state':{}}
         encoded,blobs=journal_storage.encode(value)
         db.executescript('CREATE TABLE memory_checkpoint_archives(scope,version,payload,sha); CREATE TABLE IF NOT EXISTS fishbot_readonly_journal_blobs(scope,sha,data,PRIMARY KEY(scope,sha));')
@@ -485,7 +494,7 @@ class SharedCollectionProviderWire(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(model_json(self.requests[0]).count(self.image),1,'no duplicate base64 in JSON text')
         self.assertIn('image_ref',wire);self.assertIn('EXACT_UNKNOWN_CONTENT',wire)
         self.assertEqual(db.execute('SELECT payload,sha FROM memory_checkpoint_archives').fetchone(),(encoded,hashlib.sha256(encoded.encode()).hexdigest()))
-        self.assertIn('ACTUAL_ORPHAN_SAMPLE_NOT_A_COMPLETE_ORIGINAL',wire)
+        self.assertNotIn('ACTUAL_ORPHAN_SAMPLE_NOT_A_COMPLETE_ORIGINAL',wire)
         self.assertEqual(db.execute('SELECT round_count FROM memory_reconstruction_checkpoints').fetchone()[0],30)
 
 

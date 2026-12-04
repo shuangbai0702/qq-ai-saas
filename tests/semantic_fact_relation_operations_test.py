@@ -316,7 +316,7 @@ class SemanticReflectionOperations(unittest.IsolatedAsyncioTestCase):
                 calls=[]
                 async def chat(**kw):
                     calls.append(kw);prompt=json.loads(kw['prompt']);existing=prompt['existing_memory']
-                    self.assertEqual(len(prompt['turns']),30)
+                    self.assertEqual(sum('event' in msg for msg in prompt['context']),30)
                     self.assertEqual(existing['writable'],{'facts':True,'relations':True})
                     self.assertEqual(existing['facts'][0]['value'],'红茶')
                     self.assertEqual(existing['relations'][0]['affinity'],17)
@@ -337,7 +337,7 @@ class SemanticReflectionOperations(unittest.IsolatedAsyncioTestCase):
                                             'expected':existing['facts'],'value':'咖啡','importance':.9}],
                         'relation_operations':[{'op':'replace','scope':SCOPE,'subject':PERSON,'expected_version':existing['relation_versions'][0]['version'],
                                                 'affinity':36,'trust':.8,'impression':'交流认真可靠，逐渐亲近。'}],
-                        **({'core_note':{'text':'喜欢直率交流，表达简短；愿意坦诚提出分歧。','events':[prompt['turns'][0]['event']]}} if core else {})},ensure_ascii=False))
+                        **({'core_note':{'text':'喜欢直率交流，表达简短；愿意坦诚提出分歧。','events':[next(msg['event'] for msg in prompt['context'] if 'event' in msg)]}} if core else {})},ensure_ascii=False))
                 metrics={};reflection=store.reflection
                 reflection.binding=(cfg,summary_provider(chat),lambda:True,metrics,contextvars.ContextVar('semantic_reflection',default=None))
                 with patch('semantic_batch.commit',side_effect=RuntimeError('forced_test_rollback')) if fail else patch('semantic_batch.commit',wraps=__import__('semantic_batch').commit):

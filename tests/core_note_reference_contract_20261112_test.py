@@ -136,6 +136,9 @@ class CoreNotePrompt(unittest.IsolatedAsyncioTestCase):
                     events=[json.dumps([origin,str(index)],separators=(',',':')) for index in range(30)]
                     for event in events:
                         fixture.r.record('bot_shared','12345678',event,'仅存可信碎片','已确认回复')
+                    with fixture.db:
+                        fixture.r.update_core_note({'core_note':{'text':'已有的谨慎理解。'}},fixture.r.core_note(),
+                            [{'event':events[0],'sender_id':'12345678','user':'此前真实经历','bot':'已有认知','source':{'source_scope':origin,'event_id':'0'}}],[],'bot_shared')
                     calls=[]
                     async def model(**kw):
                         calls.append(kw)
@@ -143,22 +146,20 @@ class CoreNotePrompt(unittest.IsolatedAsyncioTestCase):
                             'core_note':{'text':'面对不完整经历保留谨慎理解。','events':[events[0]]}}))
                     fixture.r.maybe_start('bot_shared',{'memory':True,'memorySummary':True},summary_provider(model),lambda:True,{},fixture.var)
                     await fixture.r.task
-                    self.assertEqual(len(calls),1)
-                    self.assertEqual(json.loads(calls[0]['prompt'])['turns'],[])
-                    self.assertEqual(len(json.loads(calls[0]['prompt'])['incomplete_material']),30)
+                    self.assertEqual(calls,[],'No alternate transcript may be reconstructed without the Journal')
+                    self.assertEqual(fixture.db.execute("SELECT round_count FROM memory_reconstruction_checkpoints").fetchone()[0],30)
+                    self.assertIsNotNone(fixture.db.execute("SELECT 1 FROM memory_operation_audits WHERE reason='degraded_checkpoint'").fetchone())
                     note=fixture.r.core_note('group:55555','23456789')
-                    self.assertEqual(note['text'],'面对不完整经历保留谨慎理解。')
+                    self.assertEqual(note['text'],'已有的谨慎理解。')
                     self.assertEqual(note['source_scopes'],[origin]);self.assertEqual(note['subjects'],['12345678'])
                     self.assertEqual(note['source_verification'],'unverified')
-                    reason=fixture.db.execute("SELECT reason FROM memory_operation_audit_details WHERE category='core_note'").fetchone()[0]
-                    self.assertEqual(reason,'applied_source_unverified:unknown_event')
                     self.assertEqual(fixture.db.execute('SELECT sources FROM memory_core_notes').fetchone()[0],'[]')
                     with fixture.db:
                         forget_core_notes(fixture.db,scope=origin if forget_by=='scope' else '',subject='12345678' if forget_by=='subject' else '')
                     self.assertEqual(fixture.r.core_note()['text'],'')
                 finally:fixture.tearDown()
 
-    async def test_real_small_and_big_requests_explain_distinct_evidence_contracts(self):
+    async def test_one_real_request_per_checkpoint_explains_exact_context_event_references(self):
         fixture=fixture_module.CheckpointFoundation();fixture.setUp()
         try:
             origin=fixture_module.SCOPE
@@ -186,20 +187,14 @@ class CoreNotePrompt(unittest.IsolatedAsyncioTestCase):
                 await fixture.r.task
                 self.assertEqual(fixture.db.execute('SELECT scope,state,count(*) FROM memory_semantic_batches GROUP BY scope,state').fetchall(),
                                  [(JOURNAL_SCOPE,'retired',start//30+1)])
-            small=[kw for kw in calls if '最多1500' not in kw['system_prompt']]
-            big=[kw for kw in calls if '最多1500' in kw['system_prompt']]
-            self.assertEqual(len(small),3);self.assertEqual(len(big),1)
-            for kw in small:
-                self.assertIn('turns中event字段的完整字符串',kw['system_prompt'])
-                self.assertIn('不能改用source.event_id',kw['system_prompt'])
-                turns=json.loads(kw['prompt'])['turns']
+            self.assertEqual(len(calls),3,'Each checkpoint rolls prior cognition into the same single request')
+            for kw in calls:
+                self.assertIn('context消息的event字段',kw['system_prompt'])
+                self.assertIn('不能改用来源包里的原生ID或序号',kw['system_prompt'])
+                turns=[msg for msg in json.loads(kw['prompt'])['context'] if 'event' in msg]
                 self.assertEqual(len(turns),30)
-                self.assertTrue(all(turn['event']==model_json([origin,str(turn['source']['event_id'])]) and turn['source']['source_scope']==origin for turn in turns))
-            self.assertIn('没有可供core_note引用的新聊天event',big[0]['system_prompt'])
-            self.assertIn('core_note.events须省略或为空',big[0]['system_prompt'])
-            data=json.loads(big[0]['prompt'])
-            self.assertTrue(data['summaries'])
-            self.assertTrue(all(type(row['id'])is int for row in data['summaries']))
+                self.assertTrue(all(json.loads(turn['event'])[0]==origin for turn in turns))
+            self.assertTrue(json.loads(calls[-1]['prompt'])['previous_summaries'])
         finally:fixture.tearDown()
 
 if __name__=='__main__':unittest.main()

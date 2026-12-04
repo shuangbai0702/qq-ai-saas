@@ -3,7 +3,7 @@ import json
 import time
 
 
-def checkpoint_inputs(db,tables,cutoff,*,ambient=None):
+def checkpoint_inputs(db,tables,cutoff,*,ambient=None,include_payload=True):
     """Unowned failed/ambient inputs are checkpoint evidence, never retry permission.
 
     The original input and effect ledgers remain authoritative. In particular,
@@ -13,7 +13,7 @@ def checkpoint_inputs(db,tables,cutoff,*,ambient=None):
     columns={r[1] for r in db.execute('PRAGMA table_info(pipeline_work_inputs)')}
     if not {'subject','observed_at','created','payload_sha'}<=columns:return []
     if ambient is None:ambient=ambient_retirement_candidates(db,tables)
-    rows=db.execute("""SELECT i.scope,i.event,i.subject,i.payload,
+    rows=db.execute("""SELECT i.scope,i.event,i.subject,"""+('i.payload' if include_payload else 'NULL')+""",
       coalesce(i.observed_at,i.created),i.payload_sha,i.status FROM pipeline_work_inputs i
       WHERE (i.status LIKE 'blocked_%' OR i.status='deferred' OR i.status LIKE 'settled%') AND i.payload IS NOT NULL
       AND coalesce(i.observed_at,i.created)<=?

@@ -130,19 +130,24 @@ class ServiceInputs(unittest.TestCase):
         materials=snapshots([{'role':'user','content':question},{'role':'assistant','content':'真实发送的联系'}],'bot_shared')
         self.db.execute('INSERT INTO memory_rounds(scope,subject,event,question,answer,at) VALUES(?,?,?,?,?,?)',('bot_shared',self.subject,self.shared,question,'真实发送的联系',1))
         remember(self.db,'bot_shared',materials)
+        wire=[{'role':'system','content':'platform'},{'role':'user','content':question},{'role':'assistant','content':'真实发送的联系'}]
         for i in range(29):
             event=model_json([self.scope,'human-'+str(i)])
             text=SOURCE+model_json({'scope':self.scope,'sender_id':self.subject,'event_id':'human-'+str(i),'at':i+2})+'\n真实人类发言'
+            wire.extend([{'role':'user','content':text},{'role':'assistant','content':'真实回答'}])
             self.db.execute('INSERT INTO memory_rounds(scope,subject,event,question,answer,at) VALUES(?,?,?,?,?,?)',('bot_shared',self.subject,event,text,'真实回答',i+2))
             remember(self.db,'bot_shared',snapshots([{'role':'user','content':text},{'role':'assistant','content':'真实回答'}],'bot_shared'))
         self.db.commit()
+        from summary_stream_fixture import commit_journal
+        commit_journal(self.store,'bot_shared',wire)
         rows=self.db.execute('SELECT id,subject,event,question,answer,at FROM memory_rounds ORDER BY id').fetchall()
         ctx=self.store.reflection._build_summary_request('bot_shared',rows,{'memory':True,'selfDevelopment':True},True)
-        self.assertEqual(len(ctx['prompt']['turns']),29)
-        self.assertEqual(len(ctx['prompt']['autonomous_activations']),1)
+        self.assertEqual(sum('event' in msg for msg in ctx['prompt']['context']),30)
+        self.assertNotIn('autonomous_activations',ctx['prompt'])
         self.assertEqual(len(ctx['materials']),30)
         self.assertNotIn(self.shared,{r['event'] for r in ctx['author_payload']})
-        self.assertEqual(ctx['prompt']['autonomous_activations'][0]['material']['sender_id'],bot)
+        from context_protocol import source
+        self.assertEqual(source(ctx['prompt']['context'][0])['sender_id'],bot)
         with self.assertRaisesRegex(ValueError,'semantic_summary_author_conflict'):
             summary_author_witnesses('bot_shared',[{'event':self.shared,'sender_id':self.subject,'source':{'sender_id':bot}}])
 
