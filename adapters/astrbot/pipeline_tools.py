@@ -38,18 +38,6 @@ def rows(db):
     return [row(db,x[0]) for x in db.execute("SELECT event FROM pipeline_events WHERE source='tool' AND (status IN ('received','waiting','sending','unknown') OR json_extract(request,'$.completion.state') IN ('pending','claimed','unknown')) ORDER BY at")]
 
 
-def dsh_busy(db):
-    """Original tool responsibility, including its unconsumed main receipt.
-
-    Used only for NEW autonomous admission; foreground input and the original
-    completion retain their existing interruption/continuation permissions.
-    """
-    return db.execute("""SELECT 1 FROM pipeline_events WHERE source='tool'
-      AND json_type(request,'$.continuation.dsh')='object'
-      AND (status IN ('received','waiting','sending') OR
-           json_extract(request,'$.completion.state') IN ('pending','claimed','unknown')) LIMIT 1""").fetchone() is not None
-
-
 def view(value):
     if not value or not value['request']:return None
     request=value['request'];completion=request.get('completion',{})
@@ -260,7 +248,9 @@ def refresh_completions(db,settings,data):
         stale=stale or ('settingsRevision' in data and r.get('settings_revision')!=data['settingsRevision']) or data.get('enabled') is False
         if r['authority']=='autonomous' and 'autonomyEpoch' in data:
             stale=stale or r.get('mode_epoch')!=data['autonomyEpoch'] or data.get('autonomyEnabled') is False
-        if stale and c.get('state')=='pending':
+        # Identity revocation ends this consumer's authority, not the original
+        # external operation. Keep its result/effects and legal retirement proof.
+        if stale and c.get('state') in ('pending','claimed','unknown'):
             c['state']='stale';save_request(db,value)
         retire_ready(db,value)
 

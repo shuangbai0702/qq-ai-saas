@@ -1021,6 +1021,11 @@ class Reflection:
                 'cause':str(error)[:160] if str(error).startswith(('semantic_','summary_')) else type(error).__name__,
                 'rounds':len(rows),'loss':'new_semantic_learning_and_visual_detail',
                 'external_operations_replayed':False}
+        from summary_response import SummaryValidationError
+        if isinstance(error,SummaryValidationError):
+            detail['validation']={'stage':error.stage,'path':error.path,'code':error.code}
+            failures=error.validation_errors
+            audit.counts['response_validation']={'total':len(failures),'omitted':0,'errors':[{**failure,'part':'final'} for failure in failures]}
         audit.counts['degradation']=detail
         # A late Journal append invalidates prepared semantics, not the due
         # checkpoint. Re-read its current authority for honest lossy retirement.

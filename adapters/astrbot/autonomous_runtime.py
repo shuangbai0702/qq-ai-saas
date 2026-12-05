@@ -296,13 +296,12 @@ class AutonomousRuntime:
             # neither reads a product being retired nor starts model work.
             return {'foregroundBusy':True,'compressionBusy':True,'feedbackVersion':self.feedbacks.get(id,{}).get('at',0)}
         import agreement_state
-        from pipeline_tools import dsh_busy
         return {'pendingHandoffs':st.pipeline.pending_handoffs(self.policies[id]['epoch']),
                 'agreementStates':agreement_state.task_states(st.db),'canceledHandoffs':st.pipeline.canceled_handoffs(),
                 'foregroundFeedback':self.feedbacks.get(id),'event':self.events.get(id),
                 'feedbackVersion':self.feedbacks.get(id,{}).get('at',0),
                 'foregroundBusy':st.active>(1 if id in self.running else 0) or bool(getattr(st,'waiting',0)),
-                'dshBusy':dsh_busy(st.db),'proactiveEnabled':s['config'].get('proactive',False),
+                'proactiveEnabled':s['config'].get('proactive',False),
                 'nextEventCheckSeconds':self.policies[id]['config'].get('minSleepSeconds',600)}
 
     def can_reflect(self,id):
@@ -494,9 +493,6 @@ class AutonomousRuntime:
         identity=data['work'];action=data['action']
         if self.settings.get(id) is not s or not self.valid(id,identity):raise PreflightRejected('stale_internal_work')
         moment=action.get('autonomousMoment') is True
-        from pipeline_tools import dsh_busy
-        if moment and not action.get('continuation') and dsh_busy(st.db):
-            return {'status':'blocked','reason':'dsh_work_busy','summary':'原委托及回执尚未完成，激活继续排队','effects':[],'evidence':[],'unfinished':[],'usage':dict(ZERO_USAGE),'continuationAccepted':False,'stopReason':'not_started'}
         main_activation=moment or bool(action.get('continuation'))
         if not main_activation or action.get('kind')!='research' or action.get('target'):
             raise PreflightRejected('independent_execution_retired')

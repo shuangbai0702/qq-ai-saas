@@ -4,7 +4,7 @@ import copy
 import json
 import time
 import uuid
-from input_preparation import singleflight,update as update_input,finish as finish_input,observe_task
+from input_preparation import singleflight,update as update_input,finish as finish_input,observe_task,staging_rows
 
 SOFT_TIMEOUT = 20
 HARD_TIMEOUT = 60
@@ -161,12 +161,7 @@ async def _ready(st,current):
     committed=None
     while current():
         st.slot_changed.clear()
-        rows = st.db.execute("""SELECT i.scope,i.event,i.subject,i.created,i.voice FROM pipeline_work_inputs i
-          WHERE i.voice IS NOT NULL AND i.seen=0 AND i.payload IS NOT NULL
-          AND i.status IN ('pending','queued','owned','deferred') AND
-          json_extract(i.voice,'$.staging_error') IS NULL AND
-          (coalesce(json_extract(i.voice,'$.finished'),0)=0 OR NOT EXISTS
-           (SELECT 1 FROM fishbot_shared_inputs q WHERE q.scope=i.scope AND q.event=i.event))""").fetchall()
+        rows=staging_rows(st,'voice')
         if rows and committed is None:
             # This task holds the Bot's Writer. The committed base cannot
             # change while we wait for ingress, so read it only once.

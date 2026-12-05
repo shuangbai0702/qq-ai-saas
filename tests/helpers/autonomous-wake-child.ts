@@ -4,7 +4,7 @@ import {AutonomyCoordinator} from '../../apps/node-agent/src/autonomous.js';
 
 const [root,phase]=process.argv.slice(2),db=await openDatabase(root);let calls=0;
 const coordinator=new AutonomyCoordinator(db,async(_bot,op)=>{
- if(op==='snapshot')return{dshBusy:phase==='queue',proactiveEnabled:true};
+ if(op==='snapshot')return{foregroundBusy:phase==='queue',proactiveEnabled:true};
  if(op==='policy')return{};
  if(op==='tool')return{pending:[],effects:[]};
  assert.equal(op,'execute');calls++;

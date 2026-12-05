@@ -12,10 +12,10 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
     def store(self):
         db=sqlite3.connect(':memory:')
         self.addCleanup(db.close)
-        db.executescript('''CREATE TABLE pipeline_work_inputs(scope,event,subject,created,payload,voice,seen DEFAULT 0,status DEFAULT 'queued');
+        db.executescript('''CREATE TABLE pipeline_work_inputs(scope,event,subject,created,payload,voice,seen DEFAULT 0,status DEFAULT 'queued',addressed_self DEFAULT 0);
           CREATE TABLE fishbot_shared_inputs(scope,event);
           CREATE TABLE fishbot_readonly_journals(scope,version,payload,sha,state);''')
-        return SimpleNamespace(db=db,slot_changed=asyncio.Event())
+        return SimpleNamespace(db=db,slot_changed=asyncio.Event(),shared_context=True)
 
     def raw(self,st,id='1'):
         raw={'message_id':id,'user_id':123456,'self_id':900000,'message_type':'private','message':[{'type':'record','data':{'file':'private-path'}}]}
@@ -60,7 +60,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         from context_protocol import event_message,model_json
         st=self.store();self.raw(st)
         voice_state=json.dumps({'state':'success','text':'已提交','finished':True})
-        st.db.execute("UPDATE pipeline_work_inputs SET scope='group:654321',status='deferred',voice=?",(voice_state,))
+        st.db.execute("UPDATE pipeline_work_inputs SET scope='group:654321',status='deferred',addressed_self=1,voice=?",(voice_state,))
         # No shared staging row and no loaded journal after a restart.
         scope=model_json('bot_shared')
         origin={'scope':'group:654321','event_id':'1','sender_id':'123456'}
@@ -86,6 +86,25 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         async def forbidden(*a,**kw):raise AssertionError('recovery repeated ASR')
         derived=await voice.prepare(st,raw,forbidden)
         self.assertEqual(derived['message'][0]['data']['text'],'[QQ语音：转写结果未知]')
+
+    async def test_finished_passive_group_voice_is_not_pending_staging_again(self):
+        st=self.store();self.raw(st)
+        state=json.dumps({'state':'success','text':'群里已经听过的语音','finished':True})
+        st.db.execute("UPDATE pipeline_work_inputs SET scope='group:654321',status='deferred',voice=?,created=?",(state,time.time()-100))
+        before=st.db.execute('SELECT * FROM pipeline_work_inputs').fetchall()
+        await asyncio.wait_for(voice.ready(st),1)
+        self.assertEqual(st.db.execute('SELECT * FROM pipeline_work_inputs').fetchall(),before)
+        # A directed or unproven input retains its real staging responsibility.
+        for addressed in (1,None):
+            st.db.execute('UPDATE pipeline_work_inputs SET addressed_self=?,voice=?',(addressed,state))
+            with self.subTest(addressed=addressed),self.assertRaisesRegex(voice.VoiceInputNotReady,'qq_voice_staging_timeout'):
+                await asyncio.wait_for(voice.ready(st),1)
+
+    async def test_unfinished_passive_group_voice_still_blocks(self):
+        st=self.store();self.raw(st)
+        st.db.execute("UPDATE pipeline_work_inputs SET scope='group:654321',status='deferred',created=?",(time.time()-100,))
+        with self.assertRaisesRegex(voice.VoiceInputNotReady,'qq_voice_staging_timeout'):
+            await asyncio.wait_for(voice.ready(st),1)
 
     async def test_hard_timeout_cannot_wait_forever_for_cancellation(self):
         st=self.store();raw=self.raw(st);release=asyncio.Event();finished=asyncio.Event()

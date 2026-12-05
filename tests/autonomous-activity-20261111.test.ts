@@ -127,10 +127,10 @@ test('due activations carry exact references without replaying payloads and reta
  }finally{await c.stop();await f.close()}
 });
 
-test('persistent DSH defers unique activations through coordinator restart and admits each once',async()=>{
- const f=await fixture();let dsh=true,requests=0;
+test('foreground work defers unique activations through coordinator restart and admits each once',async()=>{
+ const f=await fixture();let foreground=true,requests=0;
  const call=async(_b:any,op:string,body:any)=>{
-  if(op==='snapshot')return{dshBusy:dsh,proactiveEnabled:true};
+  if(op==='snapshot')return{foregroundBusy:foreground,proactiveEnabled:true};
   if(op==='policy')return{};
   if(op==='tool')return{pending:[],effects:[]};
   if(op==='execute'){requests++;return{status:'completed',continuationAccepted:true,effects:[],usage:{modelCalls:1,toolCalls:0,tokens:25}}}
@@ -143,7 +143,7 @@ test('persistent DSH defers unique activations through coordinator restart and a
   for(const scope of ['first','first','second'])await c.repo.wake('t','b',bot.epoch,'operator-wake',0,scope);
   await c.tick();await c.active?.task;assert.equal(requests,0);
   assert.deepEqual((await f.db.query("SELECT scope FROM autonomy_wakes WHERE reason='operator-wake' ORDER BY created_at,dedupe_key")).map(x=>x.scope),['first','second']);
-  await c.stop();c=new AutonomyCoordinator(f.db,call);dsh=false;
+  await c.stop();c=new AutonomyCoordinator(f.db,call);foreground=false;
   for(let i=1;i<=2;i++){
    await f.db.query("UPDATE autonomy_wakes SET due_at=now()-interval '1 second'");
    await c.tick();await c.active?.task;assert.equal(requests,i);

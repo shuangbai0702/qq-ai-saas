@@ -3,7 +3,7 @@ import asyncio,contextvars,json,sys,unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
 sys.path[:0]=[str(Path(__file__).resolve().parents[1]/'adapters/astrbot'),str(Path(__file__).resolve().parent)]
-from summary_response import summary_model_output
+from summary_response import summary_model_output,SUMMARY_JSON_INSTRUCTION
 from summary_stream_fixture import summary_provider
 from semantic_batch_summary_test import SemanticSummary
 
@@ -27,6 +27,22 @@ class StreamingSummary(SemanticSummary):
   self.assertEqual(len(self.calls),2)
   self.assertEqual(self.db.execute('SELECT count(*) FROM memory_summaries').fetchone()[0],1)
   self.assertEqual(self.metrics['summaryImmediateRetries'],1)
+  self.assertTrue(all(call['system_prompt'].count(SUMMARY_JSON_INSTRUCTION)==1 for call in self.calls))
+  self.assertEqual(self.calls[0]['prompt'],self.calls[1]['prompt'])
+
+ async def test_invalid_json_still_degrades_once_with_content_free_format_evidence(self):
+  self.record();original=self.chat
+  async def chat(**kw):
+   response=await original(**kw);response.completion_text='malformed private model text'
+   return response
+  self.chat=chat;await self.run_summary()
+  self.assertEqual(len(self.calls),2);self.assertEqual(self.checkpoint()[1],30)
+  audit=self.db.execute("SELECT counts FROM memory_operation_audits WHERE reason='degraded_checkpoint'").fetchone()
+  counts=json.loads(audit[0]);self.assertEqual(counts['response_validation']['total'],2)
+  self.assertEqual([row['code'] for row in counts['response_validation']['errors']],['invalid_summary_json']*2)
+  detail=json.loads(self.db.execute("SELECT detail FROM memory_checkpoint_issues WHERE kind='compression_degradation'").fetchone()[0])
+  self.assertEqual(detail['validation'],{'stage':'json','path':'$','code':'invalid_summary_json'})
+  self.assertNotIn('malformed private model text',json.dumps(counts))
  async def test_second_network_failure_resets_final_audit(self):
   self.record();original=self.chat
   async def chat(**kw):

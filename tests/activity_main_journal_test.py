@@ -177,8 +177,7 @@ class Activity(unittest.IsolatedAsyncioTestCase):
         before=self.st.db.execute('SELECT count(*) FROM pipeline_events').fetchone()[0]
         with patch.object(self.brain,'candidates',side_effect=AssertionError('scheduler must not project social history')),patch('companion_state.context',side_effect=AssertionError('scheduler must not repeat personality/memory')):
             view=await self.brain.handle('qq','snapshot',{})
-        self.assertEqual(set(view),{'pendingHandoffs','agreementStates','canceledHandoffs','foregroundFeedback','event','feedbackVersion','foregroundBusy','nextEventCheckSeconds','dshBusy','proactiveEnabled'})
-        self.assertIs(view['dshBusy'],False)
+        self.assertEqual(set(view),{'pendingHandoffs','agreementStates','canceledHandoffs','foregroundFeedback','event','feedbackVersion','foregroundBusy','nextEventCheckSeconds','proactiveEnabled'})
         self.assertIs(view['proactiveEnabled'],True)
         self.assertIs(view['foregroundFeedback'],feedback)
         self.assertEqual(view['feedbackVersion'],123)
@@ -289,6 +288,24 @@ class Activity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await first)['status'],'completed')
         self.assertEqual(len(self.requests),1)
         self.assertEqual(self.st.db.execute('SELECT count(*) FROM memory_rounds').fetchone()[0],1)
+
+    async def test_independent_dsh_execution_and_unknown_consumer_do_not_lock_main(self):
+        for identifier,state,completion in (('live-dsh','sending','pending'),('old-dsh','completed','unknown')):
+            request={'operation':'analyze','authority':'foreground','generation':1 if state=='sending' else 0,
+                     'config_revision':1,'continuation':{'dsh':{'delegationId':identifier}},
+                     'completion':{'state':completion,'owner':identifier},'objective':'DO_NOT_REPLAY_DSH_RAW'}
+            result={'execution':'completed','receipt':{'status':'not_applicable'}} if state=='completed' else None
+            self.st.db.execute("INSERT INTO pipeline_events(scope,subject,event,at,source,stage,status,reason,request,result) VALUES('private:12345678','12345678',?,?,'tool','model_tools',?,'',?,?)",
+                (identifier,time.time(),state,json.dumps(request),json.dumps(result)))
+        self.st.db.commit()
+        before=self.st.db.execute("SELECT event,status,request,result FROM pipeline_events WHERE source='tool' ORDER BY event").fetchall()
+        activation=self.activation_request()
+        self.assertFalse(self.brain.snapshot('qq')['foregroundBusy'])
+        outcome=await self.brain.execute('qq',activation)
+        self.assertEqual(outcome['status'],'completed',outcome)
+        self.assertEqual(len(self.requests),1)
+        self.assertNotIn('DO_NOT_REPLAY_DSH_RAW',json.dumps(self.requests))
+        self.assertEqual(self.st.db.execute("SELECT event,status,request,result FROM pipeline_events WHERE source='tool' ORDER BY event").fetchall(),before)
 
     async def test_shared_main_preserves_private_source_and_following_human_input(self):
         from context_transport import EVENT_CONTEXT_CURRENT

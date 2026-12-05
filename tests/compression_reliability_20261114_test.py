@@ -86,7 +86,7 @@ class Reliability(unittest.IsolatedAsyncioTestCase):
                 runtime.invoke=invoke
                 reporting=asyncio.Event()
                 async def lookup(*_):reporting.set();await asyncio.Event().wait()
-                with patch.object(st,'pipeline',pipeline),patch('activity_context.scope_for',return_value=fixture.SCOPE),patch('pipeline_tools.dsh_busy',return_value=False),patch('external_action_budget.effects',side_effect=lookup):
+                with patch.object(st,'pipeline',pipeline),patch('activity_context.scope_for',return_value=fixture.SCOPE),patch('external_action_budget.effects',side_effect=lookup):
                     action={'kind':'research','objective':'check receipts','autonomousMoment':True}
                     task=asyncio.create_task(runtime.execute('member',{'work':{'id':'original-action'},'action':action}))
                     await asyncio.wait_for(reporting.wait(),2)

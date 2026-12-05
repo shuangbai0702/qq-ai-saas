@@ -3,7 +3,7 @@ import asyncio,sys,unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'adapters/astrbot'))
-from summary_response import summary_model_output
+from summary_response import summary_model_output,SUMMARY_JSON_INSTRUCTION
 
 def valid():
     return NS(completion_text='{"summary":"complete"}',raw_completion={'choices':[{'finish_reason':'stop'}]})
@@ -71,7 +71,9 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             finally:closed.append(True)
         async def chat(**kw):calls.append(('chat',kw));return valid()
         result=await summary_model_output(NS(text_chat_stream=stream,text_chat=chat),request,lambda:True,metrics,800)
-        self.assertEqual(result[2],'complete');self.assertEqual(calls,[('stream',request),('chat',request)])
+        expected={**request,'system_prompt':SUMMARY_JSON_INSTRUCTION}
+        self.assertEqual(result[2],'complete');self.assertEqual(calls,[('stream',expected),('chat',expected)])
+        self.assertEqual(request,{'prompt':'original','request_max_retries':0})
         self.assertEqual(closed,[True]);self.assertEqual(metrics['summaryNonstreamFallbacks'],1)
 
     async def test_hosted_empty_stream_uses_existing_nonstream_recovery(self):
@@ -104,7 +106,9 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
                     calls.append(('chat',kw));return valid()
                 result=await summary_model_output(NS(text_chat_stream=stream,text_chat=chat),request,lambda:True,metrics,800)
                 self.assertEqual(result[2],'complete')
-                self.assertEqual(calls,[('closed',request),('chat',request)])
+                expected={**request,'system_prompt':SUMMARY_JSON_INSTRUCTION}
+                self.assertEqual(calls,[('closed',expected),('chat',expected)])
+                self.assertNotIn('system_prompt',request)
                 self.assertEqual(metrics['summaryRequests'],2)
 
     async def test_read_deadline_closes_stream_before_fallback(self):

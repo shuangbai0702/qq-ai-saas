@@ -1,5 +1,6 @@
 """Paid response recovery in the original retry slot and checkpoint transaction."""
 import json,sys,unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace as NS
 sys.path[:0]=[str(Path(__file__).resolve().parents[1]/'adapters/astrbot'),str(Path(__file__).resolve().parent)]
@@ -53,6 +54,8 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
   first={'prompt':json.dumps({'current_time':1,'turns':['real']}),'system_prompt':'stable'}
   later={**first,'prompt':json.dumps({'current_time':2,'turns':['real']})}
   digest=summary_request_digest(first,provider,1,'summary',{'materialsSha':'a'})
+  with patch('summary_response.SUMMARY_JSON_INSTRUCTION','changed output contract'):
+   self.assertNotEqual(digest,summary_request_digest(first,provider,1,'summary',{'materialsSha':'a'}))
   self.assertEqual(digest,summary_request_digest(later,provider,1,'summary',{'materialsSha':'a'}))
   self.assertNotEqual(digest,summary_request_digest(first,provider,2,'summary',{'materialsSha':'a'}))
   self.assertNotEqual(digest,summary_request_digest(first,provider,1,'summary',{'materialsSha':'b'}))

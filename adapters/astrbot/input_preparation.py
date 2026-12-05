@@ -6,6 +6,25 @@ from context_protocol import protocol_input_scope
 KINDS = frozenset(('voice', 'video'))
 
 
+def staging_rows(st,kind,before=None):
+    """Original inputs still preparing or awaiting SDK admission.
+
+    A finished passive group input marked deferred already passed admission.
+    Its observation window may have moved on without Journal adoption; that
+    does not make it pending conversion again. Directed or unproven inputs stay required.
+    """
+    if kind not in KINDS:raise ValueError('unknown_input_preparation')
+    staging='fishbot_shared_inputs' if st.shared_context else 'pipeline_events'
+    return st.db.execute(f"""SELECT i.scope,i.event,i.subject,i.created,i.{kind}
+      FROM pipeline_work_inputs i WHERE i.{kind} IS NOT NULL AND i.seen=0 AND i.payload IS NOT NULL
+      AND i.status IN ('pending','queued','owned','deferred') AND (? IS NULL OR i.rowid<?)
+      AND json_extract(i.{kind},'$.staging_error') IS NULL
+      AND NOT (i.status='deferred' AND i.scope LIKE 'group:%' AND i.addressed_self IS 0
+               AND coalesce(json_extract(i.{kind},'$.finished'),0)=1)
+      AND (coalesce(json_extract(i.{kind},'$.finished'),0)=0 OR NOT EXISTS
+           (SELECT 1 FROM {staging} q WHERE q.scope=i.scope AND q.event=i.event))""",(before,before)).fetchall()
+
+
 def observe_task(task):
     if not task.cancelled():task.exception()
 

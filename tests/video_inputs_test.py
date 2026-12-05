@@ -11,7 +11,7 @@ from native_ingress import bind
 class VideoInputs(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.db=sqlite3.connect(':memory:');self.addCleanup(self.db.close)
-        self.db.executescript('''CREATE TABLE pipeline_work_inputs(scope,event,subject,created,payload,identity,video,seen DEFAULT 0,status DEFAULT 'queued');
+        self.db.executescript('''CREATE TABLE pipeline_work_inputs(scope,event,subject,created,payload,identity,video,seen DEFAULT 0,status DEFAULT 'queued',addressed_self DEFAULT 0);
           CREATE TABLE fishbot_shared_inputs(scope,event);
           CREATE TABLE fishbot_readonly_journals(scope,version,payload,sha,state);''')
         self.st=NS(db=self.db,slot_changed=asyncio.Event(),input_preparations={},shared_context=True,closing=False,storage_closed=False)
@@ -194,6 +194,22 @@ class VideoInputs(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(value['staging_error'],'timeout');self.assertTrue(value['finished'])
         self.assertIsNotNone(self.db.execute('SELECT payload FROM pipeline_work_inputs WHERE event=?',('1',)).fetchone()[0])
         await asyncio.wait_for(video.ready(self.st,self.event(later),lambda:True),1)
+
+    async def test_finished_disabled_group_video_does_not_reenter_staging_wait(self):
+        raw=self.raw('1');raw.update(message_type='group',group_id=654321)
+        self.db.execute('UPDATE pipeline_work_inputs SET scope=?,payload=? WHERE event=?',('group:654321',json.dumps(raw),'1'))
+        async def forbidden(*args):raise AssertionError('disabled group called DSH')
+        await video.prepare(self.st,raw,self.settings,analyzer=forbidden)
+        self.db.execute("UPDATE pipeline_work_inputs SET status='deferred' WHERE event='1'")
+        later=self.raw('2','text');before=self.db.execute('SELECT * FROM pipeline_work_inputs').fetchall()
+        with patch.object(video,'HARD_TIMEOUT',-15):
+            await video.ready(self.st,self.event(later),lambda:True)
+        self.assertEqual(self.db.execute('SELECT * FROM pipeline_work_inputs').fetchall(),before)
+        state=self.db.execute("SELECT video FROM pipeline_work_inputs WHERE event='1'").fetchone()[0]
+        for addressed in (1,None):
+            self.db.execute("UPDATE pipeline_work_inputs SET addressed_self=?,video=? WHERE event='1'",(addressed,state))
+            with self.subTest(addressed=addressed),patch.object(video,'HARD_TIMEOUT',-15),self.assertRaisesRegex(TimeoutError,'qq_video_staging_timeout'):
+                await video.ready(self.st,self.event(later),lambda:True)
 
 
 if __name__=='__main__':unittest.main()

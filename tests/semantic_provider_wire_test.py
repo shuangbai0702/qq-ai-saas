@@ -302,6 +302,11 @@ class SemanticProviderWire(unittest.IsolatedAsyncioTestCase):
 
     def assert_complete_summary_http(self,attempts=1):
         self.assertEqual(len(self.requests), attempts)
+        from summary_response import SUMMARY_JSON_INSTRUCTION
+        for request in self.requests:
+            system='\n'.join(m['content'] for m in request['messages'] if m['role']=='system')
+            self.assertEqual(system.count(SUMMARY_JSON_INSTRUCTION),1)
+            self.assertIn('能力须区分主线、DSH及当时启用的工具',system)
         messages = self.requests[0]['messages']
         text = '\n'.join(
             m['content'] if isinstance(m.get('content'), str) else
@@ -414,6 +419,9 @@ class SemanticProviderWire(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.requests), 2)
         final = self.requests[1]['messages']
         wire = json.dumps(final, ensure_ascii=False)
+        from summary_response import SUMMARY_JSON_INSTRUCTION
+        self.assertNotIn(SUMMARY_JSON_INSTRUCTION,wire)
+        self.assertNotIn('能力须区分主线、DSH及当时启用的工具',wire)
         for control in self.control_events + self.control_texts:
             self.assertNotIn(control, wire)
         self.assertIn(SUMMARY, wire)

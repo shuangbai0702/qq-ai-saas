@@ -231,7 +231,6 @@ export class AutonomyCoordinator {
      this.charge(usage,continuation.id,'execute',result);usage.externalActions=await externalCount(this.db,c.cycleId);await this.repo.feedback(c,continuation.id,result);
      reason='tool_continuation_'+result.status;break step;
     }
-    if(fresh.dshBusy){reason='dsh_work_busy';sleep=15;break step}
     if(fresh.proactiveEnabled===false){reason='autonomy_disabled';sleep=300;break step}
     const trigger=c.wakes.find((w:any)=>(w.reason==='activity'&&config.activityEnabled)||w.reason==='handoff-due'||w.reason==='operator-wake');
     if(trigger&&usage.modelCalls===0){

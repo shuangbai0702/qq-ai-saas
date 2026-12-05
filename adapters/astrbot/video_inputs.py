@@ -195,23 +195,18 @@ async def ready(st, event, current):
     cutoff = st.db.execute('SELECT rowid FROM pipeline_work_inputs WHERE scope=? AND event=?',
                            (protocol_input_scope(getattr(event.message_obj, 'raw_message', {}) or {}), identifier)).fetchone()
     deadline = asyncio.get_running_loop().time() + HARD_TIMEOUT + 15
-    staging = 'fishbot_shared_inputs' if getattr(st, 'shared_context', False) else 'pipeline_events'
+    from input_preparation import staging_rows
     try:
         while current() and not getattr(st, 'closing', False):
             st.slot_changed.clear()
-            rows = st.db.execute("""SELECT scope,event,subject,video FROM pipeline_work_inputs i
-              WHERE video IS NOT NULL AND seen=0 AND payload IS NOT NULL
-              AND status IN ('pending','queued','owned','deferred') AND (? IS NULL OR rowid<?)
-              AND json_extract(video,'$.staging_error') IS NULL AND NOT EXISTS
-              (SELECT 1 FROM """ + staging + """ q WHERE q.scope=i.scope AND q.event=i.event)""",
-              (cutoff[0] if cutoff else None, cutoff[0] if cutoff else None)).fetchall()
+            rows=staging_rows(st,'video',cutoff[0] if cutoff else None)
             committed = committed_origins(st) if rows else set()
             blocked = [row for row in rows if row[:3] not in committed]
             if not blocked:return
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
                 with st.db:
-                    for scope, event_id, _, previous in blocked:
+                    for scope, event_id, _, _, previous in blocked:
                         value = json.loads(previous)
                         value.update(finished=True, staging_error='timeout', reason='staging_timeout')
                         st.db.execute('UPDATE pipeline_work_inputs SET video=? WHERE scope=? AND event=? AND video=? AND payload IS NOT NULL AND seen=0',

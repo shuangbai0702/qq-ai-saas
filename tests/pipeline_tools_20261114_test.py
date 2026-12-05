@@ -129,6 +129,25 @@ class ToolWork(unittest.TestCase):
         self.assertEqual(tools.retire_batch(self.db,'bot_shared',members),1)
         self.assertIsNone(tools.row(self.db,job['id'])['request'])
 
+    def test_revoked_claimed_or_unknown_consumer_cannot_ack_or_replay(self):
+        from context_protocol import scoped_event_hash,model_json
+        for state in ('claimed','unknown'):
+            with self.subTest(state=state):
+                job=self.admit(step_id=state,args_digest=state)
+                tools.claim(self.p,'executor')
+                result=self.result(job['id']);result['data']={'analysis':'private result'}
+                tools.advance(self.p,job['id'],'executor','finish',{'result':result})
+                item=tools.completion(self.p,self.settings,{'authority':'autonomous','epoch':2,'consumerWorkId':'consumer-'+state})
+                if state=='unknown':tools.acknowledge(self.p,job['id'],item['owner'],'unknown')
+                newer={**self.settings,'generation':2}
+                self.assertEqual(tools.handle(self.p,newer,'pending',{})['pending'],[])
+                value=tools.row(self.db,job['id'])
+                self.assertEqual(value['request']['completion']['state'],'stale')
+                self.assertEqual(value['result'],result,'consumer revocation must not rewrite execution evidence')
+                self.assertFalse(tools.acknowledge(self.p,job['id'],item['owner'],'done')['updated'])
+                self.assertEqual(tools.retire_batch(self.db,'bot_shared',{scoped_event_hash('bot_shared',model_json(['self','wrong']))}),0)
+                self.assertEqual(tools.retire_batch(self.db,'bot_shared',{scoped_event_hash('bot_shared',model_json(['self','parent']))}),1)
+
     def test_late_ack_after_exact_consumer_retirement_drops_raw_result(self):
         import semantic_batch
         from context_protocol import scoped_event_hash,model_json
