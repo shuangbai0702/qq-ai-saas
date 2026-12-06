@@ -9,6 +9,8 @@ import message_provenance
 from context_protocol import EVENT_CONTEXT_CURRENT,READONLY_CURRENT,model_json
 from output_sanitize import sanitize_new_response,suppress_separate_reasoning
 
+DEFAULT_OUTPUT_TOKENS=32768
+
 
 def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings,stores,metrics,*,setting,current,delivery_current,provider_for,inject):
     prepare=ProviderOpenAIOfficial._prepare_chat_payload
@@ -335,7 +337,11 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
     ProviderOpenAIOfficial._prepare_chat_payload=prepare_chat_payload
     provider_overrides=ProviderOpenAIOfficial._apply_provider_specific_request_overrides
 
-    def decision_output_override(self,payload,extra_body):
+    def request_overrides(self,payload,extra_body):
+        # Main dialogue and automatic/manual compression share this default.
+        # Explicit provider/task output budgets retain their existing ownership.
+        if not any(key in payload or key in extra_body for key in ('max_tokens','max_completion_tokens')):
+            extra_body['max_tokens']=DEFAULT_OUTPUT_TOKENS
         provider_overrides(self,payload,extra_body)
         from model_cache import auxiliary_model
         model=auxiliary_model(current_message_event.get(),self)
@@ -349,7 +355,7 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
                 payload.pop(key,None);extra_body.pop(key,None)
             extra_body['max_completion_tokens' if completion_limit else 'max_tokens']=limit
 
-    ProviderOpenAIOfficial._apply_provider_specific_request_overrides=decision_output_override
+    ProviderOpenAIOfficial._apply_provider_specific_request_overrides=request_overrides
     chat=ProviderOpenAIOfficial.text_chat;stream=ProviderOpenAIOfficial.text_chat_stream
 
     async def writer_enter(st,event,foreground):

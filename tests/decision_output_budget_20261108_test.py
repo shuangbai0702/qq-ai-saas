@@ -15,6 +15,39 @@ from astrbot.core.provider.sources.openai_source import ProviderOpenAIOfficial
 
 
 class Budget(unittest.IsolatedAsyncioTestCase):
+    async def test_default_32k_reaches_real_chat_and_summary_stream_without_context_changes(self):
+        from model_cache import auxiliary_scope
+        from provider_wire_hooks import DEFAULT_OUTPUT_TOKENS
+        self.assertEqual(DEFAULT_OUTPUT_TOKENS,32768)
+        requests=[]
+        async def handler(request):
+            body=json.loads(request.content);requests.append(body)
+            if body.get('stream'):
+                frames=[{'id':'offline','model':'offline','choices':[{'index':0,'delta':{'role':'assistant','content':'OK'},'finish_reason':None}]},
+                        {'id':'offline','model':'offline','choices':[{'index':0,'delta':{},'finish_reason':'stop'}]}]
+                raw=''.join('data: '+json.dumps(frame)+'\n\n' for frame in frames)+'data: [DONE]\n\n'
+                return httpx.Response(200,content=raw,headers={'Content-Type':'text/event-stream'})
+            return httpx.Response(200,json={'id':'offline','model':'offline','choices':[{'index':0,'message':{'role':'assistant','content':'OK'},'finish_reason':'stop'}]})
+        old=ProviderOpenAIOfficial._create_http_client
+        ProviderOpenAIOfficial._create_http_client=lambda self,c:httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        runtime=install_runtime(NS(event_bus=NS(stopped_platforms=set()),provider_manager=NS(inst_map={})),{})
+        config={'id':'offline','type':'openai_chat_completion','model':'offline','key':['fixture'],'api_base':'https://fixture.invalid/v1'}
+        provider=ProviderOpenAIOfficial(config,{})
+        context=[{'role':'user','content':'earlier input'},{'role':'assistant','content':'earlier reply'}]
+        try:
+            await provider.text_chat(prompt='current input',system_prompt='fixed system',contexts=context)
+            original=requests[-1]['messages']
+            self.assertEqual(original,[{'role':'system','content':'fixed system'},*context,{'role':'user','content':'current input'}])
+            self.assertEqual(requests[-1]['max_tokens'],32768)
+            with auxiliary_scope(provider,'small_summary',scope='bot_shared'):
+                async for _ in provider.text_chat_stream(prompt='current input',system_prompt='fixed system',contexts=context):pass
+            self.assertEqual(requests[-1]['max_tokens'],32768)
+            self.assertEqual(requests[-1]['messages'],original)
+            self.assertNotIn('max_completion_tokens',requests[-1])
+            self.assertNotIn('custom_extra_body',provider.provider_config,'defaults must not mutate the shared provider config')
+        finally:
+            await provider.client.close();runtime['close']();ProviderOpenAIOfficial._create_http_client=old
+
     async def test_real_http_uses_task_budget_without_changing_provider_or_another_task(self):
         requests=[]
         async def handler(request):
