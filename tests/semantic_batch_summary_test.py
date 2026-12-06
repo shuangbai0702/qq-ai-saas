@@ -1,5 +1,6 @@
 """The user's whole-batch lossy semantic compression contract."""
 import asyncio,contextvars,copy,json,sys,tempfile,unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace as NS
 ROOT=Path(__file__).resolve().parents[1]
@@ -36,6 +37,7 @@ class SemanticSummary(unittest.IsolatedAsyncioTestCase):
   if not self.r.retry():return False
   await self.r.task;return True
  def checkpoint(self):return self.db.execute('SELECT id,round_count,state,pending_events FROM memory_reconstruction_checkpoints ORDER BY id DESC LIMIT 1').fetchone()
+ @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
  async def test_actual_provider_context_rejection_commits_explicit_lossy_checkpoint(self):
   self.record()
   async def capacity(**kw):
@@ -72,6 +74,7 @@ class SemanticSummary(unittest.IsolatedAsyncioTestCase):
   self.assertEqual(self.checkpoint()[1],30)
   self.assertEqual(self.db.execute('SELECT status FROM memory_agreements WHERE id=?',(row['id'],)).fetchone()[0],'expired')
   self.assertEqual(self.metrics['invalidAgreementSlotsRetired'],1)
+ @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
  async def test_expired_deadline_survives_restart_and_skips_new_model_attempt(self):
   import time
   self.record();deadline=time.time()-1
@@ -140,6 +143,7 @@ class SemanticSummary(unittest.IsolatedAsyncioTestCase):
   self.assertGreater(deadline,0)
   self.assertEqual(self.db.execute('SELECT next_at FROM memory_reflection_retry WHERE scope=?',(SCOPE,)).fetchone()[0],0)
   self.assertIsNone(self.checkpoint());self.assertEqual(self.db.execute('SELECT count(*) FROM memory_round_material').fetchone()[0],30)
+ @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
  async def assert_degraded(self,mode):
   self.record(30,image=True);self.mode=mode;await self.run_summary()
   self.assertEqual(self.checkpoint()[1:],(30,'available',None))
@@ -152,6 +156,7 @@ class SemanticSummary(unittest.IsolatedAsyncioTestCase):
  async def test_failed_provider_commits_honest_lossy_checkpoint(self):await self.assert_degraded('failed')
  async def test_truncated_output_commits_honest_lossy_checkpoint(self):await self.assert_degraded('truncated')
  async def test_oversized_output_commits_honest_lossy_checkpoint(self):await self.assert_degraded('oversized')
+ @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
  async def test_total_request_deadline_falls_back_and_releases_writer(self):
   from unittest.mock import patch
   entered=asyncio.Event();released=asyncio.Event()
@@ -190,6 +195,7 @@ class SemanticSummary(unittest.IsolatedAsyncioTestCase):
    reply=await original(**kw);row=self.db.execute("SELECT material FROM memory_round_material WHERE event='0'").fetchone();m=json.loads(row[0]);m['reply']='迟到的新回复';self.db.execute("UPDATE memory_round_material SET material=? WHERE event='0'",(json.dumps(m),));self.db.commit();return reply
   self.chat=changed;await self.run_summary();self.assertEqual(self.checkpoint()[1],30);self.assertEqual(self.db.execute('SELECT count(*) FROM memory_rounds').fetchone()[0],30)
   self.assertNotIn('迟到的新回复',self.calls[0]['prompt'])
+ @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
  async def test_failure_after_journal_append_uses_fresh_proof_for_lossy_deadline(self):
   self.record()
   async def failed(**kw):

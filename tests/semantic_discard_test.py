@@ -1,5 +1,6 @@
 """Shared recovery at legal checkpoints; actual Provider wire and rollback."""
 import contextvars,hashlib,json,sys,unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace as NS
 ROOT=Path(__file__).resolve().parents[1]
@@ -158,6 +159,7 @@ class DiscardTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(db.execute("SELECT 1 FROM social_samples WHERE event='orphan'").fetchone())
         self.assertIsNotNone(db.execute("SELECT 1 FROM social_samples WHERE event='future'").fetchone())
 
+    @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
     async def test_partial_force_requires_administrator_and_failure_records_loss_before_retirement(self):
         r,db=self.prepare()
         with self.assertRaises(PermissionError):r.force_compress_once(discard_unavailable=True)

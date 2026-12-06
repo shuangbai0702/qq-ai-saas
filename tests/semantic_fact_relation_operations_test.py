@@ -286,6 +286,7 @@ class SemanticReflectionOperations(unittest.IsolatedAsyncioTestCase):
     async def test_same_checkpoint_can_replace_core_note_and_update_other_memory_together(self):
         await self.run_batch(core=True)
 
+    @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
     async def run_batch(self,fail=False,forget=False,malformed=False,provider_failure=False,close=False,core=False,edit=False):
         from context_protocol import SOURCE,model_json
         from readonly_journal import Prepared,ReadonlyJournal

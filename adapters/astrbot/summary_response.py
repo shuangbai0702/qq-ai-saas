@@ -122,6 +122,30 @@ class SummaryValidationError(ValueError):
         super().__init__(code)
 
 
+def summary_failure(error,phase):
+    """Content-free failure attribution, separate from the retirement policy."""
+    from httpx import TransportError
+    from openai import APIError
+    from model_cache import error_site_metadata
+    reason=str(error)
+    code=reason if re.fullmatch(r'(?:semantic_|summary_)[a-z0-9_]+',reason) else type(error).__name__
+    site=error_site_metadata(error)
+    failure={'category':'internal','label':'本地压缩处理异常','type':type(error).__name__,
+             'code':code,'phase':phase,'errorSite':site}
+    if isinstance(error,SummaryValidationError):
+        transport=error.stage=='transport'
+        failure.update(category='upstream' if transport else 'format',
+                       label='上游响应未完整结束' if transport else '模型返回格式错误',
+                       code=error.code,validation={'stage':error.stage,'path':error.path,'code':error.code})
+        if error.validation_errors:failure['validationErrors']=list(error.validation_errors)
+    elif isinstance(error,(APIError,TransportError)) or reason in ('incomplete_model_stream','incomplete_summary_stream') or phase=='request' and isinstance(error,(OSError,TimeoutError)):
+        failure.update(category='upstream',label='上游接口异常')
+    elif phase=='request' and code==type(error).__name__ and not isinstance(error,(SummaryPersistenceError,sqlite3.Error)):
+        failure.update(category='unknown',label='压缩请求异常（归属未确认）')
+    if type(site.get('httpStatus')) is int:failure['httpStatus']=site['httpStatus']
+    return failure
+
+
 def decode_summary_object(text):
     if not isinstance(text,str):raise SummaryValidationError('response_text_missing')
     raw=text.strip().lstrip('\ufeff').strip()

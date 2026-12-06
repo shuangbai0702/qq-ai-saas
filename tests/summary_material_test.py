@@ -245,6 +245,7 @@ class ReflectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.store.reflection.reserve_context_reconstruction('private:12345678','other-scope',[],other_scope))
         self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_web_context_permits'").fetchone())
 
+    @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
     async def test_29_round_does_not_mint_and_failure_degrades_only_at_a_legal_checkpoint(self):
         async def summarize(**kw):return NS(completion_text=json.dumps({'summary':'ordinary summary'}))
         # The converged contract: a 29-round batch is not even scheduled, and

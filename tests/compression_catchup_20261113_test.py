@@ -68,6 +68,7 @@ class Catchup(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(journal.commit(Prepared(1,None,copy.deepcopy(native),copy.deepcopy(native),{},count,time.time(),'initial')))
         self.store.model_journals['bot_shared']=journal
 
+    @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
     async def test_failed_batch_cuts_honest_loss_once_then_next_batch_recovers_normally(self):
         self.populate(78);db=self.store.db;r=self.store.reflection
         rows_before=db.execute('SELECT * FROM memory_rounds ORDER BY id').fetchall()

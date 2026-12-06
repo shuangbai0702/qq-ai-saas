@@ -1,5 +1,6 @@
 """Reference failures are observable without vetoing valid cognition updates."""
 import json,sqlite3,sys,time,unittest
+from unittest.mock import patch
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/'references/astrbot'),str(ROOT/'adapters/astrbot'),str(ROOT/'tests')]
@@ -124,6 +125,7 @@ class CoreNoteEvidence(unittest.TestCase):
 
 
 class CoreNotePrompt(unittest.IsolatedAsyncioTestCase):
+    @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
     async def test_unavailable_whole_batch_keeps_identity_for_visibility_and_forgetting(self):
         from memory_reflection import forget_core_notes
         from types import SimpleNamespace

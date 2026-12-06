@@ -1,5 +1,6 @@
 """A lawful checkpoint reviews old cognition and replaces summaries once."""
 import asyncio,contextvars,json,sys,tempfile,unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace as NS
 ROOT=Path(__file__).resolve().parents[1]
@@ -62,6 +63,7 @@ class CheckpointFoundation(unittest.IsolatedAsyncioTestCase):
   self.assertEqual(self.callbacks,[SCOPE]*2)
   self.release.set();await task
   self.assertEqual(len(self.calls),3);self.assertEqual(self.callbacks,[SCOPE]*3)
+ @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
  async def test_failure_preserves_old_summary_then_next_legal_cut_converges_after_restart(self):
   await self.first_two();self.mode='fail';await self.batch(70)
   self.assertEqual(len(self.calls),4)

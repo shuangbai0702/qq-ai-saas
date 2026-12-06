@@ -1,5 +1,5 @@
 """Real reflection fixture shared by the migrated style lifecycle checks."""
-import asyncio,contextvars,json,tempfile,time
+import asyncio,contextvars,copy,json,tempfile,time
 from pathlib import Path
 from types import SimpleNamespace as NS
 from behavior import BehaviorStore
@@ -21,7 +21,8 @@ class SummaryLearningFixture:
         self.store.close();self.temporary.cleanup()
 
     def record(self,start=0,count=30,origins=None):
-        history=[{'role':'system','content':'fixture policy'}]
+        journal=self.store.model_journals.get(self.scope) or ReadonlyJournal(self.db,self.scope)
+        history=copy.deepcopy(journal.last.base) if journal.last else [{'role':'system','content':'fixture policy'}]
         for i in range(start,start+count):
             origin=origins[i%len(origins)] if origins else self.scope
             person=('12345678','23456789')[i%2]
@@ -32,8 +33,9 @@ class SummaryLearningFixture:
             history.extend([message,reply])
             key=json.dumps([origin,identifier],separators=(',',':')) if self.scope=='bot_shared' else identifier
             self.ref.record(self.scope,person,key,text,'确实很有趣',materials=snapshots([message,reply],self.scope))
-        journal=ReadonlyJournal(self.db,self.scope);journal.serial=1
-        if not journal.commit(Prepared(1,None,history,history,{},1,time.time(),'initial')):
+        turns=(journal.last.turns if journal.last else 0)+count
+        action='append' if journal.last else 'initial';journal.serial+=1
+        if not journal.commit(Prepared(journal.serial,None,history,history,{},turns,time.time(),action)):
             raise AssertionError('30 confirmed fixture rounds must commit to the real Journal')
         self.store.model_journals[self.scope]=journal
 

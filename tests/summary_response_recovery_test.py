@@ -37,6 +37,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
   self.assertEqual(self.metrics['summaryValidationErrors'][0]['code'],'response_text_missing')
   self.assertEqual(self.db.execute('SELECT count(*) FROM memory_summaries').fetchone()[0],1)
   self.assertEqual(self.db.execute('SELECT count(*) FROM memory_reflection_retry').fetchone()[0],0)
+ @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
  async def test_repeated_null_output_degrades_at_checkpoint_without_early_delete(self):
   self.record();original=self.chat
   async def chat(**kw):

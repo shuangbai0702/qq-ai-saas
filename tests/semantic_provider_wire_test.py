@@ -87,15 +87,17 @@ class SemanticProviderWire(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(503,json={'error':{'message':'fixture unavailable'}})
             if self.mode=='stream_disconnect' and self.requests[-1].get('stream'):
                 raise httpx.ReadError('fixture stream connection interrupted',request=request)
+            content='invalid json' if self.mode=='invalid_json' else json.dumps(output,ensure_ascii=False)
+            finish='stop' if self.mode=='invalid_json' else self.mode
             if self.requests[-1].get('stream'):
                 chunk={'id':'semantic-wire-fixture','object':'chat.completion.chunk','created':1,'model':'fixture',
-                       'choices':[{'index':0,'delta':{'role':'assistant','content':json.dumps(output,ensure_ascii=False)},'finish_reason':None}]}
+                       'choices':[{'index':0,'delta':{'role':'assistant','content':content},'finish_reason':None}]}
                 terminal={'id':'semantic-wire-fixture','object':'chat.completion.chunk','created':1,'model':'fixture',
-                          'choices':[{'index':0,'delta':{},'finish_reason':self.mode}]}
+                          'choices':[{'index':0,'delta':{},'finish_reason':finish}]}
                 return httpx.Response(200,headers={'content-type':'text/event-stream'},content='data: '+json.dumps(chunk)+'\n\ndata: '+json.dumps(terminal)+'\n\ndata: [DONE]\n\n')
             return httpx.Response(200, json={
                 'id':'semantic-wire-fixture','model':'fixture',
-                'choices':[{'index':0,'message':{'role':'assistant','content':json.dumps(output,ensure_ascii=False)},'finish_reason':'stop' if self.mode=='stream_disconnect' else self.mode}]})
+                'choices':[{'index':0,'message':{'role':'assistant','content':content},'finish_reason':'stop' if self.mode=='stream_disconnect' else finish}]})
 
 
         self.http_patch = patch.object(
@@ -175,6 +177,7 @@ class SemanticProviderWire(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.requests[0][field],self.requests[1][field])
         self.assertEqual(metrics['summaryNonstreamFallbacks'],1)
 
+    @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
     async def test_complete_json_without_terminal_reason_uses_audited_local_checkpoint(self):
         self.populate()
         self.mode=None
@@ -466,6 +469,7 @@ class SemanticProviderWire(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.system_contract.scope_sha(SCOPE),system_vector_sha(wire))
         self.assertFalse(self.store.system_contract.reserve(wire,None,'after',time.time(),scope=SCOPE)['changed'])
 
+    @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
     async def test_actual_truncated_http_response_degrades_without_accepting_partial_summary(self):
         self.populate()
         self.mode = 'length'

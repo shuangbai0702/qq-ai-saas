@@ -1,5 +1,6 @@
 """Optional memory switches cannot cancel a legal checkpoint; isolated SQLite."""
 import contextvars,sys,unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace as NS
 sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -25,6 +26,7 @@ class MandatoryCheckpoint(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.calls),1)
         self.assertEqual(self.checkpoint()[1:],(30,'available',None))
 
+    @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
     async def test_missing_provider_records_loss_without_blocking_or_replaying_due_batch(self):
         import json
         self.record(30);self.bind(NS())

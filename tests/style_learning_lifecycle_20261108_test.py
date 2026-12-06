@@ -92,6 +92,7 @@ class LearningLifecycleTests(SummaryLearningFixture,unittest.IsolatedAsyncioTest
         self.assertEqual(self.patterns(),[]);self.assertEqual(self.social_attempts(),0)
         self.assertEqual(self.db.execute('SELECT count(*) FROM memory_summaries').fetchone()[0],1)
 
+    @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
     async def test_database_failure_at_style_fence_rolls_back_learning_then_audits_lossy_summary(self):
         self.record();entered=asyncio.Event();release=asyncio.Event()
         async def model(**kw):entered.set();await release.wait();return self.result(kw)

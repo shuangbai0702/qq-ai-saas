@@ -1,5 +1,6 @@
 """Streaming compression and bounded pre-commit retry, without network requests."""
 import asyncio,contextvars,json,sys,unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace as NS
 sys.path[:0]=[str(Path(__file__).resolve().parents[1]/'adapters/astrbot'),str(Path(__file__).resolve().parent)]
@@ -30,6 +31,7 @@ class StreamingSummary(SemanticSummary):
   self.assertTrue(all(call['system_prompt'].count(SUMMARY_JSON_INSTRUCTION)==1 for call in self.calls))
   self.assertEqual(self.calls[0]['prompt'],self.calls[1]['prompt'])
 
+ @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
  async def test_invalid_json_still_degrades_once_with_content_free_format_evidence(self):
   self.record();original=self.chat
   async def chat(**kw):
@@ -43,6 +45,7 @@ class StreamingSummary(SemanticSummary):
   detail=json.loads(self.db.execute("SELECT detail FROM memory_checkpoint_issues WHERE kind='compression_degradation'").fetchone()[0])
   self.assertEqual(detail['validation'],{'stage':'json','path':'$','code':'invalid_summary_json'})
   self.assertNotIn('malformed private model text',json.dumps(counts))
+ @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
  async def test_second_network_failure_resets_final_audit(self):
   self.record();original=self.chat
   async def chat(**kw):

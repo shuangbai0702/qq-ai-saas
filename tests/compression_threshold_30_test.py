@@ -29,6 +29,7 @@ class Threshold30(unittest.IsolatedAsyncioTestCase):
   counts=self.store.db.execute('SELECT round_count FROM memory_reconstruction_checkpoints').fetchall()
   self.assertEqual(counts,[(30,)])
   self.assertEqual(len(self.requests),1)
+ @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
  async def test_provider_failure_retires_at_real_checkpoint_with_explicit_loss_receipt(self):
   self.populate(30);self.bind();r=self.store.reflection;db=self.store.db
   before=db.execute('SELECT * FROM memory_rounds ORDER BY id').fetchall()

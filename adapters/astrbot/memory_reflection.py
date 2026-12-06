@@ -749,13 +749,14 @@ class Reflection:
         return detail
 
     def operational_health(self):
+        from summary_fallback import LOSSY_FALLBACK_ENABLED
         now=time.time()
         cached=getattr(self,'_operational_health',None)
         if cached and now-cached['at']<60:return cached
         issues=self.db.execute("SELECT count(*),min(first_seen) FROM memory_checkpoint_issues WHERE status='open'").fetchone()
         inputs=dict(self.db.execute("SELECT status,count(*) FROM pipeline_work_inputs WHERE status LIKE 'blocked_%' GROUP BY status"))
         value={'at':now,'openIssues':issues[0],'oldestIssueSeconds':round(now-issues[1]) if issues[1] else 0,'blockedInputs':inputs,
-               'degraded':bool(issues[0] or inputs)}
+               'degraded':bool(issues[0] or inputs),'lossyFallbackEnabled':LOSSY_FALLBACK_ENABLED}
         if value['degraded'] and (cached is None or (value['openIssues'],inputs)!=(cached['openIssues'],cached['blockedInputs'])):
             print('FISHBOT_OPERATIONAL_HEALTH '+model_json(value),flush=True)
         self._operational_health=value
@@ -773,8 +774,10 @@ class Reflection:
         states={}
         for state,count in self.db.execute('SELECT state,count(*) FROM memory_reconstruction_checkpoints WHERE scope=? GROUP BY state',(scope,)):
             states[str(state)]=count
+        failure=self.db.execute("SELECT detail FROM memory_checkpoint_issues WHERE scope=? AND checkpoint_id=0 AND kind='failure_summary' AND status='open'",(scope,)).fetchone()
         return {'newCompleteRounds':new_complete,'summaryRounds':summary_rounds,'holds':{},
                 'oldestHoldAgeSeconds':None,'checkpoints':states,'watermark':watermark,
+                **({'lastFailure':json.loads(failure[0])} if failure else {}),
                 'openCheckpointIssues':self.db.execute("SELECT count(*) FROM memory_checkpoint_issues WHERE scope=? AND status='open'",(scope,)).fetchone()[0]}
 
     def force_compress_once(self,scope='bot_shared',*,allow_partial=False,administrator=None,request_id=None,discard_unavailable=False):
@@ -1013,6 +1016,8 @@ class Reflection:
 
     async def _degraded_checkpoint(self,scope,rows,summary_from,summary_rounds,epoch,cfg,core_before,metrics,error,_manual,is_current):
         """A failed semantic request cannot veto the due thirty-round cut."""
+        from summary_fallback import LOSSY_FALLBACK_ENABLED
+        if not LOSSY_FALLBACK_ENABLED:raise RuntimeError('semantic_summary_lossy_fallback_disabled')
         from summary_fallback import context,product
         from memory_operation_audit import Audit
         data=product(rows)
@@ -1098,6 +1103,7 @@ class Reflection:
         now=time.time()
         scope,rows,summary_from=self._select_due_job(now,summary_rounds,_manual)
         job='summary'
+        from summary_fallback import LOSSY_FALLBACK_ENABLED
         deadline=None
         if scope:
             from memory_policy import COMPRESSION_DEADLINE_SECONDS
@@ -1109,7 +1115,7 @@ class Reflection:
             admission_epoch=self.epoch()
             async def admitted():
                 try:
-                    async with admission(deadline=deadline):
+                    async with admission(deadline=deadline if LOSSY_FALLBACK_ENABLED else None):
                         if self.closed or not is_current() or self.epoch()!=admission_epoch:
                             return {'ok':False,'reason':'stale_configuration'}
                         continuation=self.retry(_inline=True,_manual=_manual)
@@ -1132,10 +1138,10 @@ class Reflection:
             self._active_summary={'scope':scope,'job':job,'through_round_id':rows[-1][0] if rows else None}
             with auxiliary_scope(provider,'small_summary',scope=scope):
                 token=event_var.set(None)
-                operation_audit=None;audit_committed=False;ctx=None
+                operation_audit=None;audit_committed=False;ctx=None;failure_phase='prepare'
                 try:
                     if self.closed or not is_current() or self.epoch()!=epoch:return {'ok':False,'reason':'stale_configuration'}
-                    if deadline is not None and time.time()>=deadline:raise RuntimeError('semantic_summary_deadline_exceeded')
+                    if LOSSY_FALLBACK_ENABLED and deadline is not None and time.time()>=deadline:raise RuntimeError('semantic_summary_deadline_exceeded')
                     if not callable(getattr(provider,'text_chat_stream',None)):
                         raise RuntimeError('semantic_summary_provider_unavailable')
                     ctx=self._build_summary_request(scope,rows,cfg,insight_enabled)
@@ -1180,13 +1186,15 @@ class Reflection:
                     from summary_response import SummaryResponseSlot,summary_request_digest,summary_model_output
                     digest=summary_request_digest(request,provider,epoch,job,{'scope':scope,'throughRound':rows[-1][0] if rows else None,'sourceDependency':ctx['previous_dependency'],'materialsSha':hashlib.sha256(model_json(ctx['materials']).encode()).hexdigest(),'journalProof':ctx['journal_proof'],'discardStamp':ctx['discard_stamp'],'learningEpoch':ctx['learning_epoch']})
                     from summary_fallback import NORMAL_TIMEOUT_SECONDS
-                    async with asyncio.timeout(min(NORMAL_TIMEOUT_SECONDS,max(0,deadline-time.time()))):
+                    failure_phase='request'
+                    async with asyncio.timeout(min(NORMAL_TIMEOUT_SECONDS,max(0,deadline-time.time())) if LOSSY_FALLBACK_ENABLED else NORMAL_TIMEOUT_SECONDS):
                         slot=SummaryResponseSlot(self.db,scope,attempts,epoch,digest)
                         def request_starting():
                             slot.dispatch();starting()
                         result=await summary_model_output(provider,request,live,metrics,1500,decoded,request_starting,slot.save,slot.recover(),slot.record_validation)
                         if result is None:return {'ok':False,'reason':'stale_configuration'}
                         response,data,text=result
+                    failure_phase='commit'
                     available_before={r[0] for r in self.db.execute("SELECT id FROM memory_reconstruction_checkpoints WHERE state='available'")}
                     checkpoint_id=None
                     with self.db:
@@ -1205,6 +1213,8 @@ class Reflection:
                         self.db.execute('DELETE FROM memory_reflection_retry WHERE scope=?',(scope,))
                         operation_audit.persist(self.db,'committed','transaction_committed',checkpoint_id=checkpoint_id,summary_id=identifier)
                     audit_committed=True
+                    metrics.pop('lastSummaryFailure',None)
+                    failure_phase='retirement'
                     if discarded:
                         print('FISHBOT_SEMANTIC_MATERIAL_RECOVERY '+model_json({
                             'scope':scope,'checkpointId':checkpoint_id,
@@ -1220,6 +1230,7 @@ class Reflection:
                         if self.closed or not is_current():return
                     adopted('summary_committed')
                     self.checkpoint_issue(scope,0,'failure_'+job,{},resolved=True);self.db.commit()
+                    metrics['memoryHealth']={scope:self.health_snapshot(scope,summary_rounds)}
                     try:self.prune_summaries()
                     except Exception:pass
                     if _manual is not None:_manual['summary_done']=True
@@ -1240,7 +1251,10 @@ class Reflection:
                     if not self.closed:self.db.commit()
                     raise
                 except Exception as error:
+                    from summary_response import summary_failure
+                    failure=summary_failure(error,failure_phase)
                     if operation_audit and not audit_committed and not self.closed:
+                        operation_audit.counts['failure']=failure
                         operation_audit.persist(self.db,'rolled_back','request_failed' if operation_audit.decode_status=='not_received' else 'transaction_failed',details=self.epoch()==epoch)
                     record_discarded(type(error).__name__)
                     metrics['summaryFailures']=metrics.get('summaryFailures',0)+1
@@ -1251,10 +1265,12 @@ class Reflection:
                     # dependencies. Collapsing those to RuntimeError incorrectly
                     # sent a concurrent edit down the lossy fallback path.
                     reason=str(error) if re.fullmatch(r'(?:semantic_|summary_)[a-z0-9_]+',str(error)) else type(error).__name__
-                    self.checkpoint_issue(scope,0,'failure_'+job,{'type':type(error).__name__,'reason':reason,'through_round_id':rows[-1][0] if rows else None,'automatic_recovery':'persisted_backoff',
-                        'raise_site':{'module':Path(frame.filename).name,'line':frame.lineno,'symbol':frame.name} if frame else None});self.db.commit()
+                    detail={**failure,'scope':scope,'reason':reason,'through_round_id':rows[-1][0] if rows else None,'automatic_recovery':'persisted_backoff',
+                        'historyRetained':not audit_committed,'lossyFallbackEnabled':LOSSY_FALLBACK_ENABLED,
+                        'raise_site':{'module':Path(frame.filename).name,'line':frame.lineno,'symbol':frame.name} if frame else None}
+                    self.checkpoint_issue(scope,0,'failure_'+job,detail);self.db.commit()
                     stale_snapshot=reason in ('semantic_cognition_snapshot_changed','semantic_product_snapshot_changed','semantic_agreement_snapshot_changed','semantic_core_note_snapshot_changed','semantic_batch_material_changed','semantic_discard_material_changed','semantic_journal_snapshot_changed','summary_checkpoint_stale','summary_prior_products_changed')
-                    if not audit_committed and not stale_snapshot and not self.closed and is_current() and self.epoch()==epoch:
+                    if LOSSY_FALLBACK_ENABLED and not audit_committed and not stale_snapshot and not self.closed and is_current() and self.epoch()==epoch:
                         try:
                             if await self._degraded_checkpoint(scope,rows,summary_from,summary_rounds,epoch,cfg,core_before,metrics,error,_manual,is_current):
                                 return {'ok':True,'reason':'degraded_checkpoint','lossy':True}
@@ -1264,7 +1280,13 @@ class Reflection:
                             # transaction; never turn a failed commit into success.
                             self.checkpoint_issue(scope,0,'compression_degradation_failed',{'type':type(fallback_error).__name__,'reason':str(fallback_error)[:160] if str(fallback_error).startswith(('semantic_','summary_')) else type(fallback_error).__name__})
                             self.db.execute('UPDATE memory_reflection_retry SET next_at=? WHERE scope=?',(time.time()+60,scope));self.db.commit()
-                    if _manual is not None:return {'ok':False,'reason':reason}
+                    if not self.closed and is_current() and self.epoch()==epoch:
+                        retry_at=time.time()+min(60*attempts,600)
+                        self.db.execute('UPDATE memory_reflection_retry SET next_at=? WHERE scope=? AND attempts=?',(retry_at,scope,attempts));self.db.commit()
+                        metrics['lastSummaryFailure']={**detail,'at':time.time(),'retryAt':retry_at}
+                        metrics['memoryHealth']={scope:self.health_snapshot(scope,summary_rounds)}
+                        print('FISHBOT_COMPRESSION_FAILURE '+model_json(metrics['lastSummaryFailure']),flush=True)
+                    return {'ok':False,'reason':reason,'failure':detail}
                 finally:
                     if operation_audit and not audit_committed and not self.closed and not self.db.execute('SELECT 1 FROM memory_operation_audits WHERE id=?',(operation_audit.id,)).fetchone():
                         operation_audit.persist(self.db,'discarded','stale_configuration',details=False)
