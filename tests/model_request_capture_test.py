@@ -1,10 +1,27 @@
-import asyncio,contextvars,json,sys,tempfile,time,unittest
+import asyncio,contextvars,json,os,sys,tempfile,time,unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'adapters/astrbot'))
 import httpx,model_request_capture as capture
 class Tests(unittest.IsolatedAsyncioTestCase):
+ async def test_opt_in_stream_is_visible_before_finish_and_pruned_with_its_owner(self):
+  with tempfile.TemporaryDirectory() as temp:
+   folder=Path(temp)/'model-request-captures'/('d'*24);folder.mkdir(parents=True)
+   path=folder/'0.response.json';stream=folder/'0.stream.sse'
+   c=capture.Capture(path,stream_output=True)
+   data=('data: '+json.dumps({'choices':[{'delta':{'content':'实际正文','reasoning_content':'思考'},'finish_reason':None}]},ensure_ascii=False)+'\n\n').encode()
+   split=data.index('实'.encode())+1
+   c.feed(data[:split]);self.assertEqual(stream.read_bytes(),data[:split]);self.assertFalse(path.exists())
+   c.feed(data[split:]);self.assertEqual(stream.read_bytes(),data)
+   c.finish(False);self.assertIsNone(c.output)
+   row=json.loads(path.read_text());self.assertFalse(row['complete']);self.assertFalse(row['truncated']);self.assertEqual(row['capturedBytes'],len(data))
+   c.feed(b'late');c.finish(True);self.assertEqual(stream.read_bytes(),data)
+   quiet=capture.Capture(folder/'1.response.json');quiet.feed(data);quiet.finish(True)
+   self.assertFalse((folder/'1.stream.sse').exists())
+   for file in folder.iterdir():os.utime(file,(1,1))
+   capture.prune_captures(Path(temp),now=90000);self.assertFalse(folder.exists())
+
  async def test_capture_is_owned_bounded_private_and_does_not_change_bytes(self):
   with tempfile.TemporaryDirectory() as temp:
    root=Path(temp);cv=contextvars.ContextVar('event',default=None)

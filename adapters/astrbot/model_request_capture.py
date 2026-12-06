@@ -23,7 +23,7 @@ def prune_captures(root,now=None):
     for session in folder.iterdir():
         if not re.fullmatch(r'[a-f0-9]{24}',session.name) or session.is_symlink() or not session.is_dir():continue
         entries=list(session.iterdir())
-        if not entries or any(p.is_symlink() or not p.is_file() or not re.fullmatch(r'[0-7]\.(request|response)\.json',p.name) for p in entries):continue
+        if not entries or any(p.is_symlink() or not p.is_file() or not re.fullmatch(r'[0-7]\.(?:(?:request|response)\.json|stream\.sse)',p.name) for p in entries):continue
         if max(p.stat().st_mtime for p in entries)>=now-86400:continue
         for item in entries:item.unlink()
         try:session.rmdir()
@@ -116,15 +116,31 @@ def begin(request):
                 **identity,
                 'body':body})
             except FileExistsError:continue
-            return Capture(folder/(str(index)+'.response.json'))
+            return Capture(folder/(str(index)+'.response.json'),stream_output=cfg.get('streamOutput') is True)
     except Exception:
         LOG.warning('Model request capture unavailable; request unchanged')
     return None
 
 class Capture:
-    def __init__(self,path):self.path=path;self.raw=bytearray();self.done=False;self.status=None
+    def __init__(self,path,*,stream_output=False):
+        self.path=path;self.raw=bytearray();self.done=False;self.status=None;self.truncated=False;self.output=None
+        # Explicit operator lease only. Observe the original body live without
+        # parsing/repacking the provider stream or feeding it back to the model.
+        if stream_output:
+            try:
+                fd=os.open(path.with_name(path.name.replace('.response.json','.stream.sse')),os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+                self.output=os.fdopen(fd,'wb',buffering=0)
+            except OSError:LOG.warning('Model stream capture unavailable; response unchanged')
     def feed(self,data):
-        if len(self.raw)+len(data)<=1024*1024:self.raw.extend(data)
+        if self.done:return
+        if self.truncated or len(self.raw)+len(data)>1024*1024:
+            self.truncated=True;return
+        self.raw.extend(data)
+        if self.output:
+            try:self.output.write(data)
+            except OSError:
+                self.output.close();self.output=None
+                LOG.warning('Model stream capture interrupted; response unchanged')
     def finish(self,complete):
         if self.done:return
         self.done=True
@@ -142,8 +158,11 @@ class Capture:
                         reason=choice.get('finish_reason')
                         if isinstance(reason,str) and re.fullmatch(r'[a-z_]{1,32}',reason) and reason not in finish_reasons:
                             finish_reasons.append(reason)
-            _private(self.path,{'at':time.time(),'status':self.status,'complete':complete,'usage':usage,'finishReasons':finish_reasons[:8]})
+            _private(self.path,{'at':time.time(),'status':self.status,'complete':complete,'usage':usage,'finishReasons':finish_reasons[:8],
+                'capturedBytes':len(self.raw),'truncated':self.truncated})
         except Exception:LOG.warning('Model response capture unavailable; response unchanged')
+        finally:
+            if self.output:self.output.close();self.output=None
 
 class CaptureStream(httpx.AsyncByteStream):
     def __init__(self,stream,capture):self.stream=stream;self.capture=capture

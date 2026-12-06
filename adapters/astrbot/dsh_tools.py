@@ -58,6 +58,7 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
     vision_enabled='image_analysis' in bridge.get('capabilities',[])
     class Delegate(FunctionTool):
         hosted_effect=False
+        hosted_work_lifetime=True
         @property
         def hosted_final_text(self):return True
         async def call(self,context,goal,background='',constraints=None,image=None,continue_task=None):
@@ -117,7 +118,7 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
                 payload.pop('input')
                 payload['completion']={'id':_completion['id'],'owner':_completion['owner']}
             final=None
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=150),trust_env=False) as client,budget_scope(control) as budget:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=150 if image is not None else None),trust_env=False) as client,budget_scope(control) as budget:
                 async with client.post(bridge['url'],json=payload,headers={'Authorization':'Bearer '+bridge['token']},allow_redirects=False) as response:
                     if response.status!=200:raise ValueError('dsh_delegation_failed')
                     async for line in response.content:

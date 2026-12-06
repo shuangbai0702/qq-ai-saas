@@ -94,7 +94,7 @@ function finalText(text){
  * discovery/authorize/execute are supplied by the host's existing authority.
  * No new durable task, budget, notification or receipt ledger is created here.
  */
-export async function delegateLocal(kernel,host,input,{resumeSessionId,completion,followup,signal,timeoutMs=30000}={}){
+export async function delegateLocal(kernel,host,input,{resumeSessionId,completion,followup,signal}={}){
  if(!host?.identity?.tenantId||!host.identity.botId||!host.identity.workId||!host.identity.scope)throw Error('Trusted Work identity required');
  const {validateJsonSchemaValue,assertSupportedJsonSchema}=await kernel.native.load('dsh-tools');
  if(!(completion&&resumeSessionId)&&(validateJsonSchemaValue(delegateSchema.parameters,input).length||!input.goal?.trim()))throw Error('Invalid delegation input');
@@ -149,12 +149,11 @@ export async function delegateLocal(kernel,host,input,{resumeSessionId,completio
  if(kernel.owners.has(sessionId))throw Error('Delegation already running');
  kernel.owners.set(sessionId,host);
  let handle;try{handle=resumeSessionId?await kernel.ctx.agents.resume({...options,resumeSessionId}):await kernel.ctx.agents.create({...options,sessionId});}catch(e){kernel.owners.delete(sessionId);throw e;}
- const {agent}=handle;let timer;
+ const {agent}=handle;
  const cancel=()=>agent.cancel({kind:'user'});
  try{
   if(signal?.aborted)throw signal.reason||Error('Cancelled');
   signal?.addEventListener('abort',cancel,{once:true});
-  timer=setTimeout(()=>agent.cancel({kind:'hook',reason:'delegation timeout'}),timeoutMs);
   if(resumeSessionId&&!followup&&!completion){
    const events=agent.session.snapshotEvents(),next=events.findIndex(e=>e.type==='user/message'&&e.data.id?.startsWith('fishbot-followup-'));
    if(next>=0){await host.assertCurrent();return parseFinal({session:{snapshotEvents:()=>events.slice(0,next)}});}
@@ -190,7 +189,7 @@ export async function delegateLocal(kernel,host,input,{resumeSessionId,completio
   const final=parseFinal(agent);
   // Production reliable wake-up is intentionally NOT simulated by an in-memory callback.
   return unavailable.length?final+'\n部分工具合同不可用，相关内容未能核实。':final;
- }finally{clearTimeout(timer);signal?.removeEventListener('abort',cancel);try{await handle.dispose();}finally{kernel.owners.delete(sessionId);}}
+ }finally{signal?.removeEventListener('abort',cancel);try{await handle.dispose();}finally{kernel.owners.delete(sessionId);}}
 }
 
 export function sessionIdentity(identity){if(!identity.delegationId)throw Error('Host delegation identity required');return 'fishbot-'+createHash('sha256').update(JSON.stringify([identity.tenantId,identity.botId,identity.workId,identity.scope,identity.delegationId])).digest('hex');}

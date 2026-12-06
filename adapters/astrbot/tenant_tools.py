@@ -106,6 +106,25 @@ def _install_tool_catalog(active):
         finally:
             await iterator.aclose()
     ToolLoopAgentRunner._handle_function_tools=handle_tools
+    # Delegation ends with its owning Work, not the SDK's ordinary 120s tool
+    # deadline. Clone only this call's wrapper: parallel tools keep their own
+    # deadlines, and image preprocessing retains its bounded wait.
+    from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
+    execute_local=FunctionToolExecutor._execute_local.__func__
+    @classmethod
+    @wraps(execute_local)
+    async def local(cls,tool,run_context,*,tool_call_timeout=None,**arguments):
+        event=getattr(run_context.context,'event',None)
+        if event is not None and active(event) and getattr(tool,'hosted_work_lifetime',False) and arguments.get('image') is None:
+            import copy
+            run_context=copy.copy(run_context)
+            run_context.tool_call_timeout=None
+            tool_call_timeout=None
+        iterator=execute_local(cls,tool,run_context,tool_call_timeout=tool_call_timeout,**arguments)
+        try:
+            async for result in iterator:yield result
+        finally:await iterator.aclose()
+    FunctionToolExecutor._execute_local=local
 
 def install(members):
     if getattr(install,'installed',False):return
