@@ -86,22 +86,25 @@ class PausedCheckpoint(unittest.IsolatedAsyncioTestCase):
             await self.store.reflection._degraded_checkpoint(None,None,None,None,None,None,None,None,None,None,None)
         self.assertEqual(self.snapshot(),before)
 
-    async def test_whole_model_deadline_preserves_history_and_does_not_restart_wait(self):
-        self.populate(30);before=self.snapshot();calls=[];closed=[]
+    async def test_model_has_no_total_deadline_and_owned_cancel_releases_history(self):
+        self.populate(30);before=self.snapshot();calls=[];closed=[];entered=asyncio.Event()
         async def stream(**request):
             calls.append('stream')
             try:
-                await asyncio.Event().wait()
+                entered.set();await asyncio.Event().wait()
                 yield NS(is_chunk=False)
             finally:closed.append(True)
         async def chat(**request):
-            calls.append('retry');raise AssertionError('The model phase deadline must not restart')
+            calls.append('retry');raise AssertionError('Cancellation must not start a retry')
         r=self.store.reflection
         r.binding=(self.cfg,NS(text_chat_stream=stream,text_chat=chat),lambda:True,self.metrics,contextvars.ContextVar('phase_deadline',default=None))
-        with patch('model_cache.SUMMARY_REQUEST_TIMEOUT_SECONDS',.05):
-            self.assertTrue(r.retry());result=await asyncio.wait_for(r.task,2)
+        timeout=asyncio.timeout
+        with patch('memory_reflection.asyncio.timeout',wraps=timeout) as deadline:
+            self.assertTrue(r.retry());await asyncio.wait_for(entered.wait(),2)
+            self.assertIsNone(deadline.call_args.args[0]);self.assertFalse(r.task.done())
+            r.task.cancel()
+            with self.assertRaises(asyncio.CancelledError):await r.task
         self.assertEqual(calls,['stream']);self.assertEqual(closed,[True])
-        self.assertEqual(result['failure']['category'],'timeout');self.assertTrue(result['failure']['historyRetained'])
         self.assertEqual(self.snapshot(),before);self.assertIsNone(self.store.model_writer.owner)
         self.assertFalse(self.store.compression_active)
 

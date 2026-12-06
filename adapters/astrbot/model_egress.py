@@ -52,11 +52,13 @@ class GuardedTransport(httpx.AsyncHTTPTransport):
         request.headers['Accept-Encoding']='identity'
         wire=transport_started()
         if wire and wire['attempt']['phase'] in ('small_summary','big_merge'):
-            from model_cache import SUMMARY_REQUEST_TIMEOUT_SECONDS
+            from model_cache import SUMMARY_READ_IDLE_SECONDS
             # Per-request extension only; never mutate a shared provider/client
             # while foreground and other bots are using it.
             limits=dict(request.extensions.get('timeout') or {})
-            limits['read']=SUMMARY_REQUEST_TIMEOUT_SECONDS
+            # Socket inactivity only; a continuously streaming compression has
+            # no independent total runtime deadline.
+            limits['read']=SUMMARY_READ_IDLE_SECONDS
             request.extensions['timeout']=limits
             from model_cache import record_diagnostic
             record_diagnostic(wire['attempt'].get('lease'),{'kind':'summary_timeout_budget','phase':wire['attempt']['phase'],'attemptId':wire['attempt'].get('attemptId'),

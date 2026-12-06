@@ -111,19 +111,18 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('system_prompt',request)
                 self.assertEqual(metrics['summaryRequests'],2)
 
-    async def test_read_deadline_closes_stream_before_fallback(self):
-        from unittest.mock import patch
+    async def test_network_idle_timeout_closes_stream_before_fallback(self):
+        from httpx import ReadTimeout
         calls=[];closed=[]
         async def stream(**kw):
             calls.append('stream')
             try:
-                await asyncio.Event().wait()
+                raise ReadTimeout('network read idle')
                 yield
             finally:closed.append(True)
         async def chat(**kw):
             self.assertEqual(closed,[True]);calls.append('chat');return valid()
-        with patch('summary_response.SUMMARY_REQUEST_TIMEOUT_SECONDS',.01):
-            result=await summary_model_output(NS(text_chat_stream=stream,text_chat=chat),{},lambda:True,{},800)
+        result=await summary_model_output(NS(text_chat_stream=stream,text_chat=chat),{},lambda:True,{},800)
         self.assertEqual(result[2],'complete');self.assertEqual(calls,['stream','chat'])
 
     async def test_invalid_nonstream_result_does_not_start_third_request(self):

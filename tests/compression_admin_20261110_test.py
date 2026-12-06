@@ -84,7 +84,7 @@ class CompressionAdmin(unittest.IsolatedAsyncioTestCase):
         status=manage(self.store,self.data,self.care)
         self.assertEqual(status['state'],'failed');self.assertEqual(status['reason'],'completion_unconfirmed')
 
-    async def test_admin_task_inherits_budget_and_caller_restores_previous_context(self):
+    async def test_admin_task_does_not_borrow_decision_budget_and_caller_keeps_context(self):
         observed=[]
         async def run():
             await self.gate.wait();observed.append(autonomy.decision_token_limit.get())
@@ -100,7 +100,7 @@ class CompressionAdmin(unittest.IsolatedAsyncioTestCase):
             async def other():return autonomy.decision_token_limit.get()
             self.assertEqual(await asyncio.create_task(other()),2048)
             self.gate.set();await self.reflection.task
-            self.assertEqual(observed,[16384]);self.assertEqual(autonomy.decision_token_limit.get(),2048)
+            self.assertEqual(observed,[None]);self.assertEqual(autonomy.decision_token_limit.get(),2048)
         finally:autonomy.decision_token_limit.reset(token)
         self.assertIsNone(autonomy.decision_token_limit.get())
 
@@ -111,7 +111,7 @@ class CompressionAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status['state'],'failed');self.assertEqual(status['reason'],'RuntimeError')
         self.assertIsNone(autonomy.decision_token_limit.get())
 
-    async def test_real_sdk_wire_uses_admin_budget_without_mutating_provider(self):
+    async def test_real_sdk_wire_reuses_provider_budget_without_an_admin_cap(self):
         import json,os,tempfile
         from unittest.mock import patch
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'references/astrbot'))
@@ -139,16 +139,20 @@ class CompressionAdmin(unittest.IsolatedAsyncioTestCase):
             self.reflection.force_compress_once=start
             try:
                 manage(self.store,self.data,self.care);await self.reflection.task
-                self.assertEqual(wire[-1]['max_tokens'],16384)
+                self.assertEqual(wire[-1]['max_tokens'],8192)
                 self.assertEqual(provider.provider_config['custom_extra_body'],{'max_tokens':8192})
                 await provider.text_chat(prompt='ordinary automatic request',contexts=[],func_tool=None)
                 self.assertEqual(wire[-1]['max_tokens'],8192)
                 provider.provider_config['custom_extra_body']={'max_completion_tokens':8192}
                 second={**self.data,'requestId':'22222222-2222-4222-8222-222222222222'}
                 manage(self.store,second,self.care);await self.reflection.task
-                self.assertEqual(wire[-1]['max_completion_tokens'],16384);self.assertNotIn('max_tokens',wire[-1])
+                self.assertEqual(wire[-1]['max_completion_tokens'],8192);self.assertNotIn('max_tokens',wire[-1])
                 self.assertEqual(provider.provider_config['custom_extra_body'],{'max_completion_tokens':8192})
-                self.assertIsNone(autonomy.decision_token_limit.get());self.assertEqual(len(wire),3)
+                provider.provider_config['custom_extra_body']={}
+                third={**self.data,'requestId':'33333333-3333-4333-8333-333333333333'}
+                manage(self.store,third,self.care);await self.reflection.task
+                self.assertNotIn('max_tokens',wire[-1]);self.assertNotIn('max_completion_tokens',wire[-1])
+                self.assertIsNone(autonomy.decision_token_limit.get());self.assertEqual(len(wire),4)
             finally:
                 await provider.client.close();runtime['close']();ProviderOpenAIOfficial._create_http_client=original
 

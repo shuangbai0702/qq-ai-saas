@@ -6,9 +6,6 @@ derives administrator from the authenticated session, never a browser field.
 import re
 import time
 
-ADMIN_COMPRESSION_OUTPUT_TOKENS=16384
-
-
 def refresh_completion(store,job):
     if job.get('state')!='pending_cleanup':return
     value=job.get('result') or {}
@@ -51,11 +48,14 @@ def manage(store,data,care):
     for key in finished[:-31]:jobs.pop(key,None)
     reflection=store.reflection
     from autonomy import decision_token_limit
-    limit_token=decision_token_limit.set(ADMIN_COMPRESSION_OUTPUT_TOKENS)
+    # Maintenance is not a small autonomous decision. Isolate its task from a
+    # borrowed decision budget and use the same provider settings as automatic
+    # compression; an extra cap can consume all output in reasoning alone.
+    limit_token=decision_token_limit.set(None)
     failure=None
     try:
-        # create_task inside force_compress_once inherits this request budget;
-        # the API caller and unrelated foreground tasks keep their own context.
+        # create_task inherits the isolated context; the API caller and
+        # unrelated foreground tasks keep their own decision budgets.
         result=reflection.force_compress_once(scope,allow_partial=data['allowPartial'],administrator=administrator,request_id=request_id,discard_unavailable=data.get('discardUnavailable',False))
     except Exception as error:
         failure=type(error).__name__
