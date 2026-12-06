@@ -165,7 +165,7 @@ class SemanticSummary(unittest.IsolatedAsyncioTestCase):
    try:await asyncio.Event().wait()
    finally:released.set()
   self.record();self.chat=hung
-  with patch('summary_fallback.NORMAL_TIMEOUT_SECONDS',.05):await asyncio.wait_for(self.run_summary(),2)
+  with patch('model_cache.SUMMARY_REQUEST_TIMEOUT_SECONDS',.05):await asyncio.wait_for(self.run_summary(),2)
   self.assertTrue(entered.is_set());self.assertTrue(released.is_set())
   self.assertEqual(self.checkpoint()[1],30)
   self.assertEqual(self.metrics['summaryDegradedCheckpoints'],1)

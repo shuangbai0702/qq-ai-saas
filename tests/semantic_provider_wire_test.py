@@ -94,6 +94,10 @@ class SemanticProviderWire(unittest.IsolatedAsyncioTestCase):
                        'choices':[{'index':0,'delta':{'role':'assistant','content':content},'finish_reason':None}]}
                 terminal={'id':'semantic-wire-fixture','object':'chat.completion.chunk','created':1,'model':'fixture',
                           'choices':[{'index':0,'delta':{},'finish_reason':finish}]}
+                if self.mode=='observe_deltas':
+                    chunks=[{**chunk,'choices':[{'index':0,'delta':delta,'finish_reason':None}]} for delta in
+                            ({'reasoning_content':'推理一'},{'reasoning_content':'推理二'},{'content':content})]
+                    return httpx.Response(200,headers={'content-type':'text/event-stream'},content=''.join('data: '+json.dumps(value)+'\n\n' for value in [*chunks,terminal])+'data: [DONE]\n\n')
                 return httpx.Response(200,headers={'content-type':'text/event-stream'},content='data: '+json.dumps(chunk)+'\n\ndata: '+json.dumps(terminal)+'\n\ndata: [DONE]\n\n')
             return httpx.Response(200, json={
                 'id':'semantic-wire-fixture','model':'fixture',
@@ -117,6 +121,29 @@ class SemanticProviderWire(unittest.IsolatedAsyncioTestCase):
             result = finish_semantic_batches(self.store, self.cfg, scope)
             self.callbacks.append((scope, result))
         self.store.reflection.checkpoint_callback = checkpoint
+
+    async def test_actual_sdk_deltas_distinguish_partial_body_and_reasoning(self):
+        from contextlib import aclosing
+        from types import SimpleNamespace as NS
+        import model_cache as cache
+        self.mode='observe_deltas';records=[];chunks=0
+        event=NS(get_extra=lambda key,default=None:None)
+        with cache.auxiliary_scope(self.provider,'small_summary'),patch.object(cache,'record_diagnostic',side_effect=lambda _,row:records.append(row)):
+            token=cache.begin_attempt(event,self.provider)
+            try:
+                async with aclosing(self.provider.text_chat_stream(prompt='fixture',contexts=[],func_tool=None)) as responses:
+                    async for response in responses:
+                        self.assertTrue(response.is_chunk)
+                        cache.observe_stream_chunk(response);chunks+=1
+                        if chunks==3:break
+                cache.finish_attempt('canceled',reason='cancelled')
+            finally:cache.reset_attempt(token)
+        result=records[-1]
+        self.assertEqual(result['contentChars'],len(json.dumps({'summary':SUMMARY},ensure_ascii=False)))
+        self.assertEqual(result['reasoningChars'],6);self.assertTrue(result['partialOutputReported'])
+        self.assertNotIn('outputTokens',result);self.assertNotIn('推理一',json.dumps(records,ensure_ascii=False))
+        self.assertEqual(len(self.requests),1)
+        self.assertNotIn('max_tokens',self.requests[0]);self.assertNotIn('max_completion_tokens',self.requests[0])
 
     async def test_network_failure_is_two_bounded_sdk_requests_with_same_material(self):
         from summary_response import summary_model_output

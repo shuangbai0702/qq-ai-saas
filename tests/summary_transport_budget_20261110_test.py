@@ -9,6 +9,7 @@ from model_cache import SUMMARY_REQUEST_TIMEOUT_SECONDS
 
 class Budget(unittest.IsolatedAsyncioTestCase):
  async def test_background_read_deadline_does_not_change_other_requests(self):
+  self.assertEqual(SUMMARY_REQUEST_TIMEOUT_SECONDS,300)
   captured=[]
   async def send(_,request):
    captured.append(dict(request.extensions['timeout']))

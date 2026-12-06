@@ -122,7 +122,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             finally:closed.append(True)
         async def chat(**kw):
             self.assertEqual(closed,[True]);calls.append('chat');return valid()
-        with patch('summary_response.SUMMARY_REQUEST_TIMEOUT_SECONDS',-4.99):
+        with patch('summary_response.SUMMARY_REQUEST_TIMEOUT_SECONDS',.01):
             result=await summary_model_output(NS(text_chat_stream=stream,text_chat=chat),{},lambda:True,{},800)
         self.assertEqual(result[2],'complete');self.assertEqual(calls,['stream','chat'])
 

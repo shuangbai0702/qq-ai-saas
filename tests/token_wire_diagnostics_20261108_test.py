@@ -11,6 +11,26 @@ import model_request_capture as capture
 
 
 class WireDiagnosticsTests(unittest.TestCase):
+    def test_incomplete_summary_measures_content_and_reasoning_without_retaining_them(self):
+        provider=NS();lease={'tenantId':'stream-test','botId':'one','root':'unused'}
+        event=NS(get_extra=lambda key,default=None:lease if key=='_hosted_lease' else default)
+        rows=[]
+        with patch.object(m,'record_diagnostic',side_effect=lambda _,row:rows.append(row)):
+            for phase in ('small_summary','foreground'):
+                with m.auxiliary_scope(provider,phase):
+                    token=m.begin_attempt(event,provider)
+                    try:
+                        m.observe_stream_chunk(NS(is_chunk=True,completion_text='正文',reasoning_content=None))
+                        m.observe_stream_chunk(NS(is_chunk=True,completion_text='后文',reasoning_content='内部思考'))
+                        m.finish_attempt('canceled',reason='cancelled')
+                        result=next(row for row in reversed(rows) if row['kind']=='request_result')
+                        if phase=='small_summary':
+                            self.assertEqual((result['contentChars'],result['reasoningChars']),(4,4))
+                            self.assertTrue(result['partialOutputReported']);self.assertNotIn('outputTokens',result)
+                        else:self.assertNotIn('partialOutputReported',result)
+                        self.assertNotIn('正文',json.dumps(rows));self.assertNotIn('内部思考',json.dumps(rows))
+                    finally:m.reset_attempt(token)
+
     def test_endpoint_hash_uses_actual_target_without_credentials_and_isolates_baselines(self):
         lease={'tenantId':'endpoint-test','botId':'bot','root':'unused'}
         event=NS(get_extra=lambda key,default=None:lease if key=='_hosted_lease' else NS(scope='shared',event_id='w') if key=='_hosted_pipeline' else default)

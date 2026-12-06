@@ -1185,9 +1185,9 @@ class Reflection:
                     request=dict(prompt=memory_json(prompt),system_prompt=system,contexts=[],func_tool=None,request_max_retries=0,**({'image_urls':ctx['summary_images']} if ctx['summary_images'] else {}))
                     from summary_response import SummaryResponseSlot,summary_request_digest,summary_model_output
                     digest=summary_request_digest(request,provider,epoch,job,{'scope':scope,'throughRound':rows[-1][0] if rows else None,'sourceDependency':ctx['previous_dependency'],'materialsSha':hashlib.sha256(model_json(ctx['materials']).encode()).hexdigest(),'journalProof':ctx['journal_proof'],'discardStamp':ctx['discard_stamp'],'learningEpoch':ctx['learning_epoch']})
-                    from summary_fallback import NORMAL_TIMEOUT_SECONDS
+                    from model_cache import SUMMARY_REQUEST_TIMEOUT_SECONDS
                     failure_phase='request'
-                    async with asyncio.timeout(min(NORMAL_TIMEOUT_SECONDS,max(0,deadline-time.time())) if LOSSY_FALLBACK_ENABLED else NORMAL_TIMEOUT_SECONDS):
+                    async with asyncio.timeout(min(SUMMARY_REQUEST_TIMEOUT_SECONDS,max(0,deadline-time.time())) if LOSSY_FALLBACK_ENABLED else SUMMARY_REQUEST_TIMEOUT_SECONDS):
                         slot=SummaryResponseSlot(self.db,scope,attempts,epoch,digest)
                         def request_starting():
                             slot.dispatch();starting()

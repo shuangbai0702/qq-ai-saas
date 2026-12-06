@@ -515,7 +515,7 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
 
     async def text_stream(self,*args,**kwargs):
         journal_token=model_journal_pending.set(None)
-        from model_cache import finish_attempt,reset_attempt,first_response
+        from model_cache import finish_attempt,reset_attempt,first_response,observe_stream_chunk
         event,lease,system_store,foreground,attempt_token=resolve_provider_attempt(self)
         last_response=None;writer=None;completion_done=False;config_token=None
         try:
@@ -524,7 +524,9 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
             async with aclosing(stream(*b.args,**b.kwargs)) as responses:
                 async for response in responses:
                     first_response()
-                    if getattr(response,'is_chunk',False):continue
+                    if getattr(response,'is_chunk',False):
+                        observe_stream_chunk(response)
+                        continue
                     last_response=response
                     event=current_message_event.get()
                     if foreground:suppress_separate_reasoning(response,event)

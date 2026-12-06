@@ -5,7 +5,6 @@ normal checkpoint transaction and Journal writer still own commit/retirement.
 """
 import json
 from memory_policy import origin
-NORMAL_TIMEOUT_SECONDS=360
 # Temporarily suspended by the owner on 2026-12-06. Normal requests/retries
 # remain bounded; a failed request must not grant history retirement permission.
 LOSSY_FALLBACK_ENABLED=False

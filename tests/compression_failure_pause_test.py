@@ -1,6 +1,7 @@
 """Paused lossy policy, real SDK failures and unchanged durable history."""
-import contextvars,copy,json,sqlite3,sys,time,unittest
+import asyncio,contextvars,copy,json,sqlite3,sys,time,unittest
 from pathlib import Path
+from types import SimpleNamespace as NS
 from unittest.mock import patch
 sys.path[:0]=[str(Path(__file__).resolve().parent),str(Path(__file__).resolve().parents[1]/'adapters/astrbot')]
 import compression_catchup_20261113_test as fixture
@@ -85,6 +86,25 @@ class PausedCheckpoint(unittest.IsolatedAsyncioTestCase):
             await self.store.reflection._degraded_checkpoint(None,None,None,None,None,None,None,None,None,None,None)
         self.assertEqual(self.snapshot(),before)
 
+    async def test_whole_model_deadline_preserves_history_and_does_not_restart_wait(self):
+        self.populate(30);before=self.snapshot();calls=[];closed=[]
+        async def stream(**request):
+            calls.append('stream')
+            try:
+                await asyncio.Event().wait()
+                yield NS(is_chunk=False)
+            finally:closed.append(True)
+        async def chat(**request):
+            calls.append('retry');raise AssertionError('The model phase deadline must not restart')
+        r=self.store.reflection
+        r.binding=(self.cfg,NS(text_chat_stream=stream,text_chat=chat),lambda:True,self.metrics,contextvars.ContextVar('phase_deadline',default=None))
+        with patch('model_cache.SUMMARY_REQUEST_TIMEOUT_SECONDS',.05):
+            self.assertTrue(r.retry());result=await asyncio.wait_for(r.task,2)
+        self.assertEqual(calls,['stream']);self.assertEqual(closed,[True])
+        self.assertEqual(result['failure']['category'],'timeout');self.assertTrue(result['failure']['historyRetained'])
+        self.assertEqual(self.snapshot(),before);self.assertIsNone(self.store.model_writer.owner)
+        self.assertFalse(self.store.compression_active)
+
 
 class FailureAttribution(unittest.TestCase):
     def test_transport_validation_and_local_failures_are_kept_separate(self):
@@ -98,6 +118,7 @@ class FailureAttribution(unittest.TestCase):
         cases=[(SummaryValidationError('invalid_summary_json',stage='json'),'format'),
                (SummaryValidationError('summary_output_truncated_material_retained',stage='transport'),'upstream'),
                (RuntimeError('incomplete_model_stream'),'upstream'),
+               (TimeoutError(),'timeout'),
                (RuntimeError('private provider failure'),'unknown'),
                (SummaryPersistenceError('summary_response_persistence_failed'),'internal'),
                (sqlite3.OperationalError('private database'),'internal')]

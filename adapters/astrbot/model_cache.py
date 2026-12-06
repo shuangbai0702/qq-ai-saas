@@ -21,9 +21,9 @@ _wire_signatures=OrderedDict()
 _decision_prefixes=OrderedDict()
 _system_contracts={}
 _auxiliary=ContextVar('fishbot_auxiliary_diagnostic',default=None)
-# Background checkpoint extraction has a separate bounded read budget. This
-# does not extend foreground/presence deadlines or enable SDK retries.
-SUMMARY_REQUEST_TIMEOUT_SECONDS=180
+# Checkpoint reads and their whole model phase (including an immediate retry)
+# share the owner's five-minute ceiling. Other request deadlines are unchanged.
+SUMMARY_REQUEST_TIMEOUT_SECONDS=300
 _diagnostic_lock=Lock()
 
 class AppendOnlyWireViolation(RuntimeError):pass
@@ -93,7 +93,7 @@ def _record_diagnostic(lease, record):
              'messageCount','prefixMessages','firstDifference','inputChars','prefixChars','unsharedChars','costStatus','journalReason',
              'parametersSha','wireIndex','resetDetail','historyChars','baseChars','wireChars','textChars','plainTextChars',
              'mediaChars','imageCount','toolsChars','toolCount','wireBytes','diagnosticDetail','systemContractStatus',
-             'contentChars','reasoningChars','reasoningReported','finishReason','responseIdShape','appendOnlyStatus',
+             'contentChars','reasoningChars','reasoningReported','partialOutputReported','finishReason','responseIdShape','appendOnlyStatus',
              'model','httpStatus','outputLimit','adoption','wireCount','scopeHash','eventKind','senderKind','scopeKind',
              # Bounded journal-candidate evidence written by the foreground
              # boundary; without these entries the fields were silently dropped
@@ -535,6 +535,16 @@ def transport_result(wire,status,reason=None,http_status=None):
         'durationMs':round((time.monotonic()-wire['started'])*1000)})
 
 
+def observe_stream_chunk(response):
+    """Count SDK deltas for unfinished compression; retain no output text."""
+    value=_attempt.get()
+    if not value or value['ended'] or value['phase'] not in ('small_summary','big_merge') or not getattr(response,'is_chunk',False):return
+    value.setdefault('streamContentChars',0)
+    for field,key in (('completion_text','streamContentChars'),('reasoning_content','streamReasoningChars')):
+        text=getattr(response,field,None)
+        if isinstance(text,str):value[key]=value.get(key,0)+len(text)
+
+
 def finish_attempt(status,response=None,reason=None):
     value=_attempt.get()
     if not value or value['ended']:return
@@ -558,7 +568,9 @@ def finish_attempt(status,response=None,reason=None):
     record_diagnostic(value.get('lease'),{'kind':'request_result','attemptId':value['attemptId'],'phase':value['phase'],'workId':value['workId'],
         'status':status,'reason':reason,'durationMs':round((time.monotonic()-value['started'])*1000),'firstResponseMs':value.get('firstResponseMs'),'costStatus':'unknown',
         'diagnosticDetail':detail,'model':value.get('model'),'wireCount':value.get('wireIndex',0),
-        **(usage_evidence(response) if response is not None else {})})
+        **(usage_evidence(response) if response is not None else
+           {'contentChars':value['streamContentChars'],'reasoningChars':value.get('streamReasoningChars'),
+            'reasoningReported':'streamReasoningChars' in value,'partialOutputReported':True} if 'streamContentChars' in value else {})})
 
 def first_response():
     value=_attempt.get()
