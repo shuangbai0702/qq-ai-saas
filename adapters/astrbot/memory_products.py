@@ -18,6 +18,8 @@ SYSTEM='''existing_memory.products列出既有兴趣、动机与表达条目。�
 
 SYSTEM+=' 每批先审旧项再考虑新增：Persona复述、功能菜单和共同话题热度不证明真实兴趣；旧来源不可靠或已失去价值时，自主降温或删除。表达中的普通词、残句、无迁移价值条目应删除，不因仍有记录而照单保留。确无变化才省略操作，不为凑变化调整有效内容。'
 
+SYSTEM+=' interests/motives按本批原文提炼并更新对应产品；memory_operations按主键和版本直接编辑产品。同一目标的一次变化只选一个入口，未变就省略，不重复提交。'
+
 from memory_policy import version,safe
 def read(db,kind,target):return owner(kind).read_product(db,kind,target)
 

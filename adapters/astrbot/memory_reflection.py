@@ -885,7 +885,7 @@ class Reflection:
         prompt['existing_memory'],prompt['previous_summaries'],core_view,prompt['previous_commitments']=cognition_view(journal['wire'],before['memory_state'],prompt['previous_summaries'],self.core_note(),prompt['previous_commitments'])
         if insight_enabled:
             from companion_insights import SYSTEM as system
-        else:system=SYSTEM.replace('600','1500')+' 输出JSON：{"summary":"完整持续摘要","evidence":[{"event":"本批真实事件ID","who":"user或bot","quote":"该说话人12-40字必要原话片段"}],"commitments":[{"event":"本批事件ID","topic":"主题","quote":"该说话人必要原话","who":"user或bot","stage":"proposed或accepted或unknown或executed或canceled"}]}。evidence按未来价值做语义选择：只收明确影响后续判断的事实、变化、纠错、关系与约定相关原话，普通寒暄、客套、情绪问候和无需长期记住的交流一律省略，宁缺毋滥，本批没有有价值证据就省略该字段；quote必须是该说话人原文的逐字片段，不转述不拼接。commitments按语义保留真正重要且仍有效的约定和待办，不按关键词判断；提议、接受、未知、完成和取消必须区分，状态须有原文支持。'
+        else:system=SYSTEM.replace('600','1500')+' 输出JSON：{"summary":"完整持续摘要","evidence":[{"event":"本批真实事件ID","who":"user或bot","quote":"该说话人必要的逐字原话片段"}],"commitments":[{"event":"本批事件ID","topic":"主题","quote":"该说话人必要原话","who":"user或bot","stage":"proposed或accepted或unknown或executed或canceled"}]}。evidence按未来价值做语义选择：只收明确影响后续判断的事实、变化、纠错、关系与约定相关原话，普通寒暄、客套、情绪问候和无需长期记住的交流一律省略，宁缺毋滥，本批没有有价值证据就省略该字段；quote必须是该说话人原文的逐字片段，不转述不拼接。commitments按语义保留真正重要且仍有效的约定和待办，不按关键词判断；提议、接受、未知、完成和取消必须区分，状态须有原文支持。'
         system+=' '+SEMANTIC_MEMORY_SYSTEM
         if cfg.get('selfDevelopment',True):
             from agreement_state import REVIEW_SYSTEM
