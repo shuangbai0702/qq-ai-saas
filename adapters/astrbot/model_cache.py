@@ -21,8 +21,8 @@ _wire_signatures=OrderedDict()
 _decision_prefixes=OrderedDict()
 _system_contracts={}
 _auxiliary=ContextVar('fishbot_auxiliary_diagnostic',default=None)
-# Checkpoint reads and their whole model phase (including an immediate retry)
-# share the owner's five-minute ceiling. Other request deadlines are unchanged.
+# Checkpoint sockets allow five minutes without incoming data. Progressing
+# streams and their model phase have no fixed total deadline.
 SUMMARY_READ_IDLE_SECONDS=300
 _diagnostic_lock=Lock()
 
