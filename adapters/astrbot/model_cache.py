@@ -251,6 +251,24 @@ def adopted(reason='applied'):
     if value:value.update(adoption='adopted',reason=reason)
 
 
+def review_reasoning_effort(provider):
+    """Read only this review attempt's config; never mutate a shared provider."""
+    attempt=_attempt.get()
+    if not attempt or attempt.get('provider') is not provider or attempt.get('phase') not in ('private_freshness','group_freshness'):
+        return False,None
+    decision=_decision.get()
+    if decision and decision[0] is not provider:return False,None
+    lease=attempt.get('lease')
+    binding=_system_contracts.get(id(provider))
+    if binding and binding[0] is provider and isinstance(lease,dict):
+        if any(lease.get(key)!=binding[2].get(key) for key in ('tenantId','botId')):return False,None
+    config=lease.get('config') if isinstance(lease,dict) else None
+    if not isinstance(config,dict) or 'reviewReasoningEffort' not in config:return False,None
+    effort=config['reviewReasoningEffort']
+    if effort is not None and effort not in ('low','medium','high','xhigh','max'):return False,None
+    return True,effort
+
+
 def discarded(reason):
     value=_auxiliary.get()
     if value:value.update(adoption='not_adopted',reason=reason)

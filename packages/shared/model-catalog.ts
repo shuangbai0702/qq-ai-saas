@@ -1,5 +1,5 @@
 import {modelHttp} from './model-http.js';
-import {reasoningEfforts} from './model-catalog-options.js';
+import {defaultReasoningEffort,reasoningEfforts} from './model-catalog-options.js';
 import {modelBaseCandidates,normalizeModelBaseUrl} from './model-url.js';
 import type {BotConfig} from '../contracts/index.js';
 type Effort=typeof reasoningEfforts[number];
@@ -64,5 +64,7 @@ export async function validateModelSelection(config:BotConfig,key:string,raw=con
  if(!result.ok||!('baseUrl'in result))fail('无法获取该 API Key 的模型列表，请刷新模型列表后重试');
  const available=new Set(result.models.map(row=>row.id));
  if(models.some(id=>!available.has(id)))fail('所选模型不在该 API Key 返回的模型列表中，请刷新后重新选择');
+ // Reuse this exact credential's catalogue; no extra inference or discovery.
+ config.reviewReasoningEffort=defaultReasoningEffort(result.models.find(row=>row.id===(config.auxiliaryModel||config.model)),'review')??null;
  return 'baseUrl'in result?result.baseUrl!:fail('模型列表未返回有效接口地址');
 }

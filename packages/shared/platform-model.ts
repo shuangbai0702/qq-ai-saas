@@ -29,5 +29,5 @@ export function resolvePlatformModel(config:BotConfig, key:Buffer, bot:ModelBot)
  const origin=new URL(process.env.FISHBOT_PLATFORM_MODEL_RUNTIME_ORIGIN||process.env.APP_ORIGIN||'http://127.0.0.1:8787');
  if(origin.protocol!=='https:'&&!(origin.protocol==='http:'&&origin.hostname==='127.0.0.1'))throw new Error('平台模型运行地址无效');
  const baseUrl=origin.origin+platformModelPath;
- return {config:{...config,baseUrl,model:platformModelId,auxiliaryModel:undefined,delegationModel:undefined,summaryModel:undefined,favoriteModel:undefined,reasoningEffort:undefined,behavior:{...config.behavior,embeddingBaseUrl:'',embeddingModel:''}},apiKey:platformModelCredential(key,bot)};
+ return {config:{...config,baseUrl,model:platformModelId,auxiliaryModel:undefined,delegationModel:undefined,summaryModel:undefined,favoriteModel:undefined,reasoningEffort:undefined,reviewReasoningEffort:undefined,behavior:{...config.behavior,embeddingBaseUrl:'',embeddingModel:''}},apiKey:platformModelCredential(key,bot)};
 }

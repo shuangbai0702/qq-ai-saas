@@ -27,6 +27,20 @@ test('no model is preselected, and actual catalogue membership governs all selec
  assert.equal(modelSelectionChanged(defaultConfig,{...defaultConfig,summaryModel:'real-aux'}),true);
 });
 
+test('review effort is selected from the actual review model catalogue with no extra request',async()=>{
+ let gets=0;
+ const transport=async()=>{gets++;return Response.json({data:[{id:'main',supported_reasoning_efforts:['medium','low','high']},{id:'aux',supported_reasoning_efforts:['high','max']},{id:'unknown'}]})};
+ const config={...defaultConfig,model:'main',reasoningEffort:'medium' as const,reviewReasoningEffort:'max' as const};
+ await validateModelSelection(config,'fixture',undefined,transport);
+ assert.equal(gets,1);assert.equal(config.reasoningEffort,'medium');assert.equal(config.reviewReasoningEffort,'low');
+ const auxiliary={...config,auxiliaryModel:'aux'};
+ await validateModelSelection(auxiliary,'fixture',undefined,transport);
+ assert.equal(gets,2);assert.equal(auxiliary.reviewReasoningEffort,'high');assert.equal(auxiliary.model,'main');
+ const unknown={...config,auxiliaryModel:'unknown'};
+ await validateModelSelection(unknown,'fixture',undefined,transport);
+ assert.equal(gets,3);assert.equal(unknown.reviewReasoningEffort,null);
+});
+
 test('API enforces discovered models, keeps unconfigured QQ usable, and leaves unrelated saves local',async t=>{
  const seen:Array<{method:string;url:string;auth:string}>=[];
  const upstream=http.createServer((req,res)=>{seen.push({method:req.method!,url:req.url!,auth:req.headers.authorization||''});res.setHeader('Content-Type','application/json');res.end(JSON.stringify({data:[{id:'real-model'},{id:'real-aux'}]}))});

@@ -343,11 +343,15 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
         if not any(key in payload or key in extra_body for key in ('max_tokens','max_completion_tokens')):
             extra_body['max_tokens']=DEFAULT_OUTPUT_TOKENS
         provider_overrides(self,payload,extra_body)
-        from model_cache import auxiliary_model
+        from model_cache import auxiliary_model,review_reasoning_effort
         model=auxiliary_model(current_message_event.get(),self)
         if model is not None:
             payload['model']=model
             extra_body.pop('model',None)
+        review,effort=review_reasoning_effort(self)
+        if review:
+            payload.pop('reasoning_effort',None);extra_body.pop('reasoning_effort',None)
+            if effort is not None:extra_body['reasoning_effort']=effort
         limit=autonomy.decision_token_limit.get()
         if limit is not None:
             completion_limit='max_completion_tokens' in extra_body or 'max_completion_tokens' in payload

@@ -45,9 +45,10 @@ try{
  async function save(expected:string|undefined){
   const response=page.waitForResponse(r=>r.url().endsWith('/v1/bots/'+id+'/config')&&r.request().method()==='PUT');
   await page.getByRole('button',{name:'保存并应用',exact:true}).click();const result=await response;assert.equal(result.status(),200,await result.text());
-  const saved=await(await context.request.get(address+'/v1/bots/'+id)).json();assert.equal(saved.config.reasoningEffort,expected);
+  const saved=await(await context.request.get(address+'/v1/bots/'+id)).json();assert.equal(saved.config.reasoningEffort,expected);assert.equal(saved.config.reviewReasoningEffort,'low','review default stays independent of manual main reasoning');
   const [bot]=await x.db.query('SELECT * FROM bots WHERE id=$1',[id]);const ctx=await x.agent.context(bot);await x.agent.ai.provision(ctx);
   const runtime=JSON.parse(await readFile(path.join(ctx.root,'ai/data/cmd_config.json'),'utf8'));providers.push({expected,config:runtime.provider[0]});
+  assert.equal(JSON.parse(await readFile(path.join(ctx.root,'ai/runtime.json'),'utf8')).config.reviewReasoningEffort,'low');
   await page.reload();await model.waitFor({state:'attached'});assert.equal(await effort.inputValue(),expected??'');
  }
  await save('medium');

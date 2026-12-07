@@ -15,6 +15,58 @@ from astrbot.core.provider.sources.openai_source import ProviderOpenAIOfficial
 
 
 class Budget(unittest.IsolatedAsyncioTestCase):
+    async def test_review_effort_is_request_local_on_real_sdk_http_and_cancel(self):
+        from model_cache import auxiliary_scope,bind_system_contract,decision_scope,unbind_system_contract
+        from unittest.mock import patch
+        requests=[];entered=asyncio.Event();release=asyncio.Event()
+        async def handler(request):
+            body=json.loads(request.content);requests.append(body)
+            if body['messages'][-1]['content']=='slow review':
+                entered.set();await release.wait()
+            return httpx.Response(200,json={'id':'offline','model':'offline','choices':[{'index':0,'message':{'role':'assistant','content':'OK'},'finish_reason':'stop'}]})
+        with patch.object(ProviderOpenAIOfficial,'_create_http_client',lambda self,c:httpx.AsyncClient(transport=httpx.MockTransport(handler))):
+            runtime=install_runtime(NS(event_bus=NS(stopped_platforms=set()),provider_manager=NS(inst_map={})),{})
+            provider=ProviderOpenAIOfficial({'id':'offline','type':'openai_chat_completion','model':'offline','key':['fixture'],'api_base':'https://fixture.invalid/v1','custom_extra_body':{'reasoning_effort':'max','max_tokens':4096}}, {})
+        lease={'tenantId':'fixture-tenant','botId':'fixture-bot','config':{'reviewReasoningEffort':'low'}}
+        bind_system_contract(provider,object(),lease)
+        context=[{'role':'user','content':'earlier input'},{'role':'assistant','content':'earlier reply'}]
+        async def chat(prompt='current input'):
+            return await provider.text_chat(prompt=prompt,system_prompt='fixed system',contexts=context,func_tool=None,request_max_retries=0)
+        try:
+            await chat();original=requests[-1]['messages']
+            for effort in ('low','medium','high','xhigh','max',None):
+                lease['config']['reviewReasoningEffort']=effort
+                with auxiliary_scope(provider,'group_freshness'),decision_scope(provider,lease,'group_freshness'):
+                    await chat()
+                self.assertEqual(requests[-1].get('reasoning_effort'),effort)
+                if effort is None:self.assertNotIn('reasoning_effort',requests[-1])
+                self.assertEqual(requests[-1]['messages'],original)
+                self.assertEqual(requests[-1]['max_tokens'],4096)
+            lease['config']['reviewReasoningEffort']='low'
+            for phase in ('small_summary','owner_contact','group_presence'):
+                with auxiliary_scope(provider,phase):await chat()
+                self.assertEqual(requests[-1]['reasoning_effort'],'max')
+            wrong={**lease,'tenantId':'other-tenant'}
+            with auxiliary_scope(provider,'group_freshness'),decision_scope(provider,wrong,'group_freshness'):await chat()
+            self.assertEqual(requests[-1]['reasoning_effort'],'max','another tenant cannot supply a review setting')
+            async def slow_review():
+                with auxiliary_scope(provider,'group_freshness'),decision_scope(provider,lease,'group_freshness'):
+                    await chat('slow review')
+            task=asyncio.create_task(slow_review())
+            try:
+                await entered.wait()
+                self.assertEqual(requests[-1]['reasoning_effort'],'low')
+                await chat()
+                self.assertEqual(requests[-1]['reasoning_effort'],'max','concurrent main request must keep its own setting')
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):await task
+            await chat();self.assertEqual(requests[-1]['reasoning_effort'],'max')
+            self.assertEqual(len(requests),14,'one actual HTTP request per call; no negotiation or inference retries')
+            self.assertEqual(provider.provider_config['custom_extra_body'],{'reasoning_effort':'max','max_tokens':4096})
+        finally:
+            unbind_system_contract(provider);await provider.client.close();runtime['close']()
+
     async def test_default_32k_reaches_real_chat_and_summary_stream_without_context_changes(self):
         from model_cache import auxiliary_scope
         from provider_wire_hooks import DEFAULT_OUTPUT_TOKENS
