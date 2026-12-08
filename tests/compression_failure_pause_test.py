@@ -61,16 +61,82 @@ class PausedCheckpoint(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['failure']['validation']['code'],'invalid_summary_json')
         self.assertEqual(len(result['failure']['validationErrors']),2)
 
-    async def test_expired_batch_deadline_still_recovers_without_losing_history(self):
+    async def test_next_dialogue_recovers_even_after_expired_batch_deadline(self):
         await self.check_failure('network_error','upstream')
         db=self.store.db;r=self.store.reflection
         db.execute("UPDATE memory_reflection_retry SET next_at=0,deadline=1 WHERE scope='bot_shared'");db.commit()
+        self.assertFalse(r.retry())
+        with db:self.assertTrue(r.resume_on_dialogue('bot_shared'))
         self.mode='stop';self.assertTrue(r.retry());await r.task
         self.assertEqual(len(self.requests),3)
         self.assertEqual(db.execute('SELECT round_count,state FROM memory_reconstruction_checkpoints').fetchall(),[(30,'consumed')])
         self.assertEqual(db.execute("SELECT count(*) FROM memory_operation_audits WHERE reason='degraded_checkpoint'").fetchone()[0],0)
         self.assertNotIn('lastSummaryFailure',self.metrics)
         self.assertNotIn('lastFailure',r.health_snapshot('bot_shared'))
+
+    async def test_failed_checkpoint_waits_for_real_dialogue_across_restart(self):
+        await self.check_failure('network_error','upstream')
+        db=self.store.db;r=self.store.reflection
+        db.execute("UPDATE memory_reflection_retry SET next_at=0");db.commit()
+        from memory_reflection import Reflection
+        reopened=Reflection(db);reopened.binding=r.binding;reopened.checkpoint_callback=r.checkpoint_callback
+        self.store.reflection=reopened
+        try:
+            self.assertFalse(reopened.retry())
+            self.assertEqual(len(self.requests),2)
+            self.assertEqual(db.execute('SELECT waiting_for_dialogue FROM memory_reflection_retry').fetchone(),(1,))
+            with db:
+                self.assertFalse(reopened.resume_on_dialogue('group:99999'))
+                self.assertTrue(reopened.resume_on_dialogue('bot_shared'))
+                self.assertFalse(reopened.resume_on_dialogue('bot_shared'))
+            self.mode='stop';self.assertTrue(reopened.retry());await reopened.task
+            self.assertEqual(len(self.requests),3)
+            self.assertEqual(db.execute('SELECT state FROM memory_reconstruction_checkpoints').fetchall(),[('consumed',)])
+        finally:
+            reopened.close();self.store.reflection=r
+
+    async def test_three_dialogue_batches_report_administrator_then_success_clears_alert(self):
+        from qq_diagnostics import failure_notice
+        self.populate(30);before=self.snapshot();self.mode='invalid_json'
+        r=self.store.reflection;db=self.store.db
+        for attempt in range(1,4):
+            calls_before=len(self.requests)
+            if attempt>1:
+                with db:self.assertTrue(r.resume_on_dialogue('bot_shared'))
+            result=await self.execute()
+            self.assertFalse(result['ok'])
+            self.assertEqual(result['failure']['administratorRequired'],attempt>=3)
+            self.assertEqual(result['failure']['attempts'],attempt)
+            self.assertEqual(self.snapshot(),before)
+            self.assertFalse(r.retry())
+            self.assertGreaterEqual(len(self.requests)-calls_before,1)
+            self.assertLessEqual(len(self.requests)-calls_before,2)
+        failure=r.dialogue_failure('bot_shared')
+        self.assertEqual(failure['category'],'format')
+        notice=failure_notice('CompressionAdministratorRequired',failure_category=failure['category'],reference='private-event-secret')
+        self.assertIn('请联系管理员',notice);self.assertIn('模型返回格式错误',notice)
+        self.assertIn('未执行有损回退',notice);self.assertNotIn('private-event-secret',notice)
+        from native_ingress_retention_20261111_test import extract
+        from provider_wire_hooks import CompressionAdministratorRequired
+        from contextlib import asynccontextmanager
+        @asynccontextmanager
+        async def phase(*args):yield
+        async def enter(store,event,foreground):
+            await store.model_writer.acquire();return store.model_writer
+        extra={'_hosted_pipeline':NS(source='message',scope='private:12345678',request_prepared=False)}
+        event=NS(get_extra=extra.get,set_extra=lambda k,v:extra.update({k:v}))
+        self.store.shared_context=True
+        prepare=extract(Path('adapters/astrbot/provider_wire_hooks.py'),'prepare_foreground_turn',
+            {'preparation_phase':phase,'writer_enter':enter,'CompressionAdministratorRequired':CompressionAdministratorRequired})
+        with self.assertRaises(CompressionAdministratorRequired):await prepare(event,self.store,True)
+        self.assertIsNone(self.store.model_writer.owner)
+        self.assertEqual(extra['_hosted_compression_failure'],'format')
+        failed_calls=len(self.requests)
+        with db:r.resume_on_dialogue('bot_shared')
+        self.mode='stop';await self.execute()
+        self.assertIsNone(r.dialogue_failure('bot_shared'))
+        self.assertEqual(len(self.requests),failed_calls+1)
+        self.assertEqual(db.execute('SELECT round_count,state FROM memory_reconstruction_checkpoints').fetchall(),[(30,'consumed')])
 
     async def test_local_material_error_does_not_masquerade_as_upstream(self):
         self.populate(30);before=self.snapshot()

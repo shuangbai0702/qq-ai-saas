@@ -213,8 +213,13 @@ def commit(db,scope,checkpoint_id,materials,cutoff,*,discarded=(),administrator=
     from input_reconciliation import ambient_retirement_candidates,unresolved_retirement_inputs
     unresolved=unresolved_retirement_inputs(db,tables,ambient_retirement_candidates(db,tables))
     events=set(materials)|{item['event'] for item in discarded}
-    if any((scope,event) in unresolved or origin(scope,event) in unresolved for event in events):
-        raise ValueError('semantic_batch_input_responsibility_pending')
+    conflicts=unresolved&{identity for event in events for identity in ((scope,event),origin(scope,event))}
+    if conflicts and 'memory_checkpoint_issues' in tables:
+        # Operational evidence, never another model input or a commit veto.
+        detail=model_json({'inputs':len(conflicts),'identitySha':hashlib.sha256(model_json(sorted(conflicts)).encode()).hexdigest(),
+                           'resolution':'checkpoint_input_retirement','effectReceiptsUnchanged':True})
+        db.execute("INSERT INTO memory_checkpoint_issues VALUES(?,?,?,'open',?,?,?) ON CONFLICT(scope,checkpoint_id,kind) DO UPDATE SET detail=excluded.detail,updated=excluded.updated",
+                   (scope,checkpoint_id,'input_retirement_conflicts',detail,time.time(),time.time()))
     if discarded and (not administrator or not request_id):
         # Ordinary recovery is licensed only by this real complete checkpoint.
         # A partial checkpoint still requires its explicit administrator permit.
@@ -259,6 +264,8 @@ def _purge(db,checkpoint_id,*,preview=False):
     if not row:return False
     scope,members=row[0],set(json.loads(row[1]))
     _purge_members(db,scope,members)
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_checkpoint_issues'").fetchone():
+        db.execute("UPDATE memory_checkpoint_issues SET status='resolved',updated=? WHERE scope=? AND checkpoint_id=? AND kind='input_retirement_conflicts'",(time.time(),scope,checkpoint_id))
     if scope=='bot_shared':
         import hosted_memory,companion_state
         tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -276,9 +283,6 @@ def _purge(db,checkpoint_id,*,preview=False):
 def _purge_members(db,scope,members):
     """Exact hot-copy cleanup shared by checkpoint and owner retirements."""
     tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    from input_reconciliation import ambient_retirement_candidates,unresolved_retirement_inputs
-    ambient=ambient_retirement_candidates(db,tables)
-    unresolved=unresolved_retirement_inputs(db,tables,ambient)
     contact_columns={r[1] for r in db.execute('PRAGMA table_info(contacts)')} if 'contacts' in tables else set()
     events=set()
     targets=('memory_pending','memory_pending_rounds','memory_rounds')
@@ -316,7 +320,6 @@ def _purge_members(db,scope,members):
     for event in events:
         identities={(scope,event),origin(scope,event)}
         for channel,identifier in identities:
-            if (channel,identifier) in unresolved:raise ValueError('semantic_batch_input_responsibility_pending')
             if 'pipeline_scope_work' in tables and db.execute('SELECT 1 FROM pipeline_scope_work WHERE scope=? AND event=?',(channel,identifier)).fetchone():
                 raise ValueError('semantic_batch_work_still_active')
             if 'pipeline_work_inputs' in tables and db.execute("SELECT 1 FROM pipeline_work_inputs WHERE scope=? AND event=? AND status='owned'",(channel,identifier)).fetchone():
@@ -395,18 +398,8 @@ def _purge_members(db,scope,members):
             import message_provenance
             message_provenance.delete_event_directions(db,channel,identifier)
         if 'pipeline_work_inputs' in tables:
-            # Minimal identity/status/receipt fencing remains a system ledger;
-            # it is not model memory and no longer contains the raw request.
-            for logical,key in identities:
-                if (logical,key) in ambient:
-                    db.execute("UPDATE pipeline_work_inputs SET status='settled_retired_observation' WHERE scope=? AND event=? AND status='deferred'",(logical,key))
-            db.executemany("""UPDATE pipeline_work_inputs SET payload=NULL,
-              status=CASE WHEN status='blocked_recovery' THEN 'settled_retired_observation' ELSE status END
-              WHERE scope=? AND event=? AND status<>'owned'""",identities)
-            if 'voice' in {r[1] for r in db.execute('PRAGMA table_info(pipeline_work_inputs)')}:
-                db.executemany("UPDATE pipeline_work_inputs SET voice=NULL WHERE scope=? AND event=? AND payload IS NULL",identities)
-            if 'video' in {r[1] for r in db.execute('PRAGMA table_info(pipeline_work_inputs)')}:
-                db.executemany("UPDATE pipeline_work_inputs SET video=NULL WHERE scope=? AND event=? AND payload IS NULL",identities)
+            from input_reconciliation import retire_checkpoint_inputs
+            retire_checkpoint_inputs(db,identities)
         for table,(column,indexed) in semantic_sources.items():
             matching=indexed.pop((channel,identifier),[])
             if matching:

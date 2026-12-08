@@ -12,6 +12,9 @@ from output_sanitize import sanitize_new_response,suppress_separate_reasoning
 DEFAULT_OUTPUT_TOKENS=32768
 
 
+class CompressionAdministratorRequired(RuntimeError):pass
+
+
 def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings,stores,metrics,*,setting,current,delivery_current,provider_for,inject):
     prepare=ProviderOpenAIOfficial._prepare_chat_payload
     resolve_image=ProviderOpenAIOfficial._resolve_image_part
@@ -437,6 +440,13 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
             writer=await writer_enter(system_store,event,foreground)
         config_token=None;pinned_lease=None
         try:
+            work=event.get_extra('_hosted_pipeline') if event else None
+            if foreground and system_store and getattr(work,'source',None)=='message' and not work.request_prepared:
+                scope='bot_shared' if system_store.shared_context else work.scope
+                failure=system_store.reflection.dialogue_failure(scope)
+                if failure:
+                    event.set_extra('_hosted_compression_failure',failure.get('category'))
+                    raise CompressionAdministratorRequired('compression_requires_administrator')
             if foreground:
                 from web_base import pin_request
                 from model_cache import pin_request_configuration

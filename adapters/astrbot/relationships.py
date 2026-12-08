@@ -343,7 +343,7 @@ def apply_summary_relations(db,scope,cfg,data,memory_state,people,now,audit=None
             current=state(db,person)
             cognitive=lambda row:None if row is None else {k:v for k,v in row.items() if k!='last_seen'}
             if cognitive(current)!=cognitive(prior):
-                reject('relations',index,'snapshot_changed');raise ValueError('semantic_relation_snapshot_changed')
+                reject('relations',index,'snapshot_changed');continue
             if operation=='delete':
                 db.execute('DELETE FROM relations WHERE subject=?',(person,));seen.add(person);saved+=1
                 if audit:audit.mark('relations',index,'accepted','applied',True)

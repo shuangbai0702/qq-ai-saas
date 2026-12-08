@@ -186,7 +186,7 @@ class SemanticSummary(unittest.IsolatedAsyncioTestCase):
    reply=await original(**kw);self.store.model_journals[SCOPE].append_completion({'role':'assistant','content':'迟到的新回复'});return reply
   self.chat=changed;await self.run_summary();self.assertIsNone(self.checkpoint());self.assertEqual(self.db.execute('SELECT count(*) FROM memory_rounds').fetchone()[0],30)
   self.assertIsNotNone(self.db.execute('SELECT deadline FROM memory_reflection_retry WHERE scope=?',(SCOPE,)).fetchone()[0])
-  self.chat=original;self.db.execute('UPDATE memory_reflection_retry SET next_at=0');self.db.commit()
+  self.chat=original;self.r.resume_on_dialogue(SCOPE);self.db.commit()
   await self.run_summary();self.assertEqual(self.checkpoint()[1],30)
   self.assertIn('迟到的新回复',self.calls[-1]['prompt'])
  async def test_derived_capture_change_cannot_replace_journal_authority(self):

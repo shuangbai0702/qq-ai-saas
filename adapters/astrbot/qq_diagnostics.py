@@ -2,7 +2,12 @@
 import hashlib
 
 
-def failure_notice(error_type=None, *, stage='model', reference='', partial=False):
+def failure_notice(error_type=None, *, stage='model', reference='', partial=False, failure_category=None):
+    if error_type=='CompressionAdministratorRequired':
+        cause={'format':'模型返回格式错误','upstream':'上游接口异常','timeout':'模型等待超时','internal':'本地处理异常'}.get(failure_category,'原因待核查')
+        text='上下文压缩连续失败（'+cause+'），请联系管理员。历史已保留，未执行有损回退。'
+        if reference:text+=' 排查编号：'+hashlib.sha256(str(reference).encode()).hexdigest()[:10]
+        return text
     phases={'model':'模型回复','context':'上下文恢复','delegation':'委托执行','tool':'工具执行','worker':'后台任务','send':'QQ回复发送','compression':'上下文压缩','database':'资料读取'}
     phase=phases.get(stage,'本次处理')
     if error_type in ('TimeoutError','APITimeoutError','ReadTimeout','ConnectTimeout','ServerTimeoutError'):

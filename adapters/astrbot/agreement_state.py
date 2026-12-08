@@ -115,7 +115,7 @@ def apply_review(db,data,offered,now,audit=None):
             reject('target_not_offered_or_stale_revision');continue
         seen.add(identifier)
         row=db.execute('SELECT revision,status,handoff_id,evidence,topic,detail,task_revision FROM memory_agreements WHERE id=?',(identifier,)).fetchone()
-        if not row or row[0]!=before['revision']:raise ValueError('semantic_agreement_snapshot_changed')
+        if not row or row[0]!=before['revision']:reject('snapshot_changed');continue
         if row[1] not in OPEN_STATUSES:reject('agreement_closed');continue
         if row[2] and (item['op']!='retire' or not task_terminal_status(row[2],row[6],row[3])):reject('agreement_task_owned');continue
         reason=item.get('reason')
@@ -133,7 +133,7 @@ def apply_review(db,data,offered,now,audit=None):
         evidence=(evidence+[{'kind':'semantic_'+item['op'],'reason':reason.strip(),'at':now,'revision':row[0]+1}])[-8:]
         changed=db.execute('UPDATE memory_agreements SET topic=?,detail=?,status=?,revision=revision+1,updated=?,evidence=? WHERE id=? AND revision=?',
                            (topic,detail,status,now,json.dumps(evidence,ensure_ascii=False),identifier,row[0]))
-        if changed.rowcount!=1:raise ValueError('semantic_agreement_snapshot_changed')
+        if changed.rowcount!=1:reject('snapshot_changed');continue
         saved+=1
         if audit:audit.mark('agreements',position,'accepted','applied',True)
     remaining=db.execute("SELECT count(*) FROM memory_agreements WHERE status IN ('proposed','accepted','uncertain')").fetchone()[0]

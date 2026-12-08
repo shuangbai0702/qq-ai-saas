@@ -37,7 +37,7 @@ def ambient_retirement_candidates(db,tables,*,recovery=False):
         OR coalesce(json_extract(m.data,'$.settlement.attempted'),0)>0
         OR coalesce(json_extract(m.data,'$.settlement.confirmed'),0)>0 ELSE 1 END)""" if 'memory_message_sources' in tables else ''
     return set(db.execute(f"""SELECT i.scope,i.event FROM pipeline_work_inputs i
-      WHERE {status} AND i.scope LIKE 'group:%' AND i.addressed_self=0 AND i.seen=0 AND i.identity IS NOT NULL
+      WHERE {status} AND i.scope LIKE 'group:%' AND i.addressed_self=0 AND i.identity IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM pipeline_scope_work w WHERE w.scope=i.scope)
       AND NOT EXISTS(SELECT 1 FROM pipeline_action_effects f WHERE f.action=i.event)
       {inbox_guard}
@@ -53,6 +53,20 @@ def unresolved_retirement_inputs(db,tables,ambient):
     if 'pipeline_work_inputs' not in tables:return set()
     return set(db.execute("""SELECT scope,event FROM pipeline_work_inputs
       WHERE status IN ('pending','queued','deferred','waiting_compression') AND payload IS NOT NULL"""))-ambient
+
+
+def retire_checkpoint_inputs(db,identities):
+    """Retire exact adopted raw inputs, independently of delivery settlement.
+
+    The checkpoint caller has fenced live Work ownership. Queue bookkeeping
+    cannot veto an already summarized Journal; effect receipts remain intact.
+    """
+    columns={r[1] for r in db.execute('PRAGMA table_info(pipeline_work_inputs)')}
+    clearing=', '.join(name+'=NULL' for name in ('payload','voice','video') if name in columns)
+    db.executemany("""UPDATE pipeline_work_inputs SET """+clearing+""",
+      status=CASE WHEN status IN ('pending','queued','deferred','waiting_compression','blocked_recovery')
+        THEN 'settled_retired_observation' ELSE status END
+      WHERE scope=? AND event=? AND status<>'owned'""",identities)
 
 
 def recover_retired_observations(db):

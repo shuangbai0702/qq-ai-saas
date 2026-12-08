@@ -70,7 +70,7 @@ def apply(db,scope,cfg,data,before,now,audit=None,*,source_scopes=()):
    if kind=='motive' and target['subject'] not in before['memory_state']['subjects']:reject('unknown_subject');continue
   else:
    if not prior or item.get('expected_version')!=prior['version']:reject('target_not_offered_or_stale_version');continue
-   if current is None or version(current)!=prior['version']:raise ValueError('semantic_product_snapshot_changed')
+   if current is None or version(current)!=prior['version']:reject('snapshot_changed');continue
   if legacy_persona and (not current or current['source']!='persona' or op!='delete'):reject('legacy_persona_delete_only');continue
   if kind=='interest' and current and current['source']=='persona' and op!='delete':reject('fixed_persona');continue
   if kind=='expression' and owner(kind).product_blocked(db,target):reject('operator_blocked');continue

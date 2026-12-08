@@ -295,6 +295,8 @@ class Reflection:
         db.execute('CREATE TABLE IF NOT EXISTS memory_reflection_retry(scope TEXT PRIMARY KEY,attempts INTEGER,next_at REAL,result TEXT)')
         if 'result' not in {r[1] for r in db.execute('PRAGMA table_info(memory_reflection_retry)')}:db.execute('ALTER TABLE memory_reflection_retry ADD COLUMN result TEXT')
         if 'deadline' not in {r[1] for r in db.execute('PRAGMA table_info(memory_reflection_retry)')}:db.execute('ALTER TABLE memory_reflection_retry ADD COLUMN deadline REAL')
+        if 'waiting_for_dialogue' not in {r[1] for r in db.execute('PRAGMA table_info(memory_reflection_retry)')}:
+            db.execute('ALTER TABLE memory_reflection_retry ADD COLUMN waiting_for_dialogue INTEGER NOT NULL DEFAULT 0')
         db.execute('UPDATE memory_reflection_retry SET next_at=min(next_at,?)',(time.time()+60,))
         db.execute('''CREATE TABLE IF NOT EXISTS memory_checkpoint_issues(
           scope TEXT,checkpoint_id INTEGER,kind TEXT,status TEXT,detail TEXT,
@@ -611,6 +613,16 @@ class Reflection:
     def maybe_start(self,scope,cfg,provider,is_current,metrics,event_var):
         self.binding=(cfg,provider,is_current,metrics,event_var)
         return self.retry()
+
+    def resume_on_dialogue(self,scope):
+        """The retained, newly queued real input is the retry trigger."""
+        return bool(self.db.execute("UPDATE memory_reflection_retry SET waiting_for_dialogue=0,next_at=0 WHERE scope=? AND waiting_for_dialogue=1",(scope,)).rowcount)
+
+    def dialogue_failure(self,scope):
+        row=self.db.execute("SELECT attempts FROM memory_reflection_retry WHERE scope=? AND waiting_for_dialogue=1 AND attempts>=3",(scope,)).fetchone()
+        if not row:return None
+        issue=self.db.execute("SELECT detail FROM memory_checkpoint_issues WHERE scope=? AND checkpoint_id=0 AND kind='failure_summary' AND status='open'",(scope,)).fetchone()
+        return json.loads(issue[0]) if issue else None
     def foundation(self,scope,owner=''):
         if self.closed:return []
         return summary_foundation(self.db,scope,owner)
@@ -835,7 +847,7 @@ class Reflection:
         return bool(pending or media or retired_diagnostics(self.db) or owner_cleanup_pending(self.db))
 
     def _select_due_job(self,now,summary_rounds,_manual):
-        candidates=self.db.execute("SELECT r.scope FROM memory_rounds r LEFT JOIN memory_reflection_retry q ON r.scope=q.scope WHERE coalesce(q.next_at,0)<=? AND (?=0 OR r.scope='bot_shared') GROUP BY r.scope ORDER BY min(r.id)",(now,int(bool(getattr(self,'shared_context',False))))).fetchall()
+        candidates=self.db.execute("SELECT r.scope FROM memory_rounds r LEFT JOIN memory_reflection_retry q ON r.scope=q.scope WHERE coalesce(q.next_at,0)<=? AND coalesce(q.waiting_for_dialogue,0)=0 AND (?=0 OR r.scope='bot_shared') GROUP BY r.scope ORDER BY min(r.id)",(now,int(bool(getattr(self,'shared_context',False))))).fetchall()
         if _manual is not None:candidates=[(_manual['scope'],)]
         for (candidate,) in candidates:
             if _manual is not None and _manual['summary_done']:continue
@@ -1201,12 +1213,8 @@ class Reflection:
                     with self.db:
                         self.db.execute('BEGIN IMMEDIATE')
                         if self.closed or not is_current() or self.epoch()!=epoch:return {'ok':False,'reason':'stale_configuration'}
-                        if self.core_note()!=core_before:raise RuntimeError('semantic_core_note_snapshot_changed')
-                        if before is not None:
-                            from companion_insights import semantic_snapshot,snapshot_signature
-                            previous_memory=before['memory_state']
-                            current_memory=semantic_snapshot(self.db,scope,previous_memory['subjects'],cfg)
-                            if snapshot_signature(current_memory)!=snapshot_signature(previous_memory):raise RuntimeError('semantic_cognition_snapshot_changed')
+                        # Each cognitive owner CASes its own proposed fields.
+                        # A changed optional product cannot veto the checkpoint.
                         identifier,checkpoint_id=self._commit_summary_batch(scope,rows,summary_from,summary_rounds,epoch,cfg,insight_enabled,ctx,data,core_before,text,operation_audit,metrics,_manual)
                         from summary_material import govern_claims
                         govern_claims(self.db,scope)
@@ -1266,7 +1274,7 @@ class Reflection:
                     # dependencies. Collapsing those to RuntimeError incorrectly
                     # sent a concurrent edit down the lossy fallback path.
                     reason=str(error) if re.fullmatch(r'(?:semantic_|summary_)[a-z0-9_]+',str(error)) else type(error).__name__
-                    detail={**failure,'scope':scope,'reason':reason,'through_round_id':rows[-1][0] if rows else None,'automatic_recovery':'persisted_backoff',
+                    detail={**failure,'scope':scope,'reason':reason,'through_round_id':rows[-1][0] if rows else None,'automatic_recovery':'next_dialogue','attempts':attempts,'administratorRequired':attempts>=3,
                         'historyRetained':not audit_committed,'lossyFallbackEnabled':LOSSY_FALLBACK_ENABLED,
                         'raise_site':{'module':Path(frame.filename).name,'line':frame.lineno,'symbol':frame.name} if frame else None}
                     self.checkpoint_issue(scope,0,'failure_'+job,detail);self.db.commit()
@@ -1283,7 +1291,7 @@ class Reflection:
                             self.db.execute('UPDATE memory_reflection_retry SET next_at=? WHERE scope=?',(time.time()+60,scope));self.db.commit()
                     if not self.closed and is_current() and self.epoch()==epoch:
                         retry_at=time.time()+min(60*attempts,600)
-                        self.db.execute('UPDATE memory_reflection_retry SET next_at=? WHERE scope=? AND attempts=?',(retry_at,scope,attempts));self.db.commit()
+                        self.db.execute('UPDATE memory_reflection_retry SET next_at=?,waiting_for_dialogue=1 WHERE scope=? AND attempts=?',(retry_at,scope,attempts));self.db.commit()
                         metrics['lastSummaryFailure']={**detail,'at':time.time(),'retryAt':retry_at}
                         metrics['memoryHealth']={scope:self.health_snapshot(scope,summary_rounds)}
                         print('FISHBOT_COMPRESSION_FAILURE '+model_json(metrics['lastSummaryFailure']),flush=True)

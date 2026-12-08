@@ -976,7 +976,7 @@ def install_runtime(core,settings):
         if not delivery_current(self) or self.get_extra('_hosted_generation')!=s.get('generation'):return
         if self.get_platform_id() in core.event_bus.stopped_platforms:return
         bot_pipeline.stage(self,'output_plan')
-        if self.get_extra('_hosted_model_error',False) and (self.get_extra('_hosted_group_decision') or self.get_extra('_hosted_initiative',False)):return
+        if self.get_extra('_hosted_model_error',False) and (self.get_extra('_hosted_initiative',False) or self.get_extra('_hosted_group_decision') and self.get_extra('_hosted_model_error_type')!='CompressionAdministratorRequired'):return
         if self.get_extra('_hosted_model_error',False) and getattr(self.get_extra('_hosted_pipeline'),'compression_waiting',False):return
         if self.get_extra('_hosted_model_error',False):
             # AstrBot's native error reply can contain raw upstream exception
@@ -989,7 +989,7 @@ def install_runtime(core,settings):
             work=self.get_extra('_hosted_pipeline')
             text=failure_notice(guard_error or self.get_extra('_hosted_model_error_type'),
                 stage='context' if guard_error else 'model',reference=getattr(work,'event_id',''),
-                partial=bool(getattr(work,'confirmed',0)))
+                partial=bool(getattr(work,'confirmed',0)),failure_category=self.get_extra('_hosted_compression_failure'))
             self.set_extra('_hosted_platform_notice',True)
             message=copy.copy(message);message.chain=[Plain(text)]
             bot_pipeline.stop(self,'model_error','error')
@@ -1635,6 +1635,7 @@ def install_runtime(core,settings):
             # Existing recovery handles an interrupted enqueue after that;
             # no new timer or ingestion authority is introduced.
             accepted=bool(st.db.execute("UPDATE pipeline_work_inputs SET status='queued',retry_at=? WHERE scope=? AND event=? AND status='pending'",(time.time()+30,scope,identifier)).rowcount)
+            if accepted:st.reflection.resume_on_dialogue('bot_shared' if st.shared_context else scope)
         care.stamp(st.root)
         return accepted
     def acquire_raw_ingress(id,raw):

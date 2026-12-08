@@ -44,12 +44,14 @@ class Quality(unittest.TestCase):
   audit=self.apply({'agreement_operations':[self.retire(rows[0]),{**self.retire(rows[1]),'expected_revision':99},{**self.retire(rows[1]),'id':'foreign'}]},before)
   self.assertEqual(audit.counts['agreements']['rejected'],3)
   self.assertEqual(self.db.execute("SELECT count(*) FROM memory_agreements WHERE status='accepted'").fetchone()[0],2)
- def test_revision_race_rolls_back_all_semantic_changes(self):
+ def test_revision_race_preserves_current_item_without_vetoing_other_changes(self):
   self.seed(2);before=snapshot(self.db,SCOPE,{'12345678'},CFG)
   self.db.execute("UPDATE memory_agreements SET revision=revision+1 WHERE id='1'");self.db.commit()
-  with self.assertRaisesRegex(ValueError,'semantic_agreement_snapshot_changed'):
-   self.apply({'agreement_operations':[self.retire(r) for r in before['memory_state']['agreements']]},before)
-  self.assertEqual(self.db.execute("SELECT status,revision FROM memory_agreements WHERE id='0'").fetchone(),('accepted',1))
+  audit=self.apply({'agreement_operations':[self.retire(r) for r in before['memory_state']['agreements']]},before)
+  self.assertEqual(self.db.execute("SELECT status,revision FROM memory_agreements WHERE id='0'").fetchone(),('expired',2))
+  self.assertEqual(self.db.execute("SELECT status,revision FROM memory_agreements WHERE id='1'").fetchone(),('accepted',2))
+  self.assertEqual((audit.counts['agreements']['accepted'],audit.counts['agreements']['rejected']),(1,1))
+  self.assertEqual(self.db.execute("SELECT count(*) FROM memory_agreements WHERE status='fulfilled'").fetchone()[0],0)
  def test_terminal_task_proof_allows_only_model_chosen_retirement_and_settles_claims(self):
   self.seed()
   self.db.execute("UPDATE memory_agreements SET handoff_id='bound-task',task_revision=1 WHERE id='0'");self.db.commit()
@@ -158,21 +160,30 @@ class Quality(unittest.TestCase):
 
 
 class QualityCompression(unittest.IsolatedAsyncioTestCase):
- async def test_product_revision_conflict_retries_with_original_compression_deadline(self):
+ async def test_product_revision_conflict_keeps_newer_value_and_commits_checkpoint_once(self):
   import semantic_batch_summary_test as fixture
   from summary_stream_fixture import summary_provider
-  from unittest.mock import patch
   fixture.SemanticSummary.setUp(self)
   try:
+   self.db.execute("INSERT INTO companion_interests VALUES('self','光学设计',4,0,1,'proof','autonomous_choice')");self.db.commit()
    fixture.SemanticSummary.record(self)
-   self.r.binding=({**CFG,'memorySummary':True},summary_provider(lambda_chat),lambda:True,self.metrics,contextvars.ContextVar('quality-cas',default=None))
-   with patch('memory_products.apply',side_effect=ValueError('semantic_product_snapshot_changed')):
-    self.assertTrue(self.r.retry());await self.r.task
-   self.assertEqual(self.db.execute('SELECT count(*) FROM memory_summaries').fetchone()[0],0)
-   self.assertEqual(self.db.execute('SELECT count(*) FROM memory_rounds').fetchone()[0],30)
-   self.assertGreater(self.db.execute('SELECT deadline FROM memory_reflection_retry').fetchone()[0],0)
-   failures=self.db.execute("SELECT detail FROM memory_checkpoint_issues WHERE kind LIKE 'failure_%'").fetchall()
-   self.assertTrue(any(json.loads(row[0]).get('reason')=='semantic_product_snapshot_changed' for row in failures))
+   async def chat(**kw):
+    self.calls.append(kw)
+    from memory_model_view import expand
+    row=expand(json.loads(kw['prompt']))['existing_memory']['products']['interest'][0]
+    self.db.execute("UPDATE companion_interests SET weight=7,updated=2 WHERE topic='光学设计'");self.db.commit()
+    return NS(completion_text=json.dumps({'summary':'保留本批真实经历。','memory_operations':[{'kind':'interest','op':'replace','target':row['target'],'expected_version':row['version'],'value':{'weight':0}}]}))
+   self.r.binding=({**CFG,'memorySummary':True},summary_provider(chat),lambda:True,self.metrics,contextvars.ContextVar('quality-cas',default=None))
+   self.assertTrue(self.r.retry());await self.r.task
+   self.assertEqual(len(self.calls),1)
+   self.assertEqual(self.db.execute('SELECT count(*) FROM memory_summaries').fetchone()[0],1)
+   self.assertEqual(self.db.execute('SELECT count(*) FROM memory_rounds').fetchone()[0],30,'raw history stays until the committed checkpoint is consumed')
+   self.assertEqual(self.db.execute('SELECT round_count,state FROM memory_reconstruction_checkpoints').fetchall(),[(30,'available')])
+   self.assertEqual(self.db.execute("SELECT weight,updated FROM companion_interests WHERE topic='光学设计'").fetchone(),(7,2))
+   self.assertEqual(self.db.execute('SELECT count(*) FROM memory_reflection_retry').fetchone()[0],0)
+   counts=json.loads(self.db.execute("SELECT counts FROM memory_operation_audits WHERE state='committed'").fetchone()[0])
+   self.assertEqual(counts['products']['rejected'],1)
+   self.assertEqual(self.db.execute("SELECT decision,reason,changed FROM memory_operation_audit_details WHERE category='products'").fetchall(),[('rejected','snapshot_changed',0)])
   finally:fixture.SemanticSummary.tearDown(self)
  async def test_real_summary_request_applies_semantic_retirement_once_at_30_rounds(self):
   import semantic_batch_summary_test as fixture
@@ -194,6 +205,9 @@ class QualityCompression(unittest.IsolatedAsyncioTestCase):
    import summary_material
    materials=summary_material.snapshots([message('29'),{'role':'assistant','content':'完整真实回复'}],SCOPE)
    self.r.record(SCOPE,'12345678','29','看这个','完整真实回复',now=134,materials=materials)
+   self.wire.extend([message('29'),{'role':'assistant','content':'完整真实回复'}])
+   from summary_stream_fixture import commit_journal
+   commit_journal(self.store,SCOPE,self.wire)
    self.assertTrue(self.r.retry());await self.r.task
    self.assertEqual(len(self.calls),1)
    self.assertEqual(self.db.execute("SELECT status FROM memory_agreements WHERE id='5'").fetchone()[0],'expired')
@@ -222,7 +236,7 @@ class QualityProviderWire(unittest.IsolatedAsyncioTestCase):
      texts=[m['content'] if isinstance(m.get('content'),str) else '\n'.join(p.get('text','') for p in m.get('content',[]) if p.get('type')=='text') for m in body['messages']]
      prompt=next(expand(json.loads(text)) for text in texts if text.startswith('{') and 'existing_memory' in text)
      self.assertIn('agreement_operations','\n'.join(texts));self.assertIn('不按天机械扣分','\n'.join(texts))
-     self.assertIn('空闲唤醒和NO_REPLY次数不当作经历反复保留','\n'.join(texts))
+     self.assertIn('不重述未变背景、空闲唤醒或NO_REPLY次数','\n'.join(texts))
      row=next(r for r in prompt['existing_memory']['agreements'] if r['id']=='5')
      self.assertEqual(row['task_status'],'abandoned')
      self.assertEqual(row['participants'],['12345678','bot']);self.assertEqual(row['audiences'],[SCOPE])

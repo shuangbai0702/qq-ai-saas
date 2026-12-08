@@ -33,7 +33,8 @@ class Ingress(unittest.IsolatedAsyncioTestCase):
                 get_group_id=lambda:message.group_id,get_self_id=lambda:message.self_id,
                 get_extra=lambda k,d=None:extra.get(k,d),set_extra=lambda k,v:extra.update({k:v}))
         self.create=create
-        st=NS(pipeline=self.pipeline,db=self.db,root=Path('.'))
+        self.resumed=[]
+        st=NS(pipeline=self.pipeline,db=self.db,root=Path('.'),shared_context=False,reflection=NS(resume_on_dialogue=self.resumed.append))
         self.retain=extract(Path('adapters/astrbot/behavior.py'),'retain_ingress',{'settings':{'qq':self.lease},'store':lambda *args:st,'bot_pipeline':bot_pipeline,'time':time,'care':NS(stamp=lambda root:None)})
         self.fence=worker_lifecycle.StopFence(lambda:{'idle':True})
         async def original(message):
@@ -52,6 +53,7 @@ class Ingress(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(row[0],time.time()+25);self.assertEqual(row[1],self.message.timestamp)
         await self.gate(self.message)
         self.assertEqual(len(self.executed),1)
+        self.assertEqual(self.resumed,['private:12345'],'only a newly accepted real input can resume failed compression')
     async def test_sdk_notice_and_request_without_protocol_message_id_enter_program_path_without_retention(self):
         for kind in ('notice','request'):
             with self.subTest(kind=kind):

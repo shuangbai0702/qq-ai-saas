@@ -316,7 +316,7 @@ def apply_summary_facts(db,scope,cfg,data,memory_state,people,event,now,audit=No
             current=[x for x in semantic_fact_state(db,scope,person) if x['name'] in names]
             offered=[x for x in memory_state.get('facts',[]) if x['subject']==person and x['name'] in names]
             if current!=offered:
-                reject('facts',index,'snapshot_changed');raise ValueError('semantic_fact_snapshot_changed')
+                reject('facts',index,'snapshot_changed');continue
             if len(expected)!=len(current) or any(x not in expected for x in current):reject('facts',index,'incomplete_expected');continue
             value=item.get('value');kind=item.get('kind','stable');importance=item.get('importance',.8)
             if action=='forget':value=None

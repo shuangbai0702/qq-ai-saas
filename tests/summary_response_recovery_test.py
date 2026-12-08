@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 sys.path[:0]=[str(Path(__file__).resolve().parents[1]/'adapters/astrbot'),str(Path(__file__).resolve().parent)]
 from semantic_batch_summary_test import SemanticSummary
+from summary_material_test import SCOPE
 from summary_response import SummaryResponseSlot,SummaryPersistenceError,summary_request_digest,summary_model_output
 class Recovery(unittest.IsolatedAsyncioTestCase):
  setUp=SemanticSummary.setUp
@@ -72,7 +73,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
   from behavior import BehaviorStore
   self.store.close();self.store=BehaviorStore(Path(self.tmp.name)/'behavior.sqlite');self.r=self.store.reflection;self.db=self.store.db
   self.r.shared_context=False  # Reopen the same deliberately local reflection fixture.
-  self.r.binding=None;self.db.execute('DROP TRIGGER reject_summary');self.db.execute('UPDATE memory_reflection_retry SET next_at=0');self.db.commit()
+  self.r.binding=None;self.db.execute('DROP TRIGGER reject_summary');self.r.resume_on_dialogue(SCOPE);self.db.commit()
   await self.run_summary()
   self.assertIsNotNone(self.checkpoint());self.assertEqual(len(self.calls),1)
   self.assertEqual(self.metrics['summaryResponsesRecovered'],1)

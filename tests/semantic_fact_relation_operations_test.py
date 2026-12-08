@@ -123,15 +123,14 @@ class SemanticFactRelationOperations(unittest.TestCase):
         valid=self.operation(self.before(),'add','越权写入',value='拒绝')
         with self.db:self.assertEqual(self.apply(self.before(),fact_operations=[{**valid,'subject':'87654321'}]),0)
 
-    def test_stale_fact_aba_aborts_transaction_without_overwriting_current(self):
+    def test_stale_fact_aba_is_skipped_without_overwriting_current(self):
         self.remember('偏好','茶')
         before=self.before()
         self.store.memory.remember(SCOPE,PERSON,'偏好','咖啡','newer',2)
         self.store.memory.remember(SCOPE,PERSON,'偏好','茶','latest',3)
         self.db.commit()
         operation=self.operation(before,'revise','偏好',value='牛奶')
-        with self.assertRaisesRegex(ValueError,'semantic_fact_snapshot_changed'):
-            with self.db:self.apply(before,fact_operations=[operation])
+        with self.db:self.assertEqual(self.apply(before,fact_operations=[operation]),0)
         self.assertEqual(fact_rows(self.db,SCOPE,PERSON)[0][1],'茶')
 
     def test_incomplete_expected_or_missing_replacement_cannot_delete_data(self):
@@ -158,14 +157,13 @@ class SemanticFactRelationOperations(unittest.TestCase):
         row=self.db.execute('SELECT affinity,trust,last_seen FROM relations').fetchone()
         self.assertEqual(row,(-12,-.6,300))
 
-    def test_relation_cognitive_conflict_rolls_back_other_fact_operations(self):
+    def test_relation_cognitive_conflict_preserves_current_and_other_valid_operations(self):
         with self.db:self.apply(self.before(),relation_operations=[self.relation_operation(self.before())])
         before=self.before()
         self.db.execute("UPDATE relations SET impression='更新后的认知',semantic_updated=101");self.db.commit()
-        with self.assertRaisesRegex(ValueError,'semantic_relation_snapshot_changed'):
-            with self.db:self.apply(before,fact_operations=[self.operation(before,'add','爱好',value='绘画')],
-                                    relation_operations=[self.relation_operation(before)])
-        self.assertEqual(fact_rows(self.db,SCOPE,PERSON),[])
+        with self.db:self.assertEqual(self.apply(before,fact_operations=[self.operation(before,'add','爱好',value='绘画')],
+                                    relation_operations=[self.relation_operation(before)]),1)
+        self.assertEqual([(row[0],row[1]) for row in fact_rows(self.db,SCOPE,PERSON)],[('爱好','绘画')])
         self.assertEqual(self.db.execute('SELECT impression FROM relations').fetchone()[0],'更新后的认知')
 
     def test_invalid_relation_values_scope_and_snapshot_do_not_write(self):
@@ -358,18 +356,23 @@ class SemanticReflectionOperations(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(db.execute('SELECT count(*) FROM memory_rounds').fetchone()[0],0)
                     self.assertEqual(sum(r['retired'] for r in callbacks),1)
                     return
-                if fail or forget or malformed or provider_failure or close or edit:
+                if edit:
+                    self.assertEqual(audit_row[2],'committed')
+                    self.assertEqual(fact_rows(db,SCOPE,PERSON)[0][1],'用户直接修正')
+                    self.assertEqual(db.execute('SELECT count(*) FROM memory_rounds').fetchone()[0],0)
+                    self.assertEqual(db.execute('SELECT count(*) FROM memory_round_material').fetchone()[0],0)
+                    self.assertEqual(db.execute('SELECT round_count,state FROM memory_reconstruction_checkpoints').fetchall(),[(30,'consumed')])
+                    self.assertEqual(set(db.execute('SELECT category,decision,changed FROM memory_operation_audit_details')),
+                                     {('relations','accepted',1),('claims','accepted',0),('conversation_continuity','accepted',0)})
+                    self.assertEqual(db.execute('SELECT affinity,trust FROM relations WHERE scope=?',(SCOPE,)).fetchone(),(36,.8))
+                    self.assertEqual(sum(r['retired'] for r in callbacks),1)
+                    self.assertIsNone(db.execute("SELECT 1 FROM memory_checkpoint_issues WHERE kind='failure_summary' AND status='open'").fetchone())
+                    return
+                if fail or forget or malformed or provider_failure or close:
                     self.assertIsNone(audit_row[0]);self.assertIsNone(audit_row[1])
                     self.assertEqual(audit_row[2],'discarded' if forget else 'rolled_back')
                     self.assertEqual(db.execute('SELECT count(*) FROM memory_reconstruction_checkpoints').fetchone()[0],0)
                     self.assertEqual(db.execute('SELECT count(*) FROM relations WHERE scope=?',(SCOPE,)).fetchone()[0],0)
-                    if edit:
-                        self.assertEqual(fact_rows(db,SCOPE,PERSON)[0][1],'用户直接修正')
-                        self.assertEqual(db.execute('SELECT count(*) FROM memory_rounds').fetchone()[0],30)
-                        self.assertEqual(db.execute('SELECT count(*) FROM memory_round_material').fetchone()[0],30)
-                        self.assertEqual(db.execute('SELECT category,decision,changed FROM memory_operation_audit_details').fetchall(),[('relations','not_evaluated',0)])
-                        self.assertEqual(json.loads(db.execute("SELECT detail FROM memory_checkpoint_issues WHERE kind='failure_summary'").fetchone()[0])['reason'],'semantic_cognition_snapshot_changed')
-                        return
                     if malformed or provider_failure or close:
                         self.assertEqual(db.execute('SELECT count(*) FROM memory_operation_audit_details').fetchone()[0],0)
                         decode_status=db.execute('SELECT decode_status FROM memory_operation_audits').fetchone()[0]

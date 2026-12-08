@@ -38,7 +38,7 @@ class NaturalConversation(unittest.IsolatedAsyncioTestCase):
         # Fixed checkpoint summaries remain complete and chronological even
         # when the question changes; legacy overflow never creates retrieval.
         self.assertEqual(summaries,self.store.reflection.foundation('group:12345'))
-        self.assertEqual(len(summaries),2)
+        self.assertEqual(len(summaries),81,'no local capacity cap may silently hide valid summaries')
         self.assertEqual({s['recall_reason'] for s in summaries},{'checkpoint_foundation'})
         other=self.store.reflection.foundation('group:12345')
         self.assertEqual(other,summaries)
@@ -88,7 +88,7 @@ class NaturalConversation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.execute('SELECT status FROM companion_motives').fetchone()[0],'resolved')
     def test_late_emotion_cannot_overwrite_new_interaction(self):
         payload=self.payload();before=snapshot(self.db,'group:12345',{'11111'})
-        emotion_state.observe(self.db,'group:12345','你真蠢',self.now+1,True)
+        self.assertTrue(emotion_state.apply_summary(self.db,'group:12345',{'kind':'angry','intensity':2},{'event':'newer'},before['emotion'],self.now+1))
         self.extract(payload,{'emotion':{'event':'one','kind':'happy','intensity':2,'quote':'我搬到了苏州'}},before)
         self.assertEqual(emotion_state.context(self.db,'group:12345',self.now+2)['kind'],'angry')
     def test_model_relation_operation_sets_overall_state_once(self):
@@ -102,8 +102,7 @@ class NaturalConversation(unittest.IsolatedAsyncioTestCase):
         with self.db:apply_semantic_memory(self.db,self.store.memory,'group:12345',self.cfg,payload,data,before,self.now+1)
         expected=(-12,-.6,'这次交流让我不舒服，之后需要看是否能修复。')
         self.assertEqual(self.db.execute('SELECT affinity,trust,impression FROM relations WHERE scope=? AND subject=?',('group:12345','11111')).fetchone(),expected)
-        with self.assertRaisesRegex(ValueError,'semantic_relation_snapshot_changed'):
-            with self.db:apply_semantic_memory(self.db,self.store.memory,'group:12345',self.cfg,payload,data,before,self.now+1)
+        with self.db:self.assertEqual(apply_semantic_memory(self.db,self.store.memory,'group:12345',self.cfg,payload,data,before,self.now+1),0)
         self.assertEqual(self.db.execute('SELECT affinity,trust,impression FROM relations WHERE scope=? AND subject=?',('group:12345','11111')).fetchone(),expected)
     def test_feedback_is_evidenced_quiet_is_not_rejection(self):
         p=self.store.participation
@@ -147,7 +146,8 @@ class NaturalConversation(unittest.IsolatedAsyncioTestCase):
         run(self.path,{'action':'forget_fact','actorId':'test-web-user','scope':scope,'subject':'11111','name':'居住城市','expectedVersion':1},connection=self.db)
         release.set();await self.store.reflection.task
         self.assertEqual(self.db.execute('SELECT count(*) FROM facts WHERE active=1').fetchone()[0],0)
-        self.assertEqual(self.db.execute('SELECT count(*) FROM memory_summaries').fetchone()[0],0)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM memory_summaries').fetchone()[0],1,'a rejected stale field must not veto the whole checkpoint')
+        self.assertEqual(self.db.execute('SELECT round_count FROM memory_reconstruction_checkpoints').fetchall(),[(30,)])
     async def test_delayed_relation_reset_and_closed_store(self):
         payload=self.payload(text='你这话让我很不舒服。');before=snapshot(self.db,'group:12345',{'11111'})
         row=self.db.execute('SELECT last_seen FROM relations').fetchone()
