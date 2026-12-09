@@ -45,7 +45,7 @@ export function Referrals(){
   {!data.enabled&&<p className="notice">邀请活动暂不可用，请稍后再来。</p>}
   {data.enabled&&!data.canInvite&&<p className="notice">仅使用管理员直接发放的激活码注册的账号可邀请好友。你仍可使用已有的平台模型额度。</p>}
   {data.enabled&&data.canInvite&&<>
-   <p className="muted">当前激活码剩余 {data.remainingUses} 次注册机会（同一激活码共享）。生成、复制链接或注册失败均不消耗次数；只有好友成功注册才扣一次。次数用完、过期或撤销后，链接失效。</p>
+   <p className="muted">当前激活码剩余 {data.remainingUses} 次注册机会（同一激活码共享）。生成、复制链接或注册失败均不消耗次数；只有好友成功注册才扣一次。激活码永久有效；次数用完或撤销后，链接失效。</p>
    {link&&<><label className="field"><span>我的邀请链接</span><input value={link} readOnly onFocus={e=>e.currentTarget.select()}/></label><button type="button" className="primary" onClick={()=>void copy()}>复制邀请链接</button></>}
    <details><summary>使用其他管理员激活码</summary><label className="field"><span>其他激活码（可选）</span><input value={activation} disabled={busy} onChange={e=>{setActivation(e.target.value);setLink('');setNote('')}} maxLength={100} autoComplete="off" placeholder="留空使用账号现有邀请次数"/></label></details>
    <button type="button" className={link?'secondary':'primary'} disabled={busy||data.remainingUses<=0&&!activation.trim()} onClick={()=>void generate()}>{busy?'正在生成…':link?'重新生成邀请链接':'生成邀请链接'}</button>

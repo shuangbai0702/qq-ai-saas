@@ -116,8 +116,8 @@ export async function createApp(options:{root?:string;databaseUrl?:string;agent?
    try{
     await db.transaction(async tx=>{
      const [invite]=await tx.query(`UPDATE invitations SET used_count=used_count+1
-      WHERE ${lookup}=$1 AND revoked_at IS NULL AND expires_at>now() AND used_count<max_uses RETURNING id,bot_limit`,[activation]);
-     if(!invite)fail('激活码无效、已过期或已用完');
+      WHERE ${lookup}=$1 AND revoked_at IS NULL AND used_count<max_uses RETURNING id,bot_limit`,[activation]);
+     if(!invite)fail('激活码无效、已撤销或已用完');
      await tx.query('INSERT INTO users(id,email,password_hash,name,is_admin) VALUES($1,$2,$3,$4,$5)',[id,value.email.toLowerCase(),hash,value.name,false]);
      await tx.query('INSERT INTO tenants(id,name,bot_limit) VALUES($1,$2,$3)',[tenant,`${value.name}的工作区`,invite.bot_limit]);
      await tx.query('INSERT INTO memberships(user_id,tenant_id) VALUES($1,$2)',[id,tenant]);

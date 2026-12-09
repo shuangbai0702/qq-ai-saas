@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import {mkdtemp,mkdir} from 'node:fs/promises';
+import path from 'node:path';
+import {chromium} from 'playwright';
+import {createApp} from '../apps/control-api/src/app.js';
+import {issueInvitation} from '../packages/shared/invitations.js';
+
+const output=process.env.TEST_OUTPUT_DIR||'.local/permanent-invitations-browser';
+await mkdir(output,{recursive:true});
+const {app,db}=await createApp({root:await mkdtemp(path.resolve('.local/permanent-invitations-browser-')),agent:false});
+const browser=await chromium.launch({headless:true});
+const previousOrigin=process.env.APP_ORIGIN;
+try{
+ const address=await app.listen({host:'127.0.0.1',port:0});
+ process.env.APP_ORIGIN=address;
+ const context=await browser.newContext({viewport:{width:1280,height:900}});
+ const seed=await issueInvitation(db,null);
+ const registered=await context.request.post(address+'/v1/auth/register',{data:{email:'admin@permanent.test',password:'fixture-pass',name:'管理员',inviteCode:seed.code}});
+ assert.equal(registered.status(),200);
+ await db.query('UPDATE users SET is_admin=true WHERE id=$1',[(await registered.json()).user.id]);
+ const page=await context.newPage(),errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.goto(address+'/#/admin/invitations');
+ await page.getByRole('heading',{name:'激活码管理',exact:true}).waitFor();
+ await page.getByRole('dialog').getByRole('button',{name:'知道了',exact:true}).click();
+ const validity=page.getByLabel('有效期',{exact:true});
+ assert.equal(await validity.inputValue(),'永久有效');assert.equal(await validity.getAttribute('readonly'),'');
+ await page.getByLabel('激活码备注').fill('永久激活码浏览器验收');
+ const [created]=await Promise.all([page.waitForResponse(response=>response.url().endsWith('/v1/admin/invitations')&&response.request().method()==='POST'),page.getByRole('button',{name:'生成激活码',exact:true}).click()]);
+ assert.equal(created.status(),201,await created.text());
+ await page.getByTestId('created-invite').waitFor();
+ const row=page.getByRole('row').filter({hasText:'永久激活码浏览器验收'});
+ await row.getByText('永久有效',{exact:true}).waitFor();await row.getByText('可用',{exact:true}).waitFor();
+ await page.reload();await row.getByText('永久有效',{exact:true}).waitFor();
+ await page.screenshot({path:output+'/desktop.png',fullPage:true});
+ await page.setViewportSize({width:390,height:844});
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ await page.screenshot({path:output+'/mobile.png',fullPage:true});
+ page.once('dialog',dialog=>dialog.accept());await row.getByRole('button',{name:'撤销',exact:true}).click();
+ await row.getByText('已撤销',{exact:true}).waitFor();await row.getByText('永久有效',{exact:true}).waitFor();
+ assert.deepEqual(errors,[]);assert.equal((await db.query('SELECT * FROM runtime_groups')).length,0);
+ console.log('Permanent invitations browser passed: creation, permanent validity, reload, revocation, mobile layout and no runtime allocation');
+}finally{await browser.close();await app.close();if(previousOrigin===undefined)delete process.env.APP_ORIGIN;else process.env.APP_ORIGIN=previousOrigin}

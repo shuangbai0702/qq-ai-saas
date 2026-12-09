@@ -14,7 +14,7 @@ export const transferSchema={
  qq_bindings:['bot_id','qq_uin','bound_at','binding_kind'],
  login_sessions:['id','bot_id','generation','state','sequence','qr','qq_uin','message','expires_at','created_at'],
  commands:['id','bot_id','idempotency_key','generation','kind','status','error','created_at','finished_at'],
- invitations:['id','code_hash','code_prefix','created_by','note','max_uses','used_count','expires_at','revoked_at','created_at','bot_limit'],
+ invitations:['id','code_hash','code_prefix','created_by','note','max_uses','used_count','revoked_at','created_at','bot_limit'],
  invitation_redemptions:['invitation_id','user_id','redeemed_at'],
  group_members:['bot_id','group_id','desired_state','observed_state','generation','applied_revision','joined_at'],
  audit_events:['id','tenant_id','event','bot_id','detail','created_at'],

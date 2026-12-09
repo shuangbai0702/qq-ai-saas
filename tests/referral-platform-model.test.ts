@@ -54,7 +54,7 @@ test('referral registration, scoped credentials, concurrency, usage and unknown'
  const request=(url:string,payload?:any,cookie?:string)=>app.inject({method:payload===undefined?'GET':'POST',url,headers:cookie?{cookie}:{},payload});
  try{
   const activation='fixture-invitation';
-  await db.query("INSERT INTO invitations(id,code_hash,code_prefix,max_uses,expires_at,bot_limit) VALUES($1,$2,'fixture',5,now()+interval '1 day',1)",[randomUUID(),digest(activation)]);
+  await db.query("INSERT INTO invitations(id,code_hash,code_prefix,max_uses,bot_limit) VALUES($1,$2,'fixture',5,1)",[randomUUID(),digest(activation)]);
   async function register(name:string,referralCode?:string,inviteCode=activation){return request('/v1/auth/register',{name,email:name+'@example.com',password:'test-password',inviteCode,referralCode})}
   const owner=await register('inviter');assert.equal(owner.statusCode,200);
   const cookie=(response:typeof owner)=>String(response.headers['set-cookie']).split(';')[0];
@@ -182,7 +182,7 @@ test('unused registration entitlement regenerates encoded links and only committ
  const {app,db}=await createApp({root,databaseUrl:'',agent:false});
  try{
   const activation='fixture-original-entitlement',id=randomUUID();
-  await db.query("INSERT INTO invitations(id,code_hash,code_prefix,max_uses,expires_at) VALUES($1,$2,'fixture',3,now()+interval '1 day')",[id,digest(activation)]);
+  await db.query("INSERT INTO invitations(id,code_hash,code_prefix,max_uses) VALUES($1,$2,'fixture',3)",[id,digest(activation)]);
   const signup=(email:string,code=activation,referralCode?:string)=>app.inject({method:'POST',url:'/v1/auth/register',payload:{email,name:'fixture',password:'fixture-pass',inviteCode:code,referralCode}});
   const owner=await signup('owner@entitlement.test');assert.equal(owner.statusCode,200);
   const cookie=owner.cookies.map(c=>c.name+'='+c.value).join(';');
@@ -203,9 +203,8 @@ test('unused registration entitlement regenerates encoded links and only committ
   assert.deepEqual(results.map(r=>r.statusCode).sort(),[200,400]);assert.equal(await used(),3);
   assert.equal((await call('GET','/v1/referrals')).json().remainingUses,0);assert.equal((await call('POST','/v1/referrals',{})).statusCode,400);
   assert.equal((await db.query('SELECT count(*)::int AS count FROM referral_rewards WHERE inviter_id=$1',[owner.json().user.id]))[0].count,2);
-  for(const change of ["expires_at=now()-interval '1 second',revoked_at=NULL","expires_at=now()+interval '1 day',revoked_at=now()"]){
-   await db.query('UPDATE invitations SET max_uses=4,'+change+' WHERE id=$1',[id]);
-   assert.equal((await call('POST','/v1/referrals',{})).statusCode,400);assert.equal((await call('GET','/v1/referrals')).json().remainingUses,0);
-  }
+  await db.query('UPDATE invitations SET max_uses=4,revoked_at=now() WHERE id=$1',[id]);
+  assert.equal((await call('POST','/v1/referrals',{})).statusCode,400);assert.equal((await call('GET','/v1/referrals')).json().remainingUses,0);
+  assert.equal((await signup('revoked@entitlement.test',b.activation,b.code)).statusCode,400);assert.equal(await used(),3);
  }finally{await app.close();await rm(root,{recursive:true,force:true})}
 });
