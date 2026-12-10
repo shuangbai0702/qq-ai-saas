@@ -7,7 +7,7 @@ function fixture(){
  const bot={id:'b',group_id:'g',runtime_mode:'shared',generation:3,revision:4};
  let worker={pid:20,created:2},fenced=false,online=true,next=21;
  const autonomy={busy:false,active:undefined,heartbeatTask:undefined,tick:async()=>{},stop:()=>assert.fail('must not cancel Work')};
- const agent={closed:false,tick:async()=>{},autonomy,bilibili:{stopped:false,mediaBusy:new Promise(()=>{}),stop:()=>assert.fail('must not abort media')},favorites:{closed:false,stop:()=>assert.fail('must not abort favorites')},controlIdle:()=>true,
+ const agent={closed:false,tick:async()=>{},autonomy,bilibili:{stopped:false,mediaBusy:undefined,stop:()=>assert.fail('must not abort media')},favorites:{closed:false,stop:()=>assert.fail('must not abort favorites')},controlIdle:()=>true,
   db:{query:async(sql)=>sql.includes('runtime_groups')?[group]:[bot]},
   context:async b=>b,
   host:{record:async(id,kind)=>kind==='protocol'?protocol:online?worker:null,inspect:async(id,kind)=>kind==='protocol'?protocol:online?worker:null,
@@ -35,6 +35,30 @@ test('busy boundary times out, restores admission and cannot install later',asyn
  await assert.rejects(updateSharedWorkers(f.agent,{...f.options,timeoutMs:5}),/timed out/);f.restored();
  f.agent.controlIdle=()=>true;await Promise.resolve();assert.deepEqual(f.events,[]);
  await updateSharedWorkers(f.agent,f.options);f.restored();
+});
+
+test('external Work settles with Worker RPCs open before the release fence',async()=>{
+ const f=fixture();let entered,finish;
+ const waiting=new Promise(r=>entered=r),gate=new Promise(r=>finish=r);
+ const external=gate.then(()=>{assert.equal(f.fenced,false,'receipt RPC must remain available');f.events.push('external-settled')});
+ f.agent.bilibili.mediaBusy=external.finally(()=>{f.agent.bilibili.mediaBusy=undefined});
+ const update=updateSharedWorkers(f.agent,{...f.options,timeoutMs:1000,onProgress:async p=>{if(p.waitingFor)entered()}});
+ await waiting;assert.equal(f.agent.bilibili.stopped,true);assert.equal(f.fenced,false);assert.deepEqual(f.events,[]);
+ finish();await update;
+ assert.deepEqual(f.events,['external-settled','fence','apply','stop:20','start:21','verify']);f.restored();
+});
+
+test('external Work timeout leaves its owner alive and never fences or installs',async()=>{
+ for(const kind of ['media','bilibili','favorites','dsh']){
+  const f=fixture(),pending=new Promise(()=>{});
+  if(kind==='media')f.agent.bilibili.mediaBusy=pending;
+  else if(kind==='bilibili')f.agent.bilibili.busy=pending;
+  else if(kind==='favorites')f.agent.favorites.job=pending;
+  else f.agent.dsh={running:new Set(['delegation'])};
+  await assert.rejects(updateSharedWorkers(f.agent,{...f.options,timeoutMs:5}),/timed out/);
+  assert.deepEqual(f.events,[]);assert.equal(f.fenced,false);f.restored();
+  if(kind==='media')assert.equal(f.agent.bilibili.mediaBusy,pending);
+ }
 });
 
 test('an idle sampling race retries only a 409 and retains one fence',async()=>{

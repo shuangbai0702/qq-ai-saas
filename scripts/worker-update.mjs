@@ -95,7 +95,9 @@ export async function updateSharedWorkers(agent,{release,heartbeat,apply,rollbac
    if(pulsing)return;pulsing=true;
    lastPulse=Promise.resolve().then(()=>heartbeat({maintenance:release})).catch(error=>{pulseError=error}).finally(()=>{pulsing=false});
   },500);pulse.unref();
-  await wait(()=>agent.controlIdle()&&!autonomy.busy&&!autonomy.active&&!autonomy.heartbeatTask,'Agent control and autonomous Work');
+  // External tasks may still need this Worker's receipt/lease RPCs to settle.
+  // Join them before fencing those routes; never wait on them behind a fence.
+  await wait(()=>agent.controlIdle()&&!autonomy.busy&&!autonomy.active&&!autonomy.heartbeatTask&&!bili.busy&&!bili.mediaBusy&&!favorites.job&&!agent.dsh?.running?.size,'Agent control, autonomous and external Work');
   const running=await agent.db.query("SELECT * FROM bots WHERE desired_state='running' AND deleted_at IS NULL ORDER BY id");check();
   assert.ok(running.length&&running.every(bot=>bot.runtime_mode==='shared'&&bot.group_id),'Expected shared Worker members');
   for(const bot of running){const record=await agent.host.record(bot.id,'protocol');assert.ok(record);protocols.set(bot.id,record)}
