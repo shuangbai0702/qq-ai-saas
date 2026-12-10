@@ -53,6 +53,44 @@ class RuntimeTests(unittest.TestCase):
         for foreign in ([{'role':'system','content':'unknown combined System'}],head+[persona_reference('unproved existing persona')]):
             self.assertEqual(checkpoint_persona(foreign,persona),foreign)
 
+    def test_admin_partial_checkpoint_restores_missing_persona_without_another_summary(self):
+        from context_protocol import persona_reference,system_vector_sha
+        from context_transport import foreground_system
+        journal=self.st.model_journals[SCOPE];persona='configured missing persona'
+        original=[{'role':'system','content':foreground_system()},*copy.deepcopy(self.base[1:])]
+        journal.serial+=1
+        self.assertTrue(journal.commit(Prepared(journal.serial,None,original,copy.deepcopy(original),{},1,time.time(),'fixture')))
+        self.st.system_contract.reserve(original,None,'fixture',time.time(),scope=SCOPE)
+        with self.st.db:
+            self.st.db.execute('UPDATE memory_reconstruction_checkpoints SET round_count=23 WHERE id=1')
+            self.st.db.execute("INSERT INTO memory_checkpoint_admin_overrides VALUES(1,'authenticated-admin','authorized-maintenance',?)",(time.time(),))
+        result=finish_semantic_batches(self.st,{'_persona':persona},SCOPE)
+        self.assertEqual((result['retired'],result['pending']),(1,0),result)
+        self.assertEqual(journal.last.base,[original[0],persona_reference(persona),original[-1]])
+        self.assertEqual(self.st.system_contract.scope_sha(SCOPE),system_vector_sha(journal.last.wire))
+        self.assertEqual(ReadonlyJournal(self.st.db,SCOPE).last.wire,journal.last.wire)
+        self.assertEqual(self.st.db.execute('SELECT round_count,state FROM memory_reconstruction_checkpoints WHERE id=1').fetchone(),(23,'consumed'))
+        self.assertEqual(self.st.db.execute('SELECT count(*) FROM memory_summaries').fetchone()[0],1)
+        before=copy.deepcopy(journal.last.wire)
+        self.assertEqual(finish_semantic_batches(self.st,{'_persona':persona},SCOPE)['pending'],0)
+        self.assertEqual(journal.last.wire,before)
+
+    def test_partial_checkpoint_persona_rejects_missing_exact_administrator_grant(self):
+        from context_protocol import SystemContractViolation
+        from context_transport import foreground_system
+        from web_base import checkpoint_persona
+        original=[{'role':'system','content':foreground_system()},*copy.deepcopy(self.base[1:])]
+        persona='configured missing persona'
+        self.st.system_contract.reserve(original,None,'fixture',time.time(),scope=SCOPE)
+        with self.st.db:
+            self.st.db.execute("UPDATE memory_reconstruction_checkpoints SET round_count=23,state='consumed' WHERE id=1")
+            self.st.db.execute("UPDATE memory_semantic_batches SET state='retired' WHERE checkpoint_id=1")
+            self.st.db.execute("INSERT INTO memory_checkpoint_admin_overrides VALUES(2,'another-admin','another-maintenance',?)",(time.time(),))
+        self.st.db.execute('BEGIN IMMEDIATE')
+        with self.assertRaisesRegex(SystemContractViolation,'checkpoint_persona_license_missing'):
+            self.st.system_contract.adopt_checkpoint_persona(original,checkpoint_persona(original,persona),persona,SCOPE,1)
+        self.st.db.rollback()
+
     def test_persona_duplicate_retires_with_licensed_batch_and_surviving_history_is_exact(self):
         from context_protocol import persona_reference
         journal=self.st.model_journals[SCOPE];persona='configured persona'

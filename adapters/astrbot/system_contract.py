@@ -93,19 +93,20 @@ class SystemContract:
         """Only the owned Persona normalization, in the Journal's transaction.
 
         This is not a general System permit. The original vector, exact owned
-        head projection and consumed 30-round batch must all match. Core Note
+        head projection and consumed licensed batch must all match. Core Note
         remains the cognitive owner's separately normalized checkpoint region.
         """
         from context_protocol import is_note,system_head
-        from memory_policy import DEFAULT_SUMMARY_ROUNDS
+        from summary_material import checkpoint_round_gate
         from web_base import checkpoint_persona
         expected=checkpoint_persona(previous,persona)
         head=lambda messages:[m for m in messages[:system_head(messages)] if not is_note(m)]
         if head(expected)==head(previous):return False
         if not self.db.in_transaction or head(candidate)!=head(expected):raise SystemContractViolation('checkpoint_persona_projection_invalid')
-        if not self.db.execute("""SELECT 1 FROM memory_reconstruction_checkpoints c
+        if not self.db.execute(f"""SELECT 1 FROM memory_reconstruction_checkpoints c
           JOIN memory_semantic_batches b ON b.checkpoint_id=c.id AND b.scope=c.scope
-          WHERE c.id=? AND c.scope=? AND c.round_count>=? AND c.state='consumed' AND b.state='retired'""",(checkpoint,scope,DEFAULT_SUMMARY_ROUNDS)).fetchone():
+          WHERE c.id=? AND c.scope=? AND {checkpoint_round_gate(self.db)}
+            AND c.state='consumed' AND b.state='retired'""",(checkpoint,scope)).fetchone():
             raise SystemContractViolation('checkpoint_persona_license_missing')
         before,after=system_vector_sha(previous),system_vector_sha(candidate)
         current=self.scope_sha(scope)
