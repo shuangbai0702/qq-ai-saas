@@ -13,7 +13,7 @@ export function AutonomyControls({config,onChange,kind,metrics}:Props){
   <label className="toggle-row"><div><b>定时关心主人</b><small>只向设置的主人发起私聊，需已有真实私聊记录。模型判断有自然动机才发；不使用主动联系概率抽签。</small></div><input aria-label="定时关心主人" type="checkbox" checked={b.ownerContactEnabled??behaviorDefaults.ownerContactEnabled} onChange={e=>update({ownerContactEnabled:e.target.checked})}/></label>
   <p>主人身份在人格与主人中统一设置；这里保留联系人判断条件。</p>
   {(b.ownerContactEnabled===false||!b.ownerUin||b.enabled===false)&&<p className="notice">暂不执行：{b.enabled===false?'聊天总开关已关闭':b.ownerContactEnabled===false?'定时关心主人已关闭':'尚未设置主人 QQ'}。设置的偏好会保留。</p>}
-  <div className="form-grid"><Field label="主人判断间隔（分钟）" hint="默认30分钟；私聊或群里与主人真实互动也会刷新等待时间。"><input aria-label="主人判断间隔（分钟）" type="number" min={15} max={1440} value={b.ownerContactIntervalMinutes??30} onChange={e=>update({ownerContactIntervalMinutes:Number(e.target.value)})}/></Field>
+  <div className="form-grid"><Field label="主人判断间隔（分钟）" hint="默认30分钟；私聊或群里与主人真实互动也会刷新等待时间，不叠加其他定时联系间隔。"><input aria-label="主人判断间隔（分钟）" type="number" min={15} max={1440} value={b.ownerContactIntervalMinutes??30} onChange={e=>update({ownerContactIntervalMinutes:Number(e.target.value)})}/></Field>
    <Field label="主人安静多久后可联系（分钟）"><input aria-label="主人安静多久后可联系（分钟）" type="number" min={5} max={1440} value={b.ownerContactIdleMinutes??10} onChange={e=>update({ownerContactIdleMinutes:Number(e.target.value)})}/></Field>
    <Field label="每日主人判断上限" hint="判断调用的上限，不等于实际发消息数量。设0不调用；发送仍共用下方每日定时联系额度。"><input aria-label="每日主人判断上限" type="number" min={0} max={48} value={b.ownerContactDailyChecks??48} onChange={e=>update({ownerContactDailyChecks:Number(e.target.value)})}/></Field></div>
   <p>主人没有回应或明确拒绝时停止追问；在其他群与同一个主人交流也会推迟私聊。首次启用先等待一个判断间隔，不会立即发送。</p>

@@ -169,6 +169,21 @@ class AutonomyTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(autonomy.owner_check_candidate(self.db,self.cfg,self.now));self.assertIsNone(autonomy.owner_delivery_candidate(self.db,self.cfg,self.now))
     def test_owner_waits_after_first_activation(self):
         self.contact();self.assertIsNone(autonomy.owner_check_candidate(self.db,self.cfg,self.now+3599));self.assertIsNotNone(autonomy.owner_check_candidate(self.db,self.cfg,self.now+3600))
+    async def test_owner_uses_own_interval_without_other_contacts_interval(self):
+        self.contact();self.cfg['behavior'].update(ownerContactIntervalMinutes=30,ownerContactIdleMinutes=10,proactiveIntervalSeconds=604800)
+        initiative.outgoing(self.db,'private:11111111','刚才真实发送的回复',self.now)
+        autonomy.note_interaction(self.db,self.cfg,'private:11111111','11111111',self.now)
+        self.db.execute('UPDATE contacts SET last_attempt=?',(self.now,));self.db.commit()
+        self.provider.answer={'contact':False,'topic':'没有想补充的内容'}
+        self.store.planner.maybe_start(self.cfg,self.provider,lambda:True,self.event,self.metrics,now=self.now+1799)
+        self.assertIsNone(self.store.planner.task);self.assertEqual(self.provider.calls,[])
+        self.store.planner.maybe_start(self.cfg,self.provider,lambda:True,self.event,self.metrics,now=self.now+1800)
+        await self.store.planner.task
+        self.assertEqual(len(self.provider.calls),1)
+        timing=json.loads(self.provider.calls[0]['prompt'])['changes']['conversation_timing']
+        self.assertEqual(timing['private_idle_seconds'],1800)
+        self.assertEqual(timing['last_proactive_attempt_at'],self.now)
+        self.assertEqual(self.db.execute('SELECT status FROM autonomy_owner_checks').fetchone()[0],'model_silent')
     def test_owner_group_interaction_refreshes_global_owner_clock(self):
         self.contact();autonomy.note_interaction(self.db,self.cfg,'group:12345','11111111',self.now+3500)
         self.assertIsNone(autonomy.owner_check_candidate(self.db,self.cfg,self.now+3600))
