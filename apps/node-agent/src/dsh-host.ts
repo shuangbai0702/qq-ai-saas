@@ -7,6 +7,7 @@ import {readFile,rm} from 'node:fs/promises';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {modelHttp} from '../../../packages/shared/model-http.js';
+import {DEFAULT_MODEL_OUTPUT_TOKENS} from '../../../packages/shared/model-defaults.js';
 import {redact} from '../../../packages/shared/security.js';
 import {atomicJson} from '../../../packages/shared/fs-atomic.js';
 import type {Sql} from '../../../packages/database/index.js';
@@ -341,7 +342,7 @@ export class DshHost{
       descriptions.push(await this.videoEvidence(this.agent.root,selection.sources[i],signal,async(evidence,mediaSignal)=>{
        await assertCurrent();let adapter:any,kernel:any;
        try{
-        adapter=await nativeModel({baseURL:`http://127.0.0.1:${this.port}/model/${task}/v1`,model:ctx.config.delegationModel||ctx.config.model,keyEnv,maxTokens:1024,images:evidence.images});
+        adapter=await nativeModel({baseURL:`http://127.0.0.1:${this.port}/model/${task}/v1`,model:ctx.config.delegationModel||ctx.config.model,keyEnv,maxTokens:DEFAULT_MODEL_OUTPUT_TOKENS,images:evidence.images});
         kernel=await createKernel({storageRoot:path.join(ctx.root,'dsh-sessions'),adapter});
         const host={identity:{...identity,delegationId:identity.delegationId+':'+i},assertCurrent,reserveModel:async()=>({settle:async(v:any)=>console.info('dsh video model',JSON.stringify({botId:bot.id,state:v.state,usage:v.usage}))})};
         const text=await delegateVideo(kernel,host,evidence.text,adapter.images,mediaSignal);await assertCurrent();

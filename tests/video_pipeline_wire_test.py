@@ -35,6 +35,7 @@ class VideoWire(Activity):
                 return web.json_response({'id':'main-fixture','model':'fixture','usage':{'prompt_tokens':100,'completion_tokens':10},'choices':[{'index':0,'message':{'role':'assistant','content':'[NO_REPLY]'},'finish_reason':'stop'}]})
             self.assertEqual(request.headers['Authorization'],'Bearer video-fixture-key');video_requests.append(body)
             self.assertEqual(body['model'],'video-fixture');self.assertEqual(len(body['messages']),2)
+            self.assertEqual(body.get('max_completion_tokens',body.get('max_tokens')),32768)
             self.assertIn('视频转成供主线阅读的精炼描述',body['messages'][0]['content'])
             wire=json.dumps(body,ensure_ascii=False)
             for absent in ('UNRELATED_DSH_TOOL_PROMPT','Synthetic stable persona','QQ消息来源','private-video-token','原有历史'):
@@ -92,7 +93,7 @@ class VideoWire(Activity):
             self.assertEqual(len(main_requests),1);self.assertEqual(set(st.model_journals),{'bot_shared'})
             self.assertEqual(list((Path(directory.name)/'media-tasks').iterdir()),[])
             self.assertFalse((Path(lease['root'])/'dsh-sessions').exists(),'No persistent DSH conversation/video copy')
-            print('VIDEO_WIRE_RESULT '+json.dumps({'dshRequests':1,'mainRequests':1,'events':['201','202'],'videoDescriptionCopies':1,'frameCount':4,'mainVideoBytes':0,'realQQSends':0,'paidModelCalls':0}))
+            print('VIDEO_WIRE_RESULT '+json.dumps({'dshRequests':1,'mainRequests':1,'maxOutputTokens':video_requests[0].get('max_completion_tokens',video_requests[0].get('max_tokens')),'events':['201','202'],'videoDescriptionCopies':1,'frameCount':4,'mainVideoBytes':0,'realQQSends':0,'paidModelCalls':0}))
         finally:
             release.set()
             if node:

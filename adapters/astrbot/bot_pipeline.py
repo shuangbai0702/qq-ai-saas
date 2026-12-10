@@ -933,7 +933,8 @@ class BotPipeline:
             if internal:
                 if data.get('origin')!='model' or not data.get('parentActionId') or data.get('senderId')!='0':continue
             elif data.get('origin')=='model' or data.get('scope')!=work.scope or data.get('senderId')!=work.subject:continue
-            if any(data.get(k)!=work.lease.get(k) for k in ('tenantId','botId','generation')):continue
+            keys=('tenantId','botId','generation') if internal else ('tenantId','botId')
+            if any(data.get(k)!=work.lease.get(k) for k in keys):continue
             result.append({'request_id':id,'objective':data['objective'],'state':state,'receipt':json.loads(receipt) if receipt else None})
             if len(result)>=16:break
         return result
@@ -973,7 +974,7 @@ class BotPipeline:
         name can create this permission. One action owns all of its bubbles.
         An uncertain or confirmed action can never be replaced by another ID.
         """
-        if not isinstance(source,dict) or source.get('handoffId')!=goal_id:return None
+        if not isinstance(identity,dict) or not isinstance(source,dict) or source.get('handoffId')!=goal_id:return None
         from contextlib import nullcontext
         # A tool caller may atomically reserve the original reply and its
         # protocol intent. Do not commit that caller's transaction halfway.
@@ -989,15 +990,19 @@ class BotPipeline:
             if receipt.get('goalId')!=goal_id:return None
             # A fresh authenticated Work grants CURRENT authority. Mode/goal
             # edits advance epoch but do not revoke an accepted durable request;
-            # tenant, bot and QQ generations still cannot be crossed. A config
-            # save may change revision without canceling this accepted request;
-            # only a caller already bound to the current authenticated lease
-            # may carry it forward. The immutable original source stays intact.
+            # tenant and bot still cannot be crossed. A restart or config save
+            # does not revoke the accepted human request. Only the CURRENT
+            # authenticated lease may carry it forward; a changed generation
+            # also requires its live, owned internal Work. The original source
+            # and any uncertain/confirmed send reservation stay intact.
             keys=('tenantId','botId','generation','revision')
-            if any(data.get(k)!=identity.get(k) for k in keys[:3]):return None
+            if any(data.get(k)!=identity.get(k) for k in keys[:2]):return None
             if any(k in source and source[k]!=data.get(k) for k in keys):return None
-            if data.get('revision')!=identity.get('revision'):
+            if any(data.get(k)!=identity.get(k) for k in keys[2:]):
                 if not isinstance(current_lease,dict) or any(current_lease.get(k)!=identity.get(k) for k in keys):return None
+            if data.get('generation')!=identity.get('generation') and not self.db.execute(
+                    "SELECT 1 FROM pipeline_events WHERE event=? AND subject=? AND source='autonomous' AND status IN ('received','sending') AND expires_at>?",
+                    (identity.get('id'),'service:'+str(identity.get('botId')),time.time())).fetchone():return None
             if any(data.get(k)!=source.get(k) for k in ('eventId','scope','senderId')):return None
             now=time.time()*1000
             due=data['at']+data['delaySeconds']*1000

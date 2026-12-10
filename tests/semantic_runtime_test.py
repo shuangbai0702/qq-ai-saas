@@ -31,6 +31,28 @@ class RuntimeTests(unittest.TestCase):
         p=Prepared(1,None,copy.deepcopy(self.base),copy.deepcopy(self.base),state,1,time.time(),'initial')
         self.assertTrue(journal.commit(p));self.st.model_journals[SCOPE]=journal
     def tearDown(self):self.st.close();self.temp.cleanup()
+    def test_missing_persona_restored_only_by_consumed_checkpoint_and_current_config(self):
+        from context_protocol import CHARACTER_CARD_MARKER,persona_reference,system_vector_sha,SystemContractViolation
+        from context_transport import foreground_system
+        from web_base import checkpoint_persona
+        journal=self.st.model_journals[SCOPE];persona='configured missing persona'
+        head=[{'role':'system','content':foreground_system()},{'role':'system','content':CHARACTER_CARD_MARKER+'world\nexact world'}]
+        original=head+copy.deepcopy(self.base[1:]);journal.serial+=1
+        self.assertTrue(journal.commit(Prepared(journal.serial,None,original,copy.deepcopy(original),{},1,time.time(),'fixture')))
+        self.st.system_contract.reserve(original,None,'fixture',time.time(),scope=SCOPE)
+        candidate=checkpoint_persona(original,persona)
+        self.assertEqual(candidate,head+[persona_reference(persona)]+self.base[1:])
+        self.st.db.execute('BEGIN IMMEDIATE')
+        with self.assertRaises(SystemContractViolation):self.st.system_contract.adopt_checkpoint_persona(original,candidate,persona,SCOPE,1)
+        self.st.db.rollback();self.assertEqual(journal.last.wire,original)
+        result=finish_semantic_batches(self.st,{'_persona':persona},SCOPE)
+        self.assertEqual((result['retired'],result['pending']),(1,0),result)
+        self.assertEqual(journal.last.base,head+[persona_reference(persona),self.base[-1]])
+        self.assertEqual(self.st.system_contract.scope_sha(SCOPE),system_vector_sha(journal.last.wire))
+        self.assertEqual(ReadonlyJournal(self.st.db,SCOPE).last.wire,journal.last.wire)
+        for foreign in ([{'role':'system','content':'unknown combined System'}],head+[persona_reference('unproved existing persona')]):
+            self.assertEqual(checkpoint_persona(foreign,persona),foreign)
+
     def test_persona_duplicate_retires_with_licensed_batch_and_surviving_history_is_exact(self):
         from context_protocol import persona_reference
         journal=self.st.model_journals[SCOPE];persona='configured persona'

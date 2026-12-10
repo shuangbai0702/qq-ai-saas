@@ -110,11 +110,11 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
             # image/audio/content parts exactly once afterwards.
             if prompt is not None:
                 marker={'role':'user','content':prompt}
-                contexts=shared_context.current_view(contexts+[marker],work.scope,work.event_id,service=work.source not in ('message','deferred_group'))
+                contexts=shared_context.current_view(contexts+[marker],work.scope,work.event_id,service=work.source not in ('message','deferred_group'),system_prompt=bound.arguments.get('system_prompt'))
                 if not contexts or contexts[-1]!=marker:raise ValueError('shared_context_current_prompt_changed')
                 contexts=contexts[:-1]
             else:
-                contexts=shared_context.current_view(contexts,work.scope,work.event_id,service=work.source not in ('message','deferred_group'))
+                contexts=shared_context.current_view(contexts,work.scope,work.event_id,service=work.source not in ('message','deferred_group'),system_prompt=bound.arguments.get('system_prompt'))
             bound.arguments['contexts']=contexts
         from model_images import preparation_budget
         async with preparation_phase(image_owner,'sdk_payload'):

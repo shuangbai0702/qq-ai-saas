@@ -204,6 +204,32 @@ class SemanticProviderWire(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.requests[0][field],self.requests[1][field])
         self.assertEqual(metrics['summaryNonstreamFallbacks'],1)
 
+    async def test_missing_persona_returns_at_licensed_checkpoint_with_exact_card_and_fresh_memory(self):
+        import time
+        from dataclasses import replace
+        from context_protocol import CHARACTER_CARD_MARKER,persona_reference,system_vector_sha,model_json
+        from context_transport import foreground_system
+        self.populate();persona='current configured persona';self.cfg['_persona']=persona
+        before=copy.deepcopy(self.journal.last)
+        self.system={'role':'system','content':foreground_system()}
+        card={'role':'system','content':CHARACTER_CARD_MARKER+'world\nExact card'}
+        base=[self.system,card,*before.base[1:]];wire=[self.system,card,*before.wire[1:]]
+        self.journal.serial+=1
+        self.assertTrue(self.journal.commit(replace(before,serial=self.journal.serial,base=base,wire=wire)))
+        self.store.system_contract.reserve(wire,None,'before',time.time(),scope=SCOPE)
+        self.assertNotIn(persona,model_json(wire))
+        await self.summarize()
+        self.assertEqual(self.callbacks[-1][1]['retired'],1,self.callbacks)
+        current=self.store.model_journals[SCOPE].last
+        await self.provider.text_chat(contexts=current.wire,prompt=None,func_tool=None)
+        actual=self.requests[-1]['messages']
+        self.assertEqual(actual[0],self.system);self.assertEqual(actual.count(card),1)
+        self.assertEqual(actual.count(persona_reference(persona)),1)
+        self.assertLess(actual.index(card),actual.index(persona_reference(persona)))
+        self.assertIn(SUMMARY,model_json(actual));self.assertIn(self.new,actual)
+        self.assertEqual(self.store.system_contract.scope_sha(SCOPE),system_vector_sha(actual))
+        for old in self.originals:self.assertNotIn(old,model_json(actual))
+
     @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
     async def test_complete_json_without_terminal_reason_uses_audited_local_checkpoint(self):
         self.populate()

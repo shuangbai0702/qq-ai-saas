@@ -475,7 +475,7 @@ def native_tail(messages,scope,event,service=False):
     return copy.deepcopy(tail)
 
 
-def current_view(messages,scope,event,service=False):
+def current_view(messages,scope,event,service=False,system_prompt=None):
     """SDK contributes NEW input and platform packets, never old media copies.
 
     The canonical submitted prefix is appended separately by compose(). Do not
@@ -483,7 +483,10 @@ def current_view(messages,scope,event,service=False):
     """
     from context_transport import READONLY_CURRENT,EVENT_CONTEXT_CURRENT
     from readonly_journal import system_head
-    boundary=system_head(messages)
+    # The SDK has not prepended its separate System yet. Use that actual
+    # preamble only to locate the base; it is still emitted once by the SDK.
+    preamble=[{'role':'system','content':system_prompt}] if system_prompt else []
+    boundary=system_head(preamble+messages)-len(preamble)
     head=messages[:boundary]+[m for m in messages[boundary:] if m.get('role')=='user' and isinstance(m.get('content'),str)
           and m['content'].startswith((READONLY_CURRENT+'\n',EVENT_CONTEXT_CURRENT+'\n'))]
     return copy.deepcopy(head)+native_tail(messages,scope,event,service)

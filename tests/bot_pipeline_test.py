@@ -1,9 +1,9 @@
-import math,sqlite3,sys,time,unittest,subprocess
+import json,math,sqlite3,sys,time,unittest,subprocess
 from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace as NS
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'adapters'/'astrbot'))
-from bot_pipeline import BotPipeline,ContextBuilder,OutputPlan,message_receipt,effect_units,annotate_speaker
+from bot_pipeline import BotPipeline,ContextBuilder,OutputPlan,Work,message_receipt,effect_units,annotate_speaker
 
 
 def event(group='',sender='12345',message='101',source=None):
@@ -132,6 +132,30 @@ class Pipeline(unittest.TestCase):
   self.assertEqual(OutputPlan(('one','image'),(0,.8)).messages,('one','image'))
   for messages,delays in [((),()),(('one',),()),(tuple(range(5)),(0,)*5),(('one',),(-1,)),(('one',),(math.nan,)),(('one',),(math.inf,)),(('one',),(True,))]:
    with self.assertRaises(ValueError):OutputPlan(messages,delays)
+ def test_durable_human_request_rebind_requires_current_work_and_keeps_original_reservation(self):
+  identity={'tenantId':'t','botId':'b','epoch':1,'generation':2,'revision':3}
+  scope='private:12345';sender='12345'
+  original_work=Work('b',scope,sender,'90000000','request','message',time.time(),identity);original_work.ledger_owner=True
+  result=self.p.propose_handoff(original_work,identity,{'kind':'message','objective':'wake me','delaySeconds':0})
+  goal=result['requestId'];self.p.acknowledge_handoff(1,goal,{'status':'accepted','goalId':goal})
+  source={'handoffId':goal,'eventId':'request','scope':scope,'senderId':sender}
+  lease={**identity,'generation':4,'revision':5}
+  current={**lease,'id':'current-service','cycleId':'current-cycle','expiresAt':time.time()*1000+30000}
+  self.assertIsNone(self.p.request_reply(current,goal,source,current_lease=lease))
+  self.p.bind_internal(event(),lease,current,'self','wake me')
+  self.assertIsNone(self.p.request_reply(current,goal,source))
+  for bad in ({**lease,'tenantId':'other'},{**lease,'botId':'other'},{**lease,'generation':3}):
+   self.assertIsNone(self.p.request_reply(current,goal,source,current_lease=bad))
+  self.assertIsNone(self.p.request_reply(current,goal,{**source,'senderId':'99999999'},current_lease=lease))
+  self.assertIsNotNone(self.p.request_reply(current,goal,source,current['id'],reserve=True,current_lease=lease))
+  later={**current,'id':'different-service'};self.p.bind_internal(event(),lease,later,'self','wake me')
+  self.assertIsNone(self.p.request_reply(later,goal,source,later['id'],reserve=True,current_lease=lease))
+  original=json.loads(self.db.execute('SELECT data FROM pipeline_handoffs WHERE id=?',(goal,)).fetchone()[0])
+  self.assertEqual(original['generation'],2)
+  owner=Work('b',scope,sender,'90000000','cancel','message',time.time(),lease);owner.ledger_owner=True
+  self.assertEqual(self.p.handoff_catalog(owner)[0]['request_id'],goal)
+  self.p.cancel_handoff(owner,goal)
+  self.assertIsNone(self.p.request_reply(current,goal,source,current['id'],current_lease=lease))
  def test_stage_evidence_is_bounded_and_contains_no_chat_content(self):
   work=self.bind()
   for _ in range(30):work.stage('context');work.stage('model_tools')

@@ -88,6 +88,17 @@ class Activity(unittest.IsolatedAsyncioTestCase):
 
     async def activate(self,identifier=None,continuation=False,action_patch=None):
         return await self.brain.execute('qq',self.activation_request(identifier,continuation,action_patch))
+    async def test_configured_persona_survives_pre_sdk_projection_and_next_request_prefix(self):
+        from context_protocol import persona_reference,model_json
+        await self.activate()
+        first=copy.deepcopy(self.requests[-1]['messages'])
+        persona=self.settings['qq']['config']['systemPrompt']
+        self.assertIn(persona_reference(persona),first)
+        self.assertEqual(model_json(first).count(persona),1)
+        await self.activate()
+        self.assertEqual(self.requests[-1]['messages'][:len(first)],first)
+        self.assertEqual(model_json(self.requests[-1]['messages']).count(persona),1)
+
     async def test_due_goal_reference_reaches_sdk_once_without_a_goal_snapshot(self):
         due={'id':'00000000-0000-4000-8000-000000000099','revision':3,'status':'active','notBefore':int(time.time()*1000)-1000}
         with patch('autonomous_goals.manifest',return_value={'fixture':True}):
@@ -132,6 +143,12 @@ class Activity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.requests),1)
         self.assertFalse(any(action.startswith('send_') for action,_ in self.native_calls))
     async def test_scheduled_private_reply_passes_native_guard_only_with_exact_reservation(self):
+        await self.scheduled_private_reply()
+
+    async def test_scheduled_private_reply_survives_relogin_with_current_work_and_native_guard(self):
+        await self.scheduled_private_reply(prior_generation=0)
+
+    async def scheduled_private_reply(self,prior_generation=None):
         import group_actions
         from aiocqhttp import CQHttp
         from astrbot.core.platform.astr_message_event import current_message_event
@@ -141,6 +158,7 @@ class Activity(unittest.IsolatedAsyncioTestCase):
         self.st.pipeline.bind_internal(event,s,identity,'self','test reminder')
         request={**{k:s[k] for k in ('tenantId','botId','generation','revision')},'id':'goal',
             'eventId':'original','scope':'private:12345678','senderId':'12345678','kind':'message','at':int(time.time()*1000)-2000,'delaySeconds':1}
+        if prior_generation is not None:request['generation']=prior_generation
         db.execute("INSERT INTO pipeline_handoffs VALUES(?,1,?,'accepted',?,?)",('goal',json.dumps(request),json.dumps({'goalId':'goal'}),time.time()));db.commit()
         token=current_message_event.set(event);call=group_actions.tool_action_id.set('exact-call')
         try:

@@ -90,7 +90,7 @@ class SystemContract:
         return row[0] if row else None
 
     def adopt_checkpoint_persona(self,previous,candidate,persona,scope,checkpoint):
-        """Only proved duplicate Persona removal, in the Journal's transaction.
+        """Only the owned Persona normalization, in the Journal's transaction.
 
         This is not a general System permit. The original vector, exact owned
         head projection and consumed 30-round batch must all match. Core Note

@@ -17,6 +17,20 @@ def user(scope,event,text='hello'):
 
 
 class EventDeltas(unittest.TestCase):
+    def test_pre_sdk_projection_preserves_note_cards_persona_without_replaying_media(self):
+        from context_protocol import FOUNDATION_CURRENT,CHARACTER_CARD_MARKER,persona_reference
+        current=user('private:12345678','new');old=user('private:12345678','old')
+        old['content']=[{'type':'text','text':old['content']},{'type':'image_url','image_url':{'url':'data:image/gif;base64,OLD'}}]
+        packet={'role':'user','content':READONLY_CURRENT+'\n{}'}
+        for note in ([],[{'role':'user','content':FOUNDATION_CURRENT+'\n'+model_json({'region':'core_note','core_note':{'text':'owned note'}})}]):
+            for count in range(6):
+                cards=[{'role':'system','content':CHARACTER_CARD_MARKER+str(i)+'\ncard '+str(i)} for i in range(count)]
+                base=note+cards+[persona_reference('configured persona')]
+                incoming=base+[old,packet,current];before=copy.deepcopy(incoming)
+                selected=shared_context.current_view(incoming,'private:12345678','new',system_prompt='actual pending platform System')
+                self.assertEqual(selected,base+[packet,current]);self.assertEqual(incoming,before)
+                self.assertEqual(model_json(selected).count('configured persona'),1)
+
     def test_35_appends_and_restart_restore_exact_event_contract(self):
         db=sqlite3.connect(':memory:');j=ReadonlyJournal(db,'bot_shared')
         base=[{'role':'system','content':'fixed bytes'}];old=[];restored=None;full_bytes=0

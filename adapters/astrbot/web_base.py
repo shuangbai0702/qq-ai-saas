@@ -67,17 +67,24 @@ def without_sdk_persona(text,persona):
 
 
 def checkpoint_persona(messages,persona):
-    """Coalesce proven SDK duplicates only inside a licensed checkpoint.
+    """Complete the owned Persona only inside a licensed checkpoint.
 
-    The caller supplies the current configuration Persona. Its exact owned
-    reference must already exist; unrelated material and all dynamic history
-    remain untouched. This function grants no ordinary-request edit permit.
+    The caller supplies the current configuration Persona. Restore its omitted
+    slot only in a recognizable independent platform/card base; otherwise an
+    exact owned reference must exist. Unrelated material and dynamic history
+    stay untouched. This grants no ordinary-request edit permit.
     """
-    from context_protocol import is_persona_reference,persona_reference
+    from context_protocol import is_persona_reference,persona_reference,is_card,is_note
     if not isinstance(persona,str) or not persona:return messages
     head=system_head(messages)
     def value(message):return json.loads(message['content'].split('\n',1)[1])['persona']
-    if not any(is_persona_reference(m) and value(m)==persona for m in messages[:head]):return messages
+    if not any(is_persona_reference(m) and value(m)==persona for m in messages[:head]):
+        if (head and messages[0].get('role')=='system'
+                and isinstance(messages[0].get('content'),str)
+                and messages[0]['content'].startswith('[FishBot 平台基础规则]\n')
+                and all(is_card(m) or is_note(m) for m in messages[1:head])):
+            return messages[:head]+[persona_reference(persona)]+messages[head:]
+        return messages
     result=[];kept=False
     for message in messages[:head]:
         if not is_persona_reference(message):result.append(message);continue
