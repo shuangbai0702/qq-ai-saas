@@ -281,8 +281,10 @@ def start(core,settings,store,metrics):
                 if retry and time.monotonic()<retry['until']:continue
                 try:
                     brain=getattr(core,'_hosted_autonomous',None)
-                    from bilibili_tools import resume_completion
+                    from tool_completion import resume_completion
                     st=store(id,s)
+                    from dsh_runtime import advance as advance_dsh
+                    advance_dsh(core,id,s,st,settings)
                     if getattr(st,'compression_active',False):continue
                     if await resume_scope_input(core,id,s,st,settings):continue
                     if getattr(st,'compression_boundary',None) is not None:continue

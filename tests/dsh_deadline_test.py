@@ -1,4 +1,4 @@
-"""The real SDK executor borrows Work lifetime only for ordinary delegation."""
+"""Async acceptance retains the SDK default timeout and cleanup."""
 import asyncio,sys,unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -14,7 +14,6 @@ class Tests(unittest.IsolatedAsyncioTestCase):
  async def test_per_call_lifetime_preserves_other_deadlines_and_cancellation_cleanup(self):
   event=NS();context=ContextWrapper(context=NS(event=event));entered=asyncio.Event();released=[]
   class Delegate(FunctionTool):
-   hosted_work_lifetime=True
    async def call(self,context,**arguments):
     if arguments.get('wait'):
      try:entered.set();await asyncio.Event().wait()
@@ -27,7 +26,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
   with patch.object(ToolLoopAgentRunner,'reset',ToolLoopAgentRunner.reset),patch.object(ToolLoopAgentRunner,'_handle_function_tools',ToolLoopAgentRunner._handle_function_tools),patch.object(FunctionToolExecutor,'_execute_local',FunctionToolExecutor.__dict__['_execute_local']):
    _install_tool_catalog(lambda current:current is event)
    with patch('asyncio.wait_for',observe):
-    for arguments,expected in [({},None),({'image':{}},120)]:
+    for arguments,expected in [({},120),({'image':{}},120)]:
      deadlines.clear();result=[row async for row in FunctionToolExecutor._execute_local(tool,context,**arguments)]
      self.assertEqual(result[0].content[0].text,'real result');self.assertEqual(set(deadlines),{expected})
      self.assertEqual(context.tool_call_timeout,120)

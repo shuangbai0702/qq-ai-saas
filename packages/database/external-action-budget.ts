@@ -1,21 +1,12 @@
 import type {Sql} from './index.js';
-import {runtimeStatus} from '../shared/runtime-status.js';
+import {lockBudgetCycle,activeCycle} from './autonomous-budget.js';
 import {runtimeClient} from '../shared/runtime-client.js';
 import type {RuntimeCall} from '../shared/runtime-client.js';
+import {delegatedWork,currentDelegatedWork,type DelegationLease} from './delegated-work.js';
 
 const conflict=(message:string)=>Object.assign(new Error(message),{statusCode:409});
 // QQ reservations belong to the original cycle budget, alongside model usage.
 // Every platform locks that cycle before changing a reservation or settlement.
-export async function lockExternalCycle(db:Sql,bot:any,workId:string,epoch:number,active=true){
- const params=[workId,bot.id??bot.bot_id,bot.tenant_id,epoch];
- await db.query('SELECT id FROM autonomy_cycles WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 AND epoch=$4 FOR UPDATE',params);
- const [row]=await db.query(`SELECT c.*,c.state AS action_status,c.work_expires_at AS expires_at,s.epoch AS current_epoch,s.config AS current_config,b.generation AS current_generation,b.revision AS current_revision,b.health,b.desired_state,b.deleted_at
- FROM autonomy_cycles c JOIN autonomy_settings s ON s.bot_id=c.bot_id AND s.tenant_id=c.tenant_id JOIN bots b ON b.id=c.bot_id AND b.tenant_id=c.tenant_id
- WHERE c.id=$1 AND c.bot_id=$2 AND c.tenant_id=$3 AND c.epoch=$4`,params);
- if(active&&row?.current_config?.rollout==='shadow')throw conflict('shadow禁止真实外部写入');
- if(!row||active&&(row.finished_at||row.action_status!=='acting'||+new Date(row.expires_at)<=Date.now()||row.current_epoch!==epoch||row.current_config.mode!=='active'||(row.current_config.rollout??'live')!=='live'||row.current_generation!==row.generation||row.current_revision!==row.config_revision||!runtimeStatus(row).online))throw conflict('自主外部动作工作已失效');
- return row;
-}
 export async function externalCount(db:Sql,cycleId:string){
  const [r]=await db.query(`SELECT count(*) AS total FROM autonomy_cycles c CROSS JOIN LATERAL jsonb_each(COALESCE(c.budget->'qqExternalRequests','{}'::jsonb)) work CROSS JOIN LATERAL jsonb_each(work.value) e WHERE c.id=$1 AND e.value->>'status'<>'released'`,[cycleId]);
  return Number(r.total);
@@ -35,10 +26,16 @@ export async function settleCycleExternal(db:Sql,cycle:any){
  }
  return count;
 }
-type ExternalBudget={workId:string;epoch:number;logicalActionId:string;phase:'reserve'|'confirmed'|'unknown'|'released'};
-export async function qqExternalBudget(db:Sql,bot:any,v:ExternalBudget){return db.transaction(tx=>qqExternalBudgetInTransaction(tx,bot,v))}
-export async function qqExternalBudgetInTransaction(tx:Sql,bot:any,v:ExternalBudget){
-  const cycle=await lockExternalCycle(tx,bot,v.workId,v.epoch,v.phase==='reserve');
+type ExternalBudget={workId:string;epoch:number;logicalActionId:string;phase:'reserve'|'confirmed'|'unknown'|'released';delegation?:DelegationLease};
+export async function qqExternalBudget(db:Sql,bot:any,v:ExternalBudget){
+ const proof=v.phase==='reserve'&&v.delegation?await delegatedWork(db,bot,v.delegation):undefined;
+ return db.transaction(tx=>qqExternalBudgetInTransaction(tx,bot,v,proof));
+}
+export async function qqExternalBudgetInTransaction(tx:Sql,bot:any,v:ExternalBudget,proof?:any){
+  const cycle=await lockBudgetCycle(tx,bot,v.workId,v.epoch);
+  if(v.phase==='reserve'&&cycle?.current_config?.rollout==='shadow')throw conflict('shadow禁止真实外部写入');
+  if(!cycle||v.phase==='reserve'&&!v.delegation&&!activeCycle(cycle,true))throw conflict('自主外部动作工作已失效');
+  if(v.phase==='reserve'&&v.delegation&&!currentDelegatedWork(proof,v.delegation,cycle,true))throw conflict('自主委托授权已失效');
   const requests={...(cycle.budget.qqExternalRequests||{})};
   const effects={...(requests[v.workId]||{})},old=effects[v.logicalActionId];
   if(v.phase==='reserve'){

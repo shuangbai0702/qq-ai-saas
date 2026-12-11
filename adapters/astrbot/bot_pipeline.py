@@ -1058,10 +1058,14 @@ class BotPipeline:
         # canceled. It does not grant permission for a later message.
         self.db.execute("UPDATE pipeline_action_effects SET state='confirmed',receipt=? WHERE action=? AND sequence=? AND state='dispatching'",(str(receipt)[:256],work.event_id,sequence));self.db.commit()
 
+    def effect_receipts(self,id):
+        """Read original dispatch evidence without retaining retired computation."""
+        return [{'id':id+':'+str(seq),'logicalActionId':id+':message:'+target if method in ('send_private_msg','send_group_msg') else id+':'+str(seq),'method':method,'target':target,'status':'unknown' if state=='dispatching' else state,'receipt':receipt} for seq,method,target,state,receipt in self.db.execute('SELECT sequence,method,target,state,receipt FROM pipeline_action_effects WHERE action=? ORDER BY sequence',(id,))]
+
     def internal_result(self,id):
         row=self.db.execute("SELECT status,result FROM pipeline_events WHERE event=? AND source='autonomous'",(id,)).fetchone()
         if not row:return None
-        effects=[{'id':id+':'+str(seq),'logicalActionId':id+':message:'+target if method in ('send_private_msg','send_group_msg') else id+':'+str(seq),'method':method,'target':target,'status':'unknown' if state=='dispatching' else state,'receipt':receipt} for seq,method,target,state,receipt in self.db.execute('SELECT sequence,method,target,state,receipt FROM pipeline_action_effects WHERE action=? ORDER BY sequence',(id,))]
+        effects=self.effect_receipts(id)
         result=json.loads(row[1]) if row[1] else None
         if result:
             result['effects']=effects

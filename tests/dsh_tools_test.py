@@ -50,19 +50,17 @@ class DshBridge(unittest.IsolatedAsyncioTestCase):
         self.hold_eof=True
         token=tool_action_id.set('late-final')
         try:
-            task=asyncio.create_task(self.tool().call(self.context,goal='check'))
+            task=asyncio.create_task(self.tool().run(self.context,goal='check'))
             await self.final_written.wait()
             self.file.write_text(json.dumps({**self.bridge,'revision':2}),encoding='utf8')
             self.release.set()
-            result=await task
-            self.assertNotIn('old conclusion',result)
-            self.assertIn('未完成',result)
+            with self.assertRaisesRegex(ValueError,'configuration_changed'):await task
         finally:tool_action_id.reset(token)
     async def test_text_only_revision_keeps_in_flight_result_but_permission_change_does_not(self):
         self.hold_eof=True;self.bridge['authorityHash']='1'*64;self.file.write_text(json.dumps(self.bridge),encoding='utf8')
         token=tool_action_id.set('text-only-final')
         try:
-            task=asyncio.create_task(self.tool().call(self.context,goal='check'))
+            task=asyncio.create_task(self.tool().run(self.context,goal='check'))
             await self.final_written.wait()
             self.file.write_text(json.dumps({**self.bridge,'revision':2,'token':'b'*64}),encoding='utf8')
             self.release.set();self.assertEqual(await task,'old conclusion')
@@ -73,7 +71,7 @@ class DshBridge(unittest.IsolatedAsyncioTestCase):
     async def test_exact_work_and_final_only(self):
         tool=self.tool();self.assertEqual(tool.name,'dsh_delegate');self.assertEqual(set(tool.parameters['properties']),{'goal','background','constraints','continue_task'})
         token=tool_action_id.set('real-call')
-        try:result=await tool.call(self.context,goal='查证')
+        try:result=await tool.run(self.context,goal='查证')
         finally:tool_action_id.reset(token)
         self.assertEqual(result,'真实结果\nhttps://example.org/')
         parent=self.payloads[0]['parent'];self.assertEqual(parent['origin_event'],'event');self.assertEqual(self.payloads[0]['delegationId'],'real-call')
@@ -87,10 +85,10 @@ class DshBridge(unittest.IsolatedAsyncioTestCase):
         token=tool_action_id.set('vision-call')
         try:
             with patch('semantic_media.delegation_originals',return_value=None):
-                self.assertIn('没有可用于',await tool.call(self.context,goal='查看细节',image=selection))
+                self.assertIn('没有可用于',await tool.run(self.context,goal='查看细节',image=selection))
             self.assertEqual(self.payloads,[])
             with patch('semantic_media.delegation_originals',return_value=originals) as lookup:
-                self.assertEqual(await tool.call(self.context,goal='查看细节',image=selection),'原图结论')
+                self.assertEqual(await tool.run(self.context,goal='查看细节',image=selection),'原图结论')
             lookup.assert_called_once_with(self.db,self.work.scope,self.work.scope,self.work.event_id,[2])
         finally:tool_action_id.reset(token)
         self.assertTrue(self.payloads[0]['imageAnalysis'])
@@ -109,28 +107,14 @@ class DshBridge(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.payloads,[])
     async def test_late_success_is_not_committed_to_stale_work(self):
         self.delay=True;token=tool_action_id.set('real-call')
-        try:task=asyncio.create_task(self.tool().call(self.context,goal='查证'))
+        try:task=asyncio.create_task(self.tool().run(self.context,goal='查证'))
         finally:tool_action_id.reset(token)
         await self.ready.wait();self.live=False;self.release.set()
         with self.assertRaises(asyncio.CancelledError):await task
-    async def test_actual_receipt_assembly_preserves_plain_final_and_failure_text(self):
-        from tool_outcome import structured
-        tool=structured(self.tool())
-        token=tool_action_id.set('wrapped-real-call')
-        try:
-            result=await tool.call(self.context,goal='查证')
-            self.assertEqual(result,'真实结果\nhttps://example.org/')
-            with self.assertRaises(ValueError):json.loads(result)
-            self.db.execute("UPDATE pipeline_events SET status='completed'")
-            failure=await structured(self.tool()).call(self.context,goal='查证')
-            self.assertIn('委托执行未完成',failure)
-            with self.assertRaises(ValueError):json.loads(failure)
-        finally:tool_action_id.reset(token)
-
     async def test_follow_up_forwards_only_reference_under_the_current_work(self):
         token=tool_action_id.set('new-follow-up-call')
         try:
-            result=await self.tool().call(self.context,goal='进一步解释结果',continue_task='earlier-call')
+            result=await self.tool().run(self.context,goal='进一步解释结果',continue_task='earlier-call')
             self.assertEqual(result,'真实结果\nhttps://example.org/')
             self.assertEqual(self.payloads[0]['delegationId'],'new-follow-up-call')
             self.assertEqual(self.payloads[0]['continueDelegationId'],'earlier-call')

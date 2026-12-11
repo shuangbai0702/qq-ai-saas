@@ -58,11 +58,31 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
     vision_enabled='image_analysis' in bridge.get('capabilities',[])
     class Delegate(FunctionTool):
         hosted_effect=False
-        hosted_work_lifetime=True
         @property
         def hosted_final_text(self):return True
         async def call(self,context,goal,background='',constraints=None,image=None,continue_task=None):
-            try:return await self.run(context,goal,background,constraints,image=image,continue_task=continue_task)
+            try:
+                inputs=delegation_input(goal,background,constraints,image,continue_task)
+                record=parent_record(settings,event,current,db,context)
+                if not bridge_current(settings,bridge):raise ValueError('dsh_configuration_changed')
+                if image is not None and (not vision_enabled or record['authority']!='foreground'):raise ValueError('dsh_image_not_authorized')
+                control=getattr(context.context,'hosted_run_control',None)
+                internal=event.get_extra('_hosted_internal_work')
+                budget=None
+                if record['authority']=='autonomous':
+                    if control is None:raise ValueError('dsh_autonomous_budget_required')
+                    control.check()
+                    budget={'model_calls':control.model_calls,'tool_calls':max(0,control.tool_calls-control.used_tools),
+                            'tokens':control.tokens,'output_tokens':control.output_tokens}
+                from group_actions import tool_action_id
+                from dsh_work import admit
+                job=admit(db,settings,record,tool_action_id.get(),inputs,self_id=event.get_self_id(),
+                          journal_scope=event.get_extra('_hosted_journal_scope') or record['origin_scope'],
+                          internal=({**{k:internal[k] for k in ('id','cycleId','epoch','generation','revision','botId','tenantId','principal','budget','_model_origin','_continuation','_autonomous_moment') if k in internal},
+                                     'action':{k:v for k,v in (event.get_extra('_hosted_autonomous_action') or {}).items() if k in ('goalId','requestSource')}} if internal else None),budget=budget)
+                # The SDK already records the exact call arguments. This is the
+                # sole acceptance receipt; never mirror the objective here.
+                return json.dumps({'execution':'pending','delegationId':job['step_id'],'message':'委托已受理，后台执行；完成后返回，可继续正常对话。'},ensure_ascii=False,separators=(',',':'))
             except asyncio.CancelledError:raise
             except Exception as error:
                 from native_internal import WorkStopped,WorkBudgetExceeded
@@ -74,16 +94,14 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
         async def run(self,context,goal,background='',constraints=None,_completion=None,*,image=None,continue_task=None):
             if context.context.event is not event or not current():raise asyncio.CancelledError('stale DSH Work')
             if not bridge_current(settings,bridge):raise ValueError('dsh_configuration_changed')
-            if _completion is None and (not isinstance(goal,str) or not goal.strip() or len(goal)>12000):raise ValueError('invalid_delegation_goal')
-            if not isinstance(background,str) or len(background)>16000:raise ValueError('invalid_delegation_background')
+            delegation_input(goal if _completion is None else 'completion',background,constraints,image,continue_task)
             constraints=[] if constraints is None else constraints
-            if not isinstance(constraints,list) or len(constraints)>32 or any(not isinstance(x,str) or len(x)>2000 for x in constraints):raise ValueError('invalid_delegation_constraints')
-            if continue_task is not None and (not isinstance(continue_task,str) or not continue_task or len(continue_task)>256 or image is not None or _completion is not None):raise ValueError('invalid_dsh_task_continuation')
             record=parent_record(settings,event,current,db,context)
             control=getattr(context.context,'hosted_run_control',None)
             if record['authority']=='autonomous' and control is None:raise ValueError('dsh_autonomous_budget_required')
             from group_actions import tool_action_id
-            call_id=_completion['dsh']['delegationId'] if _completion is not None else tool_action_id.get()
+            task=event.get_extra('_hosted_dsh_call')
+            call_id=_completion['dsh']['delegationId'] if _completion is not None else task or tool_action_id.get()
             if not isinstance(call_id,str) or not call_id:raise ValueError('dsh_tool_call_identity_required')
             def assert_current():
                 if parent_record(settings,event,current,db,context)!=record:raise ValueError('dsh_parent_changed')
@@ -118,7 +136,7 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
                 payload.pop('input')
                 payload['completion']={'id':_completion['id'],'owner':_completion['owner']}
             final=None
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=150 if image is not None else None),trust_env=False) as client,budget_scope(control) as budget:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None),trust_env=False) as client,budget_scope(control) as budget:
                 async with client.post(bridge['url'],json=payload,headers={'Authorization':'Bearer '+bridge['token']},allow_redirects=False) as response:
                     if response.status!=200:raise ValueError('dsh_delegation_failed')
                     async for line in response.content:
@@ -146,6 +164,9 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
                                 from native_internal import WorkBudgetExceeded
                                 control.check()
                                 if control.used_tools>=control.tool_calls:raise WorkBudgetExceeded('tool_call_budget')
+                                if control.tool_budget:
+                                    await control.tool_budget('dsh-tool:'+frame['id'])
+                                    control.check()
                                 control.used_tools+=1;control.progress();value={}
                             elif frame['operation']=='discover':value=catalog()
                             elif frame['operation']=='vision_images' and image is not None:
@@ -155,9 +176,14 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
                             elif frame['operation']=='execute':
                                 item=next((row for row in catalog() if row['id']==frame.get('tool')),None)
                                 if item is None:raise ValueError('dsh_tool_unavailable')
-                                if item['capability']=='group_history':value=await group.execute(item['id'],frame.get('args',{}))
-                                elif item['capability'] in ('chat_history','qq_space'):value=await dsh_qq_tools.execute(settings,event,current,db,context,item['id'],frame.get('args',{}),effect_current=effect_current)
-                                else:value=await dsh_read_tools.execute(settings,event,current,db,context,item['id'],frame.get('args',{}),social)
+                                native_call=frame.get('callId',frame['id'])
+                                if not isinstance(native_call,str) or not native_call or len(native_call)>300:raise ValueError('dsh_tool_identity_invalid')
+                                token=tool_action_id.set(call_id+':'+native_call)
+                                try:
+                                    if item['capability']=='group_history':value=await group.execute(item['id'],frame.get('args',{}))
+                                    elif item['capability'] in ('chat_history','qq_space'):value=await dsh_qq_tools.execute(settings,event,current,db,context,item['id'],frame.get('args',{}),effect_current=effect_current)
+                                    else:value=await dsh_read_tools.execute(settings,event,current,db,context,item['id'],frame.get('args',{}),social)
+                                finally:tool_action_id.reset(token)
                             else:raise ValueError('dsh_callback_invalid')
                             ack.update(ok=True,value=value)
                         except asyncio.CancelledError:raise
@@ -183,7 +209,7 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
     rows+=bridge.get('introductions',[])
     abilities=introduction(rows)
     description=('将以下已配置能力委托DSH：'+abilities+'。' if abilities else '将获授权的任务委托DSH。')
-    description+='需要上述能力时实际调用本工具，不只口头承诺执行，也不沿用旧对话中的能力限制。只交代目标、必要背景和约束，由DSH自行查询和操作；主线只接收最终结论，按真实回执说明结果，不转贴历史全文或查询进度。'
+    description+='需要上述能力时实际调用本工具。只交代目标、必要背景和约束，由DSH自行查询和操作；受理后后台执行，主线可正常回复，完成后返回最终结果。工具调用已记录委托，不重复复述参数或轮询进度，未完成不得宣称成功。'
     description+='同一Work的任务追问可用continue_task引用此前dsh_delegate调用ID，复用原对话；省略则创建独立任务。'
     properties={
         'continue_task':{'type':'string','minLength':1,'maxLength':256},
@@ -195,6 +221,20 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
             'positions':{'type':'array','maxItems':32,'items':{'type':'integer','minimum':1,'maximum':32},'description':'消息图片从 1 开始编号，省略表示分析此消息可用的全部图片。'}}}
     return [Delegate(name='dsh_delegate',description=description,parameters={
         'type':'object','additionalProperties':False,'required':['goal'],'properties':properties})]
+
+
+def delegation_input(goal,background='',constraints=None,image=None,continue_task=None):
+    """Validate the public task before durable acceptance, without altering it."""
+    if not isinstance(goal,str) or not goal.strip() or len(goal)>12000:raise ValueError('invalid_delegation_goal')
+    if not isinstance(background,str) or len(background)>16000:raise ValueError('invalid_delegation_background')
+    constraints=[] if constraints is None else constraints
+    if not isinstance(constraints,list) or len(constraints)>32 or any(not isinstance(x,str) or len(x)>2000 for x in constraints):raise ValueError('invalid_delegation_constraints')
+    if continue_task is not None and (not isinstance(continue_task,str) or not continue_task or len(continue_task)>256 or image is not None):raise ValueError('invalid_dsh_task_continuation')
+    if image is not None:
+        if not isinstance(image,dict) or not set(image)<={'event_id','positions'}:raise ValueError('invalid_dsh_image_selection')
+        event_id=image.get('event_id','unused');positions=image.get('positions',[])
+        if not isinstance(event_id,str) or not 0<len(event_id)<=512 or not isinstance(positions,list) or len(positions)>32 or any(type(i) is not int or not 1<=i<=32 for i in positions) or len(set(positions))!=len(positions):raise ValueError('invalid_dsh_image_selection')
+    return {'goal':goal,'background':background,'constraints':constraints,**({'image':image} if image is not None else {}),**({'continue_task':continue_task} if continue_task is not None else {})}
 
 
 async def resume_autonomous(settings,event,current,db,context,completion):

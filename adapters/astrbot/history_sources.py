@@ -4,7 +4,7 @@ DSH persists only these references. Text and model images are resolved at its
 request boundary; publication resolves the selected native QQ original. There
 is no age window, nearest-image fallback, raw archive or write in this reader.
 """
-import asyncio,base64,hashlib,io,re
+import asyncio,base64,hashlib,re
 from collections import Counter
 from context_protocol import EVENT_CONTEXT_CURRENT,READONLY_CURRENT,image_notice,model_json,source
 
@@ -118,18 +118,8 @@ def _image_copy(value):
     match=re.fullmatch(r'data:(image/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)',value)
     if not match:raise ValueError('history_model_image_unavailable')
     raw=base64.b64decode(match[2],validate=True)
-    if len(raw)>4*1024*1024:raise ValueError('history_image_budget')
-    from PIL import Image
-    with Image.open(io.BytesIO(raw)) as picture:
-        if picture.width*picture.height>16777216:raise ValueError('history_image_pixels')
-        picture.load()
-        # Journal images normally already fit. Constrain only this separate
-        # DSH request copy; the immutable Journal bytes remain untouched.
-        if max(picture.size)>512 or len(raw)>512*1024:
-            picture=picture.convert('RGB');picture.thumbnail((512,512))
-            output=io.BytesIO();picture.save(output,'JPEG',quality=80);raw=output.getvalue();mime='image/jpeg'
-        else:mime=match[1]
-        return {'mimeType':mime,'width':picture.width,'height':picture.height,'data':base64.b64encode(raw).decode()}
+    from image_codec import dsh_image_copy
+    return dsh_image_copy(raw)
 
 
 async def materialize(settings,event,db,reference,current):

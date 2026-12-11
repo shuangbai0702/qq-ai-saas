@@ -5,6 +5,7 @@ from unittest.mock import patch
 from aiohttp import web
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'adapters/astrbot'))
 from model_request_budget import bind
+from tool_request_budget import bind as bind_tools
 
 
 class Bridge(unittest.IsolatedAsyncioTestCase):
@@ -30,6 +31,25 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
         with patch('model_request_budget.manifest',return_value=None):
             with self.assertRaisesRegex(RuntimeError,'bridge_unavailable'):
                 await bind({}, {'cycleId':'cycle','id':'action','epoch':7},lambda:True)('request','reserve',12)
+
+    async def test_dsh_model_and_tool_requests_bind_original_task_over_actual_http(self):
+        calls=[];live=True;lease={'id':'task','owner':'owner'}
+        async def handler(request):
+            calls.append((request.path,await request.json()));return web.json_response({})
+        app=web.Application();app.router.add_post('/internal/v1/bots/bot/model-request-budget',handler);app.router.add_post('/internal/v1/bots/bot/tool-request-budget',handler)
+        runner=web.AppRunner(app);await runner.setup();site=web.TCPSite(runner,'127.0.0.1',0);await site.start()
+        try:
+            bridge={'url':'http://127.0.0.1:'+str(site._server.sockets[0].getsockname()[1]),'botId':'bot','token':'fixture'}
+            with patch('model_request_budget.manifest',return_value=bridge),patch('tool_request_budget.manifest',return_value=bridge):
+                model=bind({}, {'cycleId':'cycle','id':'original','epoch':7},lambda:live,delegation=lease)
+                tool=bind_tools({}, {'cycleId':'cycle','id':'original','epoch':7},lambda:live,delegation=lease)
+                await model('model-1','reserve',100);await tool('tool-1');live=False
+                with self.assertRaises(asyncio.CancelledError):await tool('tool-stale')
+                await model('model-1','settled',50)
+            self.assertEqual(len(calls),3)
+            self.assertEqual(calls[0][1]['source'],'dsh');self.assertEqual(calls[0][1]['effectId'],lease['id']);self.assertEqual(calls[0][1]['owner'],lease['owner'])
+            self.assertEqual(calls[1][1],{'workId':'original','epoch':7,'requestId':'tool-1','delegation':lease})
+        finally:await runner.cleanup()
 
 
 if __name__=='__main__':unittest.main()

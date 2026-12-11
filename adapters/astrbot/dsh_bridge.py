@@ -33,6 +33,11 @@ def bridge_current(settings,bridge):
 
 def parent_record(settings,event,current,db,context):
     if context.context.event is not event or not current():raise asyncio.CancelledError('stale DSH Work')
+    task=event.get_extra('_hosted_dsh_work')
+    if task:
+        from pipeline_tools import validate_parent
+        validate_parent(db,settings,task)
+        return task
     work=event.get_extra('_hosted_pipeline');identity=event.get_extra('_hosted_internal_work')
     if work is None or event.get_extra('_hosted_tool_completion'):raise ValueError('dsh_foreground_work_required')
     if work.bot_id!=settings['botId']:raise ValueError('dsh_read_identity_mismatch')

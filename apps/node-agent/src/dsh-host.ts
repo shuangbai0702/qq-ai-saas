@@ -226,7 +226,7 @@ export class DshHost{
    if(body.protocol!==2)throw Error('delegation_protocol_required');
    const vision=body.imageAnalysis===true;
    if(vision&&(completedMedia||parent.authority!=='foreground'))throw Error('invalid_vision_parent');
-   const signal=vision?AbortSignal.any([abort.signal,AbortSignal.timeout(120000)]):abort.signal;
+   const signal=abort.signal;
    signal.throwIfAborted();
    if(this.closing||this.agent.closed||this.running.has(task!))throw Error('delegation_unavailable');
    const done=new Promise<void>(resolve=>{release=resolve});this.running.set(task!,{abort,done});
@@ -255,7 +255,7 @@ export class DshHost{
     validateArguments:async(item:any,args:any)=>{const {validateJsonSchemaValue}=await kernel.native.load('dsh-tools');if(validateJsonSchemaValue(item.definition.parameters,args).length)throw Error('tool_arguments_invalid')},
     // Original QQ preparation (bounded) + 65s terminal protocol wait. A
     // shorter callback would lose a valid receipt and invite an unsafe retry.
-    execute:async(item:any,args:any)=>callback('execute',{tool:item.id,args},false,item.capability==='qq_space'&&item.effect==='write'?100000:30000),
+    execute:async(item:any,args:any,exec:any)=>callback('execute',{tool:item.id,args,callId:exec.callId},false,item.capability==='qq_space'&&item.effect==='write'?100000:30000),
    };
    const repo=this.agent.bilibili.repo;
    const settings=await repo.settings(bot.tenant_id,bot.id);
@@ -263,8 +263,10 @@ export class DshHost{
    const bili=bilibiliSource({identity:bound,allowedScopes:settings.config.scopes,
     readManifest:async()=>{const live=await repo.settings(bot.tenant_id,bot.id);return{version:1,botId:bot.id,generation:bot.generation,revision:parent.config_revision,settingsRevision:live.revision,operations:live.config.enabled&&(parent.authority!=='autonomous'||live.config.allowAutonomous)?this.agent.bilibili.catalog({config:live.config}).filter(row=>parent.authority==='autonomous'||row.scope==='public.read'||parent.sender_id===ctx.config.behavior.ownerUin):[]}},
     dispatch:async(request:any,exec:any)=>{await assertCurrent();const media=request.operation==='analyze',deadline=Date.now()+(media?600000:90000);
-     const job=await repo.admit(requestBot,{...request,workId:parent.work_id,stepId:body.delegationId+':'+exec.callId,authority:parent.authority,...(parent.authority==='autonomous'?{epoch:parent.mode_epoch}:{senderId:parent.sender_id}),origin:{scope:parent.origin_scope,eventId:parent.origin_event,objective:(body.input?.goal||completedMedia?.continuation?.objective||'').slice(0,1000)},deadlineAt:deadline,...(completedMedia&&parent.authority==='foreground'?{continuation:{actionId:completedMedia.id,owner:body.completion.owner}}:{})},media?{sessionId:task!,delegationId:body.delegationId,...(bound.delegationId!==body.delegationId?{sessionDelegationId:bound.delegationId}:{})}:undefined);
-     if(media)return {kind:'fishbot_dsh_wait',actionId:job.id};
+     const job=await repo.admit(requestBot,{...request,workId:parent.work_id,stepId:body.delegationId+':'+exec.callId,authority:parent.authority,...(parent.authority==='autonomous'?{epoch:parent.mode_epoch}:{senderId:parent.sender_id}),origin:{scope:parent.origin_scope,eventId:parent.origin_event,objective:(body.input?.goal||completedMedia?.continuation?.objective||'').slice(0,1000)},deadlineAt:deadline,...(completedMedia&&parent.authority==='foreground'?{continuation:{actionId:completedMedia.id,owner:body.completion.owner}}:{})},media||parent.delegation?{sessionId:task!,delegationId:body.delegationId,...(parent.delegation?{lease:parent.delegation}:{}),...(bound.delegationId!==body.delegationId?{sessionDelegationId:bound.delegationId}:{})}:undefined);
+     // An accepted DSH task already runs outside the main Writer. Its native
+     // tool can await the existing media executor without a second main wake.
+     if(media&&!parent.delegation)return {kind:'fishbot_dsh_wait',actionId:job.id};
      return awaitBilibiliReceipt(repo,bot,job.id,assertCurrent,abort.signal,deadline);
     }});
    const source=(item:any)=>item.capability==='bilibili'?bili:item.capability==='web_search'?this.search:local;

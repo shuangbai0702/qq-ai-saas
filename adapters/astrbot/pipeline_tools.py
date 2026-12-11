@@ -10,6 +10,12 @@ FIELDS=('scope','subject','event','at','stage','status','work_id','fingerprint',
         'authority_epoch','expires_at','execution_started','attempted','confirmed',
         'request','result','lease_owner','lease_until','updated_at')
 ACTIVE=('received','waiting','sending')
+ASYNC_OPERATIONS=('analyze','dsh_delegate')
+
+
+def completion_event(value):
+    request=value['request']
+    return ('dsh-result:' if request['operation']=='dsh_delegate' else 'bilibili-result:')+value['event']
 
 
 def initialize(db):
@@ -65,10 +71,18 @@ def save_request(db,value):
 def same_lease(value,owner):
     return bool(value and value['request'] and value['status']=='waiting' and
                 value['lease_owner']==owner and (value['lease_until'] or 0)>time.time() and
-                value['expires_at']>time.time() and not value['request'].get('cancel_requested'))
+                (value['expires_at'] is None or value['expires_at']>time.time()) and not value['request'].get('cancel_requested'))
 
 
 def parent(db,settings,record):
+    delegation=record.get('delegation')
+    if delegation:
+        original=row(db,delegation.get('id'));job=view(original)
+        if not job or job['operation']!='dsh_delegate' or not same_lease(original,delegation.get('owner')):
+            raise ValueError('dsh_task_lease_stale')
+        if any(job.get(k)!=record.get(k) for k in ('bot_id','tenant_id','authority','work_id','sender_id','origin_event','generation','config_revision','mode_epoch')) or original['scope']!=record.get('origin_scope'):
+            raise ValueError('dsh_task_identity_mismatch')
+        return original['scope']
     continuation=record.get('continuation',{})
     if continuation.get('sourceActionId'):
         original=row(db,continuation['sourceActionId']);job=view(original)
@@ -136,7 +150,7 @@ def admit(pipeline,settings,record):
 
 def settle(db,value,result):
     request=value['request']
-    if request['operation']=='analyze' and (value['scope'] or request['authority']=='autonomous'):
+    if request['operation'] in ASYNC_OPERATIONS and not request.get('delegation') and (value['scope'] or request['authority']=='autonomous'):
         request['completion']={'state':'pending'}
     status='unknown' if result.get('receipt',{}).get('status')=='unknown' else 'canceled' if result.get('execution')=='canceled' else 'completed'
     db.execute("UPDATE pipeline_events SET status=?,result=?,request=?,finished_at=coalesce(finished_at,?),updated_at=? WHERE source='tool' AND event=?",
@@ -148,6 +162,7 @@ def recover(db):
     for value in rows(db):
         request=value['request']
         if not request or value['status'] not in ACTIVE:continue
+        if request.get('operation')=='dsh_delegate':continue  # Its executor owns recovery; no Bilibili deadline/replay.
         expired=value['expires_at']<=now or request.get('cancel_requested')
         lost=value['status'] in ('waiting','sending') and (value['lease_until'] or 0)<=now
         if (lost or expired) and value['execution_started']:
@@ -162,7 +177,7 @@ def claim(pipeline,owner,exclude_media=False):
     db=pipeline.db
     with db:
         recover(db)
-        candidates=rows(db)
+        candidates=[v for v in rows(db) if v['request'] and v['request']['operation']!='dsh_delegate']
         if any(v['status'] in ('waiting','sending') for v in candidates):return None
         candidates=[v for v in candidates if v['status']=='received' and v['request'] and not (exclude_media and v['request']['operation']=='analyze')]
         candidates.sort(key=lambda v:(v['request']['authority']!='foreground',v['at']))
@@ -223,7 +238,7 @@ def retire_ready(db,value):
     if c.get('state') not in ('done','stale'):return
     from context_protocol import scoped_event_hash,model_json
     channel=value['scope'] or ('self' if r['authority']=='autonomous' else '')
-    event=(c.get('consumerWorkId') or 'bilibili-result:'+value['event']) if c['state']=='done' else r.get('origin_event') or (value['work_id'] if r['authority']=='autonomous' else '')
+    event=(c.get('consumerWorkId') or completion_event(value)) if c['state']=='done' else r.get('origin_event') or (value['work_id'] if r['authority']=='autonomous' else '')
     if channel and event and db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_semantic_batches'").fetchone():
         for scope,logical in ((channel,event),('bot_shared',model_json([channel,event]))):
             member=scoped_event_hash(scope,logical)
@@ -235,17 +250,18 @@ def refresh_completions(db,settings,data):
     now=time.time()
     for value in rows(db):
         r=value['request']
-        if not r or r['operation']!='analyze' or value['status'] in ACTIVE:continue
+        if not r or r['operation'] not in ASYNC_OPERATIONS or value['status'] in ACTIVE:continue
         c=r.get('completion',{})
-        if c.get('state')=='claimed' and c.get('until',0)<=now:
-            consumer=c.get('consumerWorkId') or 'bilibili-result:'+value['event']
+        if c.get('state')=='unknown' or c.get('state')=='claimed' and c.get('until',0)<=now:
+            consumer=c.get('consumerWorkId') or completion_event(value)
             executed=db.execute('SELECT status,execution_started,attempted FROM pipeline_events WHERE event=? AND scope=?',(consumer,'self' if r['authority']=='autonomous' else value['scope'])).fetchone()
             if executed and (executed[1] or executed[2]):
                 c['state']='done' if executed[0] in ('sent','silent','completed','combined','superseded') else 'unknown'
-            else:c['state']='pending'
+            elif c.get('state')!='unknown':c['state']='pending'
             save_request(db,value)
         stale=any(r.get(k)!=settings[v] for k,v in (('generation','generation'),('config_revision','revision')))
-        stale=stale or ('settingsRevision' in data and r.get('settings_revision')!=data['settingsRevision']) or data.get('enabled') is False
+        if r['operation']=='analyze':
+            stale=stale or ('settingsRevision' in data and r.get('settings_revision')!=data['settingsRevision']) or data.get('enabled') is False
         if r['authority']=='autonomous' and 'autonomyEpoch' in data:
             stale=stale or r.get('mode_epoch')!=data['autonomyEpoch'] or data.get('autonomyEnabled') is False
         # Identity revocation ends this consumer's authority, not the original
@@ -261,7 +277,8 @@ def completion(pipeline,settings,data):
         recover(db);refresh_completions(db,settings,data)
         for value in rows(db):
             r=value['request']
-            if not r or r['operation']!='analyze' or r['authority']!=data.get('authority','foreground') or value['status'] in ACTIVE:continue
+            if not r or r['operation'] not in ASYNC_OPERATIONS or r.get('delegation') or r['authority']!=data.get('authority','foreground') or value['status'] in ACTIVE:continue
+            if data.get('kind') and (r['operation']=='dsh_delegate')!=(data['kind']=='dsh'):continue
             if any(r.get(k)!=settings[v] for k,v in (('generation','generation'),('config_revision','revision'))):continue
             if r['authority']=='autonomous' and r.get('mode_epoch')!=data.get('epoch'):continue
             if r.get('completion',{}).get('state')!='pending':continue
@@ -297,9 +314,9 @@ def retire_batch(db,scope,members):
     retired=0
     for (id,) in db.execute("SELECT event FROM pipeline_events WHERE source='tool' AND request IS NOT NULL AND status IN ('completed','canceled')").fetchall():
         value=row(db,id);request=value['request'];completion=request.get('completion',{})
-        if request['operation']=='analyze' and completion.get('state')!='stale':
+        if request['operation'] in ASYNC_OPERATIONS and not request.get('delegation') and completion.get('state')!='stale':
             if completion.get('state')!='done':continue
-            consumer=completion.get('consumerWorkId') or 'bilibili-result:'+id
+            consumer=completion.get('consumerWorkId') or completion_event(value)
             channel='self' if request['authority']=='autonomous' else value['scope']
         else:
             consumer=request.get('origin_event') or (value['work_id'] if request['authority']=='autonomous' else '')
@@ -355,10 +372,13 @@ def handle(pipeline,settings,operation,data):
             pending.append({k:item.get(k) for k in ('id','work_id','operation','authority','mode_epoch','state','completion_state','generation','config_revision','settings_revision')})
         return {'pending':pending}
     if operation=='effects':
-        effects=[]
+        effects=[];qq_owners=set()
         for id,method,state,receipt in pipeline.db.execute("SELECT e.event,f.method,f.state,f.receipt FROM pipeline_events e JOIN pipeline_action_effects f ON f.action=e.event WHERE e.source='tool' AND e.work_id=? ORDER BY f.at",(data['workId'],)):
-            parsed=json.loads(receipt) if receipt else {'status':'unknown'}
-            effects.append({'id':id,'logicalActionId':'bilibili:'+id,'action':method,'status':state if state in ('confirmed','rejected') else 'unknown','receipt':parsed,'source':'bilibili'})
+            if method.startswith('bilibili_'):
+                parsed=json.loads(receipt) if receipt else {'status':'unknown'}
+                effects.append({'id':id,'logicalActionId':'bilibili:'+id,'action':method,'status':state if state in ('confirmed','rejected') else 'unknown','receipt':parsed,'source':'bilibili'})
+            elif id not in qq_owners:
+                qq_owners.add(id);effects.extend({**effect,'source':'dsh'} for effect in pipeline.effect_receipts(id))
         return {'effects':effects}
     if operation=='receipt':
         found=False

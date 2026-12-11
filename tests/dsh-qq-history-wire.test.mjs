@@ -65,3 +65,28 @@ test('history request projection preserves unrelated blocks and stale cancellati
  assert.equal(result.messages[2],unrelated);assert.match(result.messages[1].content[0].text,/退休/);assert(!input.messages[1].content[0].text.includes('不可读取'));
  await assert.rejects(prepareHistoryModel(input,{resolve:async()=>{live=false;throw Error('stale')},assertCurrent:check}),/stale Work/);
 });
+
+test('real DSH HTTP wire views a verified favorite; native Session stores its handle without image bytes',async t=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),'dsh-favorite-wire-'));
+ const image=(await readFile('tests/fixtures/model-vision-probe.jpg')).toString('base64'),handle='qf_'+'a'.repeat(20);
+ const reference={kind:'qq_favorite_image',account:'99999',handle},wires=[],executed=[];
+ const tools=['hosted_qq_favorites.list','hosted_qq_favorites.image'].map(name=>({id:name,capability:'favorite_audit',effect:'read',available:true,version:'1',definition:{name,description:name,parameters:{type:'object',properties:{favorite_handle:{type:'string'}},additionalProperties:false},output:{schema:{}}}}));
+ const server=http.createServer(async(req,res)=>{
+  let raw='';for await(const chunk of req)raw+=chunk;const wire=JSON.parse(raw);wires.push(wire);
+  const index=wires.length-1,pictures=wire.messages.flatMap(m=>Array.isArray(m.content)?m.content.filter(p=>p.type==='image_url'):[]);
+  assert.equal(pictures.length,index===2?1:0);if(index===2)assert.equal(pictures[0].image_url.url,'data:image/jpeg;base64,'+image);
+  const delta=index<2?{role:'assistant',tool_calls:[{index:0,id:'favorite-'+index,type:'function',function:{name:tools[index].id,arguments:JSON.stringify(index?{favorite_handle:handle}:{})}}]}:{role:'assistant',content:'已核实是收藏中的笑脸图。'};
+  res.writeHead(200,{'Content-Type':'text/event-stream'});res.write('data: '+JSON.stringify({choices:[{index:0,delta,finish_reason:null}]})+'\n\n');
+  res.write('data: '+JSON.stringify({choices:[{index:0,delta:{},finish_reason:index<2?'tool_calls':'stop'}],usage:{prompt_tokens:100,completion_tokens:20,total_tokens:120}})+'\n\n');res.end('data: [DONE]\n\n');
+ });
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));
+ const keyEnv='FISHBOT_FAVORITE_WIRE';process.env[keyEnv]='local-fixture';t.after(()=>{delete process.env[keyEnv]});
+ const adapter=await nativeModel({baseURL:'http://127.0.0.1:'+server.address().port+'/v1',model:'fixture',keyEnv});t.after(()=>adapter.close());
+ const kernel=await createKernel({storageRoot:root,adapter});t.after(()=>kernel.close());
+ const host={identity:{tenantId:'tenant',botId:'bot',workId:'work',scope:'private:12345',delegationId:'favorite'},assertCurrent:async()=>{},discover:async()=>tools,authorize:async()=>true,reserveModel:async()=>({settle:async()=>{}}),
+  prepareModel:options=>prepareHistoryModel(options,{assertCurrent:async()=>{},registerImages:adapter.registerImages,resolve:async ref=>{assert.deepEqual(ref,reference);return{text:JSON.stringify(reference),images:[{mimeType:'image/jpeg',width:320,height:180,data:image}]}}}),
+  execute:async(item,args)=>{executed.push([item.id,args]);return item.id.endsWith('.list')?{items:[{handle,meaning:'笑脸'}]}:reference}};
+ const result=await delegateLocal(kernel,host,{goal:'确认收藏里哪张是笑脸'});
+ assert.match(result,/已核实/);assert(!result.includes(image));assert.equal(wires.length,3);assert.deepEqual(executed.map(r=>r[0]),tools.map(t=>t.id));
+ for(const file of await readdir(root,{recursive:true})){if(!file.endsWith('.jsonl'))continue;const raw=await readFile(path.join(root,file),'utf8');assert(raw.includes(handle));assert(!raw.includes(image));}
+});

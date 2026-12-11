@@ -54,6 +54,14 @@ async def execute(settings,event,current,db,context,name,args,*,effect_current=N
 async def materialize(settings,event,current,db,context,reference):
     parent_record(settings,event,current,db,context)
     cfg=settings.get('config') or {}
+    if isinstance(reference,dict) and reference.get('kind')=='qq_favorite_image':
+        if (cfg.get('delegatedCapabilities') or {}).get('favoriteAudit',True) is False:raise ValueError('dsh_favorites_disabled')
+        from qq_favorite_tools import tools
+        tool=next((t for t in tools(event,cfg,db,settings['root'],current) if t.name=='hosted_qq_favorites'),None)
+        if tool is None:raise ValueError('dsh_favorites_disabled')
+        value=await tool.resolve_image(context,reference)
+        parent_record(settings,event,current,db,context)
+        return value
     if (cfg.get('delegatedCapabilities') or {}).get('groupHistory',True) is False:raise ValueError('dsh_history_disabled')
     value=await history_sources.materialize(settings,event,db,reference,current)
     parent_record(settings,event,current,db,context)

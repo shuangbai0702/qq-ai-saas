@@ -88,6 +88,17 @@ class AutonomousRuntime:
         if id in self.core.event_bus.stopped_platforms:return 'platform_stopped'
         if p['config']['mode']!='active':return 'mode_changed'
         if (identity.get('_model_origin') or identity.get('_autonomous_moment')) and not identity.get('_continuation') and not s['config'].get('proactive'):return 'autonomy_disabled'
+        if identity.get('delegation'):
+            # Acceptance transferred execution to this exact tool lease. A
+            # later foreground turn/cycle finishing does not revoke it; epoch,
+            # configuration, explicit cancel and live-effect rights still do.
+            import pipeline_tools
+            value=pipeline_tools.row(self.store(id,s).db,identity['delegation'].get('id'))
+            if not value or not pipeline_tools.same_lease(value,identity['delegation'].get('owner')):return 'delegation_stale'
+            r=value['request'];original=r.get('internal') or {}
+            if r.get('operation')!='dsh_delegate' or r.get('authority')!='autonomous' or r.get('mode_epoch')!=p['epoch'] or any(r.get(k)!=s[v] for k,v in (('generation','generation'),('config_revision','revision'),('bot_id','botId'),('tenant_id','tenantId'))) or any(identity.get(k)!=v for k,v in original.items()):return 'delegation_identity'
+            if effect and p['config']['rollout']!='live':return 'shadow_effect'
+            return ''
         if not self.permit_current(p):return 'permit_expired'
         if self.interrupted.get(id)==identity.get('cycleId'):return 'cycle_interrupted'
         for key in ('tenantId','botId','epoch','generation','revision','cycleId'):
@@ -334,6 +345,8 @@ class AutonomousRuntime:
         control.current=current_work
         from model_request_budget import bind
         control.model_budget=bind(s,identity,current_work)
+        from tool_request_budget import bind as bind_tools
+        control.tool_budget=bind_tools(s,identity,current_work)
         if context is not None:context.hosted_run_control=control
         control.output_tokens=8192 if tools else 4096
         token_limit=autonomy.decision_token_limit.set(control.output_tokens)
@@ -555,6 +568,11 @@ class AutonomousRuntime:
             prompt=json.dumps({'kind':'autonomous_activation' if moment else 'autonomous_tool_continuation','activationId':identity['id'],
                 **({'continuation':action['continuation']} if action.get('continuation') and not action['continuation'].get('dsh') else {}),
                 'meaning':'平台激活，不是用户消息。结合原主对话、人格、目标和真实回执自主行动、修订目标或休息，不必制造任务；最终文字仅记录当前思考，不代表已发QQ。'},ensure_ascii=False,separators=(',',':'))
+            completed=action.get('continuation') or {}
+            if completed.get('dshResult'):
+                from tool_completion import dsh_prompt
+                receipt=completed['dshResult']
+                prompt=dsh_prompt(st.db,receipt['delegationId'],receipt['goal'],completed['result']['text'],receipt['journalScope'])
             result=await self.invoke(id,identity,prompt,system,tools=tools,context=context_object)
         except asyncio.CancelledError:failure='task_canceled'
         except Exception as error:

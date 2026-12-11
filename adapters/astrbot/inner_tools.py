@@ -70,7 +70,7 @@ def completion_guard(tool,event):
         def hosted_result_detail(self):return bool(getattr(tool,'hosted_result_detail',False))
         async def call(self,context,**kwargs):
             if context.context.event is not event:return rejected('tool_event_mismatch','工具不属于当前事件。')
-            if tool.name=='hosted_recall_experience' or tool.name.startswith('bilibili_') and tool.name!='bilibili_analyze':
+            if tool.name=='hosted_recall_experience' or tool.name.startswith('bilibili_') and tool.name!='bilibili_analyze' or tool.name=='hosted_qq_favorites' and kwargs.get('operation')=='prepare':
                 return await tool.call(context,**kwargs)
             return rejected('completion_capability_denied','工具结果续接不能授予新操作权限。')
     return CompletionTool(name=tool.name,description=tool.description,parameters=tool.parameters,active=tool.active,is_background_task=tool.is_background_task)

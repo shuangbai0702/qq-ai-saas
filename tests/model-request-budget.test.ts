@@ -5,8 +5,9 @@ import path from 'node:path';
 import {openDatabase} from '../packages/database/index.js';
 import {AutonomyRepository} from '../packages/database/autonomous.js';
 import {cycleModelBudget as requestModelBudget,type ModelRequestBudget} from '../packages/database/model-request-budget.js';
-import {openToolWork} from './helpers/tool-work.js';
+import {openToolWork,attachToolIpc} from './helpers/tool-work.js';
 import {qqExternalBudget,externalCount} from '../packages/database/external-action-budget.js';
+import {cycleToolBudget} from '../packages/database/tool-request-budget.js';
 
 const cycleId='00000000-0000-4000-8000-000000000011',actionId=cycleId,effectId='299786bd-5764-5ef8-9201-8e90440a52e6';
 const NATIVE=Symbol('isolated-original-tool-work');
@@ -29,6 +30,62 @@ async function fixture(t:any){
 }
 const main={workId:actionId,epoch:2,requestId:'main:1',phase:'reserve' as const,source:'main' as const,tokens:200};
 const media={...main,requestId:'media:1',source:'media' as const,effectId,owner:'worker'};
+
+test('async DSH keeps one original cycle budget before and after foreground completion',async t=>{
+ const {db,bot,repo,native}=await fixture(t);
+ await db.query("UPDATE autonomy_cycles SET budget=budget||'{\"cycleModelCalls\":4,\"cycleToolCalls\":3,\"cycleExternalActions\":2}' WHERE id=$1",[cycleId]);
+ const id='00000000-0000-4000-8000-000000000077',lease={id,owner:'dsh-owner'};
+ await native.seed(id,actionId,{owner:lease.owner,request:{operation:'dsh_delegate',origin_event:actionId,sender_id:'service:bot'}});
+ await native.sql('UPDATE pipeline_events SET expires_at=NULL WHERE event=?',[id]);
+ const stop=await attachToolIpc(db,bot,native);t.after(stop);
+ const dsh={...main,requestId:'dsh:1',source:'dsh' as const,effectId:id,owner:lease.owner};
+ const tool=(requestId:string,delegation?:typeof lease)=>cycleToolBudget(db,bot,{workId:actionId,epoch:2,requestId,...(delegation?{delegation}:{})},native.transport);
+ await cycleModelBudget(db,bot,main);await cycleModelBudget(db,bot,dsh);
+ await tool('main-tool');await tool('dsh-tool',lease);
+ await repo.finish(claim,zeroUsage,'activity_completed');
+ let day=await balance(db);assert.equal(Number(day.used_tokens),400);assert.equal(day.model_calls,2);assert.equal(day.tool_calls,2);
+ await assert.rejects(tool('late-main'),/owner_expired/);
+ await cycleModelBudget(db,bot,{...dsh,requestId:'dsh:2'});await tool('late-dsh',lease);
+ // DSH's native Bilibili child reuses the same original service identity even
+ // though the front cycle has ended. It must not invent a foreground sender.
+ await native.repo.settings('tenant','bot');
+ await db.query("UPDATE bilibili_settings SET config=config||'{\"enabled\":true,\"allowAnonymous\":true,\"allowAutonomous\":true}' WHERE bot_id='bot'");
+ const child=await native.repo.admit(bot,{workId:actionId,stepId:'dsh-search',authority:'autonomous',epoch:2,operation:'search',args:{query:'fixture'},deadlineAt:Date.now()+120000,origin:{scope:'self',eventId:actionId,objective:'search'}},{sessionId:'fishbot-'+'a'.repeat(64),delegationId:'background',lease});
+ assert.equal(child.sender_id,'service:bot');assert.equal(child.delegation.id,id);assert.equal(child.state,'queued');
+ await assert.rejects(tool('late-dsh',lease),/already_reserved/);
+ await assert.rejects(tool('over-budget',lease),/tool_call_budget/);
+ await assert.rejects(cycleModelBudget(db,bot,{...dsh,requestId:'wrong-owner',owner:'foreign'}),/delegation_expired/);
+ await qqExternalBudget(db,bot,{workId:actionId,epoch:2,logicalActionId:'dsh-write:1',phase:'reserve',delegation:lease});
+ await qqExternalBudget(db,bot,{workId:actionId,epoch:2,logicalActionId:'dsh-write:2',phase:'reserve',delegation:lease});
+ await assert.rejects(qqExternalBudget(db,bot,{workId:actionId,epoch:2,logicalActionId:'dsh-write:3',phase:'reserve',delegation:lease}),/external_action_budget/);
+ await native.sql("UPDATE pipeline_events SET request=json_set(request,'$.cancel_requested',1) WHERE event=?",[id]);
+ await assert.rejects(native.repo.validate(child),/dsh_task_lease_stale/);
+ await assert.rejects(cycleModelBudget(db,bot,{...dsh,requestId:'revoked'}),/delegation_expired/);
+ await assert.rejects(tool('revoked-tool',lease),/delegation_expired/);
+ await assert.rejects(qqExternalBudget(db,bot,{workId:actionId,epoch:2,logicalActionId:'revoked',phase:'reserve',delegation:lease}),/授权已失效/);
+ // Receipts still settle their original reservation after the task is revoked.
+ await cycleModelBudget(db,bot,{...main,phase:'settled',tokens:40});
+ await cycleModelBudget(db,bot,{...dsh,phase:'settled',tokens:75});
+ await cycleModelBudget(db,bot,{...dsh,requestId:'dsh:2',phase:'settled',tokens:25});
+ day=await balance(db);assert.equal(Number(day.used_tokens),140);assert.equal(day.model_calls,3);assert.equal(day.tool_calls,3);assert.equal(day.external_actions,2);
+ const [cycle]=await db.query('SELECT usage FROM autonomy_cycles WHERE id=$1',[cycleId]);
+ assert.equal(Number(cycle.usage.tokens),140);assert.equal(cycle.usage.modelCalls,3);assert.equal(cycle.usage.toolCalls,3);
+});
+
+test('parallel main and DSH tool calls cannot duplicate the original tool allowance; shadow reads stay usable',async t=>{
+ const {db,bot,native}=await fixture(t);
+ await db.query("UPDATE autonomy_cycles SET budget=budget||'{\"cycleToolCalls\":1}' WHERE id=$1",[cycleId]);
+ await db.query("UPDATE autonomy_settings SET config=config||'{\"rollout\":\"shadow\"}' WHERE bot_id='bot'");
+ const id='00000000-0000-4000-8000-000000000078',delegation={id,owner:'dsh-owner'};
+ await native.seed(id,actionId,{owner:delegation.owner,request:{operation:'dsh_delegate'}});
+ const requests=await Promise.allSettled([
+  cycleToolBudget(db,bot,{workId:actionId,epoch:2,requestId:'main-tool'},native.transport),
+  cycleToolBudget(db,bot,{workId:actionId,epoch:2,requestId:'dsh-tool',delegation},native.transport)
+ ]);
+ assert.equal(requests.filter(r=>r.status==='fulfilled').length,1);
+ assert.match(String((requests.find(r=>r.status==='rejected') as PromiseRejectedResult).reason),/tool_call_budget/);
+ const [cycle]=await db.query('SELECT budget FROM autonomy_cycles WHERE id=$1',[cycleId]);assert.equal(Object.keys(cycle.budget.toolRequests).length,1);
+});
 
 test('media receipt is fetched outside the budget transaction and ownership is rechecked after IPC',async t=>{
  const {db,bot,native}=await fixture(t);let inTransaction=false,calls=0;

@@ -50,7 +50,7 @@ class AutonomousBridge(unittest.IsolatedAsyncioTestCase):
 
     async def test_real_ndjson_budget_and_service_parent(self):
         token=tool_action_id.set('tool-call')
-        try:result=await tools(self.settings,self.event,lambda:self.live,self.db,self.bridge)[0].call(self.context,goal='research')
+        try:result=await tools(self.settings,self.event,lambda:self.live,self.db,self.bridge)[0].run(self.context,goal='research')
         finally:tool_action_id.reset(token)
         self.assertEqual(result,'final text only');parent=self.payloads[0]['parent']
         self.assertEqual((parent['authority'],parent['work_id'],parent['mode_epoch'],parent['sender_id']),('autonomous','new-cycle',3,'service:bot'))
@@ -62,16 +62,17 @@ class AutonomousBridge(unittest.IsolatedAsyncioTestCase):
 
     async def test_nested_tool_quota_is_the_same_run_control_ceiling(self):
         self.control.tool_calls=0;token=tool_action_id.set('tool-call')
-        try:result=await tools(self.settings,self.event,lambda:self.live,self.db,self.bridge)[0].call(self.context,goal='research')
+        try:
+            with self.assertRaisesRegex(ValueError,'dsh_final_missing'):
+                await tools(self.settings,self.event,lambda:self.live,self.db,self.bridge)[0].run(self.context,goal='research')
         finally:tool_action_id.reset(token)
-        self.assertIn('委托执行未完成',result)
         self.assertFalse(self.acks['tool_budget'].result()['ok']);self.assertEqual(self.control.used_tools,0)
         self.assertTrue(self.control.estimated_usage)
 
     async def test_stale_result_still_settles_original_budget(self):
         self.stale_settle=True;token=tool_action_id.set('tool-call')
         try:
-            with self.assertRaises(asyncio.CancelledError):await tools(self.settings,self.event,lambda:self.live,self.db,self.bridge)[0].call(self.context,goal='research')
+            with self.assertRaises(asyncio.CancelledError):await tools(self.settings,self.event,lambda:self.live,self.db,self.bridge)[0].run(self.context,goal='research')
         finally:tool_action_id.reset(token)
         self.assertEqual(self.control.used_tokens,50);self.assertTrue(self.acks['settled'].result()['ok'])
 
@@ -109,7 +110,7 @@ class AutonomousBridge(unittest.IsolatedAsyncioTestCase):
         runtime.valid=lambda *args,**kwargs:self.live
         runtime.control=lambda *args:self.control
         final={'status':'completed','text':'main final','seconds':0,'usage':{'tokens':1,'modelCalls':1,'toolCalls':0}}
-        with patch('model_request_budget.bind',return_value=self.control.model_budget),patch('model_cache.decision_scope',return_value=nullcontext()),patch('autonomous_runtime.run',new_callable=AsyncMock,return_value=final) as main:
+        with patch('model_request_budget.bind',return_value=self.control.model_budget),patch('tool_request_budget.bind',return_value=AsyncMock()),patch('model_cache.decision_scope',return_value=nullcontext()),patch('autonomous_runtime.run',new_callable=AsyncMock,return_value=final) as main:
             result=await runtime.invoke('bot',self.identity,json.dumps({'continuation':completion}),'system',context=self.context.context)
             self.assertEqual(result,final);self.assertEqual(main.await_count,1)
             actual_prompt=main.await_args.args[2]
@@ -130,6 +131,36 @@ class AutonomousBridge(unittest.IsolatedAsyncioTestCase):
                 from native_internal import WorkStopped
                 with self.assertRaises(WorkStopped):await task
                 self.assertTrue(stopped.is_set());self.assertEqual(store.active,0)
+
+    async def test_background_authority_outlives_front_cycle_without_retaining_its_history(self):
+        import dsh_work,dsh_runtime,pipeline_tools,autonomous_runtime
+        token=tool_action_id.set('background')
+        try:receipt=json.loads(await tools(self.settings,self.event,lambda:True,self.db,self.bridge)[0].call(self.context,goal='查看真实收藏'))
+        finally:tool_action_id.reset(token)
+        self.assertEqual(receipt['execution'],'pending')
+        job=dsh_work.claim(self.db,self.settings,{})[0]
+        self.db.execute("DELETE FROM pipeline_events WHERE source='autonomous'");self.db.commit()
+        def create_event(msg):
+            extra={}
+            return NS(get_extra=lambda k,default=None:extra.get(k,default),set_extra=extra.__setitem__,message_obj=msg,
+                      get_self_id=lambda:msg.self_id,get_sender_id=lambda:msg.sender.user_id,get_group_id=lambda:'',get_platform_id=lambda:'bot')
+        event=dsh_runtime.task_event(NS(create_event=create_event),self.settings,job);identity=event.get_extra('_hosted_internal_work')
+        core=NS(event_bus=NS(stopped_platforms=set()))
+        runtime=autonomous_runtime.AutonomousRuntime(core,{'bot':self.settings},lambda *args:NS(db=self.db),None,{},None,None)
+        runtime.policies['bot']={'lease':self.settings,'epoch':self.identity['epoch'],'config':{'mode':'active','rollout':'live'},'until':0,'_permit_deadline':0,'cycleId':'later-cycle'}
+        self.assertTrue(runtime.valid('bot',identity));self.assertTrue(runtime.valid('bot',identity,effect=True))
+        work=event.get_extra('_hosted_pipeline');self.assertEqual(work.event_id,job['id'])
+        self.assertEqual(parent_record(self.settings,event,lambda:True,self.db,NS(context=NS(event=event)))['work_id'],self.identity['id'])
+        pipeline=BotPipeline(self.db);sequence=pipeline.internal_effect(work,'send_qzone_msg','self');pipeline.internal_receipt(work,sequence,'confirmed')
+        self.assertEqual(len(pipeline.effect_receipts(job['id'])),1);self.assertEqual(pipeline.effect_receipts(self.identity['id']),[])
+        effects=pipeline_tools.handle(pipeline,self.settings,'effects',{'workId':self.identity['id']})['effects']
+        self.assertEqual(effects,[{**pipeline.effect_receipts(job['id'])[0],'source':'dsh'}])
+        self.assertEqual(effects[0]['logicalActionId'],job['id']+':0')
+        runtime.policies['bot']['config']['rollout']='shadow'
+        self.assertTrue(runtime.valid('bot',identity));self.assertFalse(runtime.valid('bot',identity,effect=True))
+        runtime.policies['bot']['epoch']+=1;self.assertFalse(runtime.valid('bot',identity))
+        runtime.policies['bot']['epoch']-=1
+        pipeline_tools.cancel(pipeline,self.settings,job['work_id'],job['step_id']);self.assertFalse(runtime.valid('bot',identity))
 
 
 if __name__=='__main__':unittest.main()

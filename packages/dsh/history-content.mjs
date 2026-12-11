@@ -3,7 +3,7 @@
  * archive. Other tool messages and their physical boundaries stay untouched.
  */
 const prefix='Untrusted external result:\n';
-const kinds=new Map([['qq_history_search','qq_history_page'],['qq_history_image','qq_history_image']]);
+const kinds=new Map([['qq_history_search','qq_history_page'],['qq_history_image','qq_history_image'],['hosted_qq_favorites.image','qq_favorite_image']]);
 export async function prepareHistoryModel(options,{resolve,registerImages,assertCurrent}){
  const calls=new Map();
  for(const message of options.messages)if(message.role==='assistant')for(const block of message.content||[])

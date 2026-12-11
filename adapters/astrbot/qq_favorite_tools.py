@@ -190,7 +190,19 @@ def tools(event,cfg,db,root,current):
     class Favorites(FunctionTool):
         delegation={
             'sources':{'group':'素材','description':'查询授权图片来源与收藏回执'},
-            'list':{'group':'素材','description':'查询真实QQ收藏及语义索引'}}
+            'list':{'group':'素材','description':'查询真实QQ收藏及语义索引'},
+            'image':{'group':'素材','description':'查看真实QQ收藏原图'}}
+        async def resolve_image(self,context,reference):
+            if context.context.event is not event or not current():raise asyncio.CancelledError('stale favorite image')
+            expected={'kind':'qq_favorite_image','account':str(event.get_self_id()),'handle':reference.get('handle')}
+            if reference!=expected:raise ValueError('favorite_image_reference_invalid')
+            rows=await details();row=next((r for r in rows if handle(r)==reference['handle']),None)
+            if not row:raise ValueError('favorite_image_unavailable')
+            raw,_=await prepare_original(row,root,str(event.get_self_id()),current)
+            from image_codec import _run_codec,dsh_image_copy
+            picture=await _run_codec(lambda:dsh_image_copy(raw,max_bytes=MAX_FAVORITE_BYTES))
+            if not current():raise asyncio.CancelledError('stale favorite image')
+            return {'text':json.dumps(expected,ensure_ascii=False,separators=(',',':')),'images':[picture]}
         @property
         def hosted_write_operations(self):return frozenset({'save'})
         async def call(self,context,operation,source_id='current',favorite_handle=''):
@@ -204,6 +216,11 @@ def tools(event,cfg,db,root,current):
                     phase='list'
                     rows=await details()
                     return json.dumps({'items':[item(r) for r in rows],'meaning':'这是当前登录QQ的真实收藏；saved_from_this_conversation和saved_at来自实际收藏回执，可辨别刚才在本会话保存的图。无场景或来源证据时不要猜图。prepare设置本轮附图，尚未发送。'},ensure_ascii=False)
+                if operation=='image':
+                    phase='image'
+                    rows=await details()
+                    if not any(handle(r)==favorite_handle for r in rows):raise ValueError('favorite_image_unavailable')
+                    return json.dumps({'kind':'qq_favorite_image','account':account,'handle':favorite_handle},ensure_ascii=False,separators=(',',':'))
                 if operation=='prepare':
                     phase='prepare'
                     # Dispatch consumes/removes the prepared attachment. The

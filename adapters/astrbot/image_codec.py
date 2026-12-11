@@ -18,6 +18,23 @@ def target_edge(longest):
     return longest
 
 
+def dsh_image_copy(raw,*,max_bytes=4*1024*1024):
+    """Temporary DSH recognition copy of owner-verified bytes, never a URL/path."""
+    if not isinstance(raw,bytes) or len(raw)>max_bytes:raise ValueError('dsh_image_bytes')
+    from PIL import Image,ImageOps
+    with Image.open(io.BytesIO(raw)) as original:
+        if original.width*original.height>16777216:raise ValueError('dsh_image_pixels')
+        original.load()
+        mime=Image.MIME.get(original.format)
+        with ImageOps.exif_transpose(original) as picture:
+            if max(picture.size)>512 or len(raw)>512*1024 or mime not in ('image/png','image/jpeg','image/webp','image/gif'):
+                with picture.convert('RGB') as copy:
+                    copy.thumbnail((512,512))
+                    output=io.BytesIO();copy.save(output,'JPEG',quality=80)
+                    return {'mimeType':'image/jpeg','width':copy.width,'height':copy.height,'data':base64.b64encode(output.getvalue()).decode()}
+            return {'mimeType':mime,'width':picture.width,'height':picture.height,'data':base64.b64encode(raw).decode()}
+
+
 def limit_data_url(value,details=None,legacy=False):
     """Bound a new model image; preserve still pixels and sample animation motion."""
     from PIL import Image,ImageOps

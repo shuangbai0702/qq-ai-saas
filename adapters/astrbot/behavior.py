@@ -476,7 +476,7 @@ def install_runtime(core,settings):
             if actual!=target:
                 if not scheduled_private() and (send_kind!='send_group_msg' or str(params.get('group_id')) not in group_actions.read_groups(event,s['config'])):raise asyncio.CancelledError('internal destination mismatch')
                 target=actual
-        effects=st.pipeline.internal_result(work.event_id)['effects']
+        effects=st.pipeline.effect_receipts(work.event_id)
         logical=work.event_id+':message:'+target if send_kind in ('send_private_msg','send_group_msg') else work.event_id+':'+str(len(effects))
         proposed=effects+[{'id':logical,'logicalActionId':logical,'status':'dispatching'}]
         if bot_pipeline.effect_units(proposed)>identity['budget'].get('externalActions',0):raise WorkBudgetExceeded('external_action_budget')
@@ -1531,6 +1531,8 @@ def install_runtime(core,settings):
                                     remember(st.db,JOURNAL_SCOPE,materials)
                                     work.summary_materials=materials
                                     st.db.commit()
+                            from tool_completion import acknowledge_received
+                            acknowledge_received(st,owned_event,work)
                             brain.completed(event.get_platform_id(),owned_event,work)
                             settle_work_round(st,owned_event,work,lease)
                             from message_provenance import settle_response

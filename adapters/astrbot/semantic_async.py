@@ -17,7 +17,7 @@ def track_worker(store,task):
     workers.add(task)
     def completed(_):
         workers.discard(task)
-        if getattr(store,'closing',False) and not workers:store.close_storage()
+        if getattr(store,'closing',False) and not workers and not getattr(store,'dsh_tasks',None):store.close_storage()
     task.add_done_callback(completed)
     return task
 
@@ -28,6 +28,9 @@ async def drain_store(store):
     reflection_task=store.reflection.task
     if reflection_task and not reflection_task.done():reflection_task.cancel()
     async def drain():
+        delegated=tuple(getattr(store,'dsh_tasks',{}).values())
+        for task in delegated:task.cancel()
+        if delegated:await asyncio.gather(*delegated,return_exceptions=True)
         while getattr(store,'local_db_workers',None):
             await asyncio.gather(*tuple(store.local_db_workers),return_exceptions=True)
         if reflection_task and reflection_task is not asyncio.current_task():

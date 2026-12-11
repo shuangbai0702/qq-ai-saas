@@ -45,7 +45,7 @@ def _registrations(settings,event,current,db,social,scope):
         if tool.name=='hosted_recall_experience' and tool.active and caps.get('executionReview',True):result.append((tool.name,'execution_review',tool,None,tool.delegation))
     for tool in qq_favorite_tools.tools(event,settings.get('config') or {},db,settings['root'],current):
         if tool.name=='hosted_qq_favorites' and tool.active:
-            result.extend((tool.name+'.'+operation,'favorite_audit',tool,operation,tool.delegation[operation]) for operation in ('sources','list') if caps.get('favoriteAudit',True))
+            result.extend((tool.name+'.'+operation,'favorite_audit',tool,operation,tool.delegation[operation]) for operation in ('sources','list','image') if caps.get('favoriteAudit',True))
     material=_material_tool(settings,event,db,social,scope)
     if material is not None and caps.get('favoriteAudit',True):result.append((material.name,'favorite_audit',material,None,material.delegation))
     return result
@@ -72,6 +72,9 @@ def _parameters(tool,operation):
         # all other schema policy from the real tool, without save/prepare inputs.
         parameters['properties']={}
         parameters['required']=[]
+        if operation=='image':
+            parameters['properties']={'favorite_handle':copy.deepcopy(tool.parameters['properties']['favorite_handle'])}
+            parameters['required']=['favorite_handle']
     return parameters
 
 
@@ -83,6 +86,8 @@ def catalog(settings,event,current,db,context,social=None):
             description='只读查询当前Work授权的QQ图片来源、近期图片元数据及本会话收藏写入回执；不访问QQ网络，不提供其他平台素材库存。'
         elif operation=='list':
             description='只读查询当前登录QQ的真实收藏及既有语义索引：句柄、meaning、avoid、rawText、selection_disabled和本会话保存时间；未标注项不猜语义。原后端以真实QQ详情核查历史未知写入，不提交收藏或发送操作。'
+        elif operation=='image':
+            description='查看list返回的favorite_handle对应收藏图，真正向本次DSH模型提供识图副本；不发送、不收藏。需要主线准备该表情时，结论可附这一个已核实句柄。'
         result.append(entry(identifier,capability,'read',description,_parameters(tool,operation),delegation))
     return result
 
@@ -98,6 +103,10 @@ async def execute(settings,event,current,db,context,item_id,args,social=None):
     if operation is not None:arguments['operation']=operation
     result=await tool.call(context,**arguments)
     _validate(settings,event,current,db,context)
+    if operation=='image':
+        import json
+        reference=json.loads(result)
+        if reference.get('kind')=='qq_favorite_image':return reference
     # Use the original receipt projection: reading never proves a fresh write.
     from tool_outcome import project
     return project(result,write=False)

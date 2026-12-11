@@ -9,7 +9,9 @@ async def update(settings,identity,logical,phase):
     bridge=manifest(settings)
     if not bridge:raise RuntimeError('external_action_budget_bridge_unavailable')
     from bridge_http import post
-    status,value=await post(bridge,'external-action-budget',{'workId':identity['id'],'epoch':identity['epoch'],'logicalActionId':logical,'phase':phase})
+    body={'workId':identity['id'],'epoch':identity['epoch'],'logicalActionId':logical,'phase':phase}
+    if identity.get('delegation'):body['delegation']=identity['delegation']
+    status,value=await post(bridge,'external-action-budget',body)
     if status>=400:raise RuntimeError('external_action_budget_rejected')
     return value
 
@@ -37,5 +39,6 @@ async def effects(settings,identity,existing):
         from bridge_http import post
         status,value=await post(bridge,'external-effects',{'workId':identity['id']})
         if status>=400:return existing
-        return [e for e in existing if e.get('source')!='bilibili']+value.get('effects',[])
+        actual=value.get('effects',[]);ids={e['id'] for e in actual}
+        return [e for e in existing if e.get('source')!='bilibili' and e['id'] not in ids]+actual
     except Exception:return existing

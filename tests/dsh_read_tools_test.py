@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 sys.path.insert(0,str(Path('adapters/astrbot').resolve()))
 sys.path.insert(0,str(Path('references/astrbot').resolve()))
-import dsh_read_tools,execution_memory,qq_favorite_tools
+import dsh_read_tools,dsh_qq_tools,execution_memory,qq_favorite_tools
 from bot_pipeline import BotPipeline
 from qq_favorites import description_id
 
@@ -38,7 +38,7 @@ class ReadBridge(unittest.IsolatedAsyncioTestCase):
         self.db.execute("INSERT INTO qq_favorite_writes(account,md5,scope,source,state,at) VALUES(?,?,?,?,?,?)",('99999','a'*32,self.work.scope,'current','unknown',time.time()));self.db.commit()
     def receipt(self):return self.db.execute('SELECT state FROM qq_favorite_writes').fetchone()[0]
     async def test_original_catalog_and_denied_write_arguments(self):
-        descriptors=self.catalog();self.assertEqual({x['id'] for x in descriptors},{'hosted_recall_experience','hosted_qq_favorites.sources','hosted_qq_favorites.list'})
+        descriptors=self.catalog();self.assertEqual({x['id'] for x in descriptors},{'hosted_recall_experience','hosted_qq_favorites.sources','hosted_qq_favorites.list','hosted_qq_favorites.image'})
         recall=next(x for x in descriptors if x['id']=='hosted_recall_experience')
         self.assertEqual(recall['definition']['parameters'],execution_memory.tools(self.settings,self.event,self.work.scope,lambda:True)[0].parameters)
         for name in ('hosted_qq_favorites.save','hosted_qq_favorites.prepare'):
@@ -57,6 +57,26 @@ class ReadBridge(unittest.IsolatedAsyncioTestCase):
         item=result['data']['items'][0];self.assertEqual(item['meaning'],'开心');self.assertEqual(item['avoid'],'严肃话题')
         self.assertEqual(item['semantic_index_id'],description_id(self.row));self.assertEqual(item['semanticStatus'],'manual');self.assertEqual(item['rawText'],'原始文本');self.assertFalse(item['selection_disabled']);self.assertTrue(item['saved_from_this_conversation'])
         self.assertEqual(result['receipt']['status'],'not_applicable')
+    async def test_favorite_original_is_readonly_verified_and_only_materialized_for_dsh(self):
+        import base64
+        raw=Path('tests/fixtures/model-vision-probe.jpg').read_bytes()
+        self.row['md5']=hashlib.md5(raw).hexdigest()
+        folder=Path(self.temp.name)/'qq-favorites'/'uploads';folder.mkdir(parents=True)
+        (folder/(self.row['md5']+'.image')).write_bytes(raw)
+        rows=await self.execute('hosted_qq_favorites.list');handle=rows['data']['items'][0]['handle']
+        reference=await self.execute('hosted_qq_favorites.image',{'favorite_handle':handle})
+        self.assertEqual(reference,{'kind':'qq_favorite_image','account':'99999','handle':handle})
+        self.assertNotIn(base64.b64encode(raw).decode(),json.dumps(reference))
+        material=await dsh_qq_tools.materialize(self.settings,self.event,lambda:self.live,self.db,self.context,reference)
+        self.assertEqual(material['text'],json.dumps(reference,ensure_ascii=False,separators=(',',':')))
+        image=material['images'][0];self.assertLessEqual(max(image['width'],image['height']),512)
+        self.assertGreater(len(base64.b64decode(image['data'])),0)
+        self.assertNotIn('_hosted_tool_sticker',self.extra)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM qq_favorite_writes').fetchone()[0],0)
+        before=self.fetches
+        with self.assertRaisesRegex(ValueError,'reference_invalid'):
+            await dsh_qq_tools.materialize(self.settings,self.event,lambda:self.live,self.db,self.context,{**reference,'account':'88888'})
+        self.assertEqual(self.fetches,before,'foreign account is denied before QQ access')
     async def test_finished_parent_during_read_cannot_settle_unknown(self):
         self.pending();self.delay=True
         task=asyncio.create_task(self.execute('hosted_qq_favorites.list'))

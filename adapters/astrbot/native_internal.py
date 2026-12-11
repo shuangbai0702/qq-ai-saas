@@ -38,6 +38,7 @@ class RunControl:
     trace:dict=field(default_factory=dict)
     diagnostic_lease:dict=field(default_factory=dict,repr=False)
     model_budget:object=field(default=None,repr=False)
+    tool_budget:object=field(default=None,repr=False)
 
     def progress(self):self.last_progress=time.monotonic()
 
@@ -133,6 +134,9 @@ async def run(provider,control,prompt,system,tools=(),handlers=None,context=None
             control.check()
             if tool.name not in allowed:raise WorkStopped('unavailable_tool')
             if control.used_tools>=control.tool_calls:control.failure='tool_call_budget';raise WorkBudgetExceeded(control.failure)
+            if control.tool_budget:
+                await control.tool_budget('main-tool:'+str(uuid.uuid4()))
+                control.check()
             control.used_tools+=1
             try:jsonschema.validate(arguments,tool.parameters)
             except jsonschema.ValidationError as error:

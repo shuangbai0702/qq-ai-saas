@@ -5,7 +5,7 @@ sys.path.insert(0,str(Path('adapters/astrbot').resolve()))
 sys.path.insert(0,str(Path('references/astrbot').resolve()))
 from aiohttp import web
 from bot_pipeline import BotPipeline
-import pipeline_tools,dsh_completion,bilibili_tools
+import pipeline_tools,dsh_completion,bilibili_tools,tool_completion
 from types import SimpleNamespace
 
 
@@ -56,7 +56,7 @@ class DshCompletion(unittest.IsolatedAsyncioTestCase):
             return SimpleNamespace(message_obj=msg,set_extra=lambda key,value:extra.update({key:value}),extra=extra)
         platform=SimpleNamespace(meta=lambda:SimpleNamespace(id='bot'),bot=SimpleNamespace(get_status=status,get_login_info=login),create_event=create,commit_event=events.append)
         core=SimpleNamespace(platform_manager=SimpleNamespace(get_insts=lambda:[platform]),event_bus=SimpleNamespace(stopped_platforms=[]))
-        self.assertTrue(await bilibili_tools.resume_completion(core,'bot',self.settings,SimpleNamespace(db=self.db),{'bot':self.settings}))
+        self.assertTrue(await tool_completion.resume_completion(core,'bot',self.settings,SimpleNamespace(db=self.db),{'bot':self.settings}))
         return events
     async def test_completion_branch_delivers_only_final_text_in_original_event(self):
         self.assertEqual(pipeline_tools.view(pipeline_tools.row(self.db,self.item['id']))['completion_state'],'claimed')

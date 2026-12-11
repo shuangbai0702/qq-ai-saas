@@ -7,6 +7,7 @@ import {bilibiliModelConfigured,bilibiliModelRequired} from '../shared/bilibili-
 import {modelCredentialDestination} from '../shared/model-http.js';
 import {qqExternalBudget,qqExternalBudgetInTransaction} from './external-action-budget.js';
 import {cycleModelBudget} from './model-request-budget.js';
+import {delegatedWork,ownsDelegatedWork,type DelegationLease} from './delegated-work.js';
 
 export const toolConflict=(message:string,code=409)=>Object.assign(new Error(message),{statusCode:code});
 export function canonical(value:any):string{return JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v)}
@@ -32,7 +33,7 @@ export class BilibiliTools {
   const rows=await tx.query('UPDATE bilibili_settings SET config=$4,revision=revision+1,model_secret=CASE WHEN $5 THEN $6 ELSE model_secret END,updated_at=now() WHERE bot_id=$1 AND tenant_id=$2 AND revision=$3 RETURNING revision',[bot,tenant,revision,JSON.stringify(parsed),modelSecret!==undefined,modelSecret??null]);
   if(!rows.length)throw toolConflict('B站配置已变化，请刷新');return rows[0];
  })}
- async admit(bot:any,call:BiliCall,delegation?:{sessionId:string;delegationId:string;sessionDelegationId?:string}){
+ async admit(bot:any,call:BiliCall,delegation?:{sessionId:string;delegationId:string;sessionDelegationId?:string;lease?:DelegationLease}){
   const operation=biliOperations[call.operation],args=operation.args.parse(call.args);
   const semanticArgs=['comment','delete_comment'].includes(call.operation)?Object.fromEntries(Object.entries(args).filter(([key])=>key!=='bvid')):args;
   const hash=digest(canonical({operation:call.operation,args:semanticArgs}));
@@ -44,8 +45,12 @@ export class BilibiliTools {
   if(call.origin&&call.authority==='foreground'&&call.origin.scope.startsWith('private:')&&call.origin.scope!=='private:'+call.senderId)throw toolConflict('恢复目标与真实发送者不符',403);
   const record={tenant_id:fresh.tenant_id,generation:fresh.generation,operation:call.operation,args,args_digest:hash,bot_id:bot.id,settings_revision:s.revision,account_revision:account?.revision??null,account_uid:account?.uid??null,authority:call.authority,sender_id:call.senderId,mode_epoch:call.epoch,work_id:call.workId,step_id:call.stepId,config_revision:bot.revision,cancel_requested:false,deadlineAt:call.deadlineAt,deadline_at:new Date(call.deadlineAt),origin_scope:call.origin?.scope??'',origin_event:call.origin?.eventId??'',cycle_id:call.authority==='autonomous'?call.workId:null,write:operation.write,continuation:{objective:call.origin?.objective??'',...(call.continuation?{sourceActionId:call.continuation.actionId,sourceOwner:call.continuation.owner}:{})}};
   if(delegation){
-   if(call.operation!=='analyze'||!/^fishbot-[a-f0-9]{64}$/.test(delegation.sessionId)||!delegation.delegationId||delegation.delegationId.length>256||delegation.sessionDelegationId!==undefined&&(typeof delegation.sessionDelegationId!=='string'||!delegation.sessionDelegationId||delegation.sessionDelegationId.length>256))throw toolConflict('委托媒体身份无效',400);
-   Object.assign(record.continuation,{dsh:{sessionId:delegation.sessionId,delegationId:delegation.delegationId,...(delegation.sessionDelegationId?{sessionDelegationId:delegation.sessionDelegationId}:{})}});
+   if(!/^fishbot-[a-f0-9]{64}$/.test(delegation.sessionId)||!delegation.delegationId||delegation.delegationId.length>256||delegation.sessionDelegationId!==undefined&&(typeof delegation.sessionDelegationId!=='string'||!delegation.sessionDelegationId||delegation.sessionDelegationId.length>256))throw toolConflict('委托媒体身份无效',400);
+   if(delegation.lease)Object.assign(record,{delegation:delegation.lease,...(call.authority==='autonomous'?{sender_id:'service:'+bot.id}:{})});
+   else{
+    if(call.operation!=='analyze')throw toolConflict('委托媒体操作无效',400);
+    Object.assign(record.continuation,{dsh:{sessionId:delegation.sessionId,delegationId:delegation.delegationId,...(delegation.sessionDelegationId?{sessionDelegationId:delegation.sessionDelegationId}:{})}});
+   }
   }
   await this.validate(record,s);
   if(call.operation==='analyze'){
@@ -71,13 +76,15 @@ export class BilibiliTools {
   const [bot]=await db.query('SELECT * FROM bots WHERE id=$1 AND tenant_id=$2',[job.bot_id,job.tenant_id]),s=settings??await this.settings(job.tenant_id,job.bot_id,db);
   if(!runtimeStatus(bot).online||bot.generation!==job.generation||bot.revision!==job.config_revision||s.revision!==job.settings_revision||job.cancel_requested||+new Date(job.deadline_at)<=Date.now())throw toolConflict('工作或配置已失效，QQ必须真实在线');
   await this.validateContinuation(job,db);
+  if(job.delegation)await this.rpc(bot,'validate_parent',{record:job},db);
   const op=biliOperations[job.operation as keyof typeof biliOperations];if(!op)throw toolConflict('工具未实现',400);
   if(!biliOperationAllowed(s.config,job.operation))throw toolConflict('未授权该B站能力',403);
   if(job.authority==='autonomous'){
    const [c]=await db.query("SELECT c.*,s.config AS autonomy_config,s.epoch AS current_epoch,s.lease_owner,s.lease_until FROM autonomy_cycles c JOIN autonomy_settings s ON s.bot_id=c.bot_id AND s.tenant_id=c.tenant_id WHERE c.id=$1 AND c.bot_id=$2 AND c.tenant_id=$3 AND c.epoch=$4",[job.cycle_id??job.work_id,bot.id,bot.tenant_id,job.mode_epoch]);
    const active=c&&!c.finished_at&&c.state==='acting'&&+new Date(c.work_expires_at)>Date.now()&&c.lease_owner===c.owner&&+new Date(c.lease_until)>Date.now();
    let admitted=false;
-   if(c?.finished_at&&job.id&&job.operation==='analyze'){
+   if(job.delegation&&c)admitted=ownsDelegatedWork(await delegatedWork(db,bot,job.delegation),job.delegation,c);
+   if(!job.delegation&&c?.finished_at&&job.id&&job.operation==='analyze'){
     const original=await this.get(job.tenant_id,job.bot_id,job.id,db);
     admitted=!!original&&original.work_id===c.id&&original.mode_epoch===c.epoch&&['queued','claimed'].includes(original.state)&&!original.cancel_requested&&+new Date(original.deadline_at)>Date.now();
    }
@@ -97,7 +104,7 @@ export class BilibiliTools {
   return s;
  }
  async get(tenant:string,bot:string,id:string,db=this.db){return this.rpc({id:bot,tenant_id:tenant},'get',{id},db)}
- async list(bot:any,limit=20,summary=false){return(await this.rpc(bot,'list',{limit,summary})).jobs as any[]}
+ async list(bot:any,limit=20,summary=false){return((await this.rpc(bot,'list',{limit,summary})).jobs as any[]).filter(job=>job.operation in biliOperations)}
  async pending(bot:any,workId?:string){
   const s=await this.settings(bot.tenant_id,bot.id??bot.bot_id),[a]=await this.db.query('SELECT epoch,config FROM autonomy_settings WHERE bot_id=$1 AND tenant_id=$2',[bot.id??bot.bot_id,bot.tenant_id]);
   const result=await this.rpc(bot,'pending',{workId,settingsRevision:s.revision,enabled:s.config.enabled,autonomyEpoch:a?.epoch??null,autonomyEnabled:a?.config?.mode==='active'});
@@ -134,6 +141,7 @@ export class BilibiliTools {
   await this.rpc(job,'advance',{id:job.id,owner:job.lease_owner,phase:'check'});
   const reserve=job.authority==='autonomous'&&biliOperations[job.operation as keyof typeof biliOperations].write;
   if(reserve){
+   const delegation=job.delegation?await delegatedWork(this.db,job,job.delegation):undefined;
    const reserved=await this.db.transaction(async tx=>{
     const [bot]=await tx.query('SELECT id,tenant_id,generation,revision,desired_state,deleted_at,health FROM bots WHERE id=$1 AND tenant_id=$2 FOR UPDATE',[job.bot_id,job.tenant_id]);
     const s=await this.settings(job.tenant_id,job.bot_id,tx);
@@ -143,7 +151,7 @@ export class BilibiliTools {
      if(!account||account.uid!==job.account_uid||account.state!=='ready'||!['idle','confirm_pending'].includes(account.refresh_state)||account.revision!==job.account_revision)throw toolConflict('B站账号状态已变化，请重新核验');
     }
     if(signal.aborted)return false;
-    await qqExternalBudgetInTransaction(tx,{id:job.bot_id,tenant_id:job.tenant_id},{workId:job.work_id,epoch:job.mode_epoch,logicalActionId:'bilibili:'+job.id,phase:'reserve'});
+    await qqExternalBudgetInTransaction(tx,{id:job.bot_id,tenant_id:job.tenant_id},{workId:job.work_id,epoch:job.mode_epoch,logicalActionId:'bilibili:'+job.id,phase:'reserve',...(job.delegation?{delegation:job.delegation}:{})},delegation);
     return true;
    });
    if(!reserved)return false;
@@ -172,13 +180,13 @@ export class BilibiliTools {
   return finished;
  }
  async completion(bot:any,authority:'foreground'|'autonomous'='foreground',epoch?:number,consumerWorkId?:string){
-  const s=await this.settings(bot.tenant_id,bot.id??bot.bot_id);if(!s.config.enabled)return null;
+  const s=await this.settings(bot.tenant_id,bot.id??bot.bot_id);
   const [current]=await this.db.query('SELECT id,tenant_id,generation,revision,desired_state,deleted_at,health FROM bots WHERE id=$1 AND tenant_id=$2',[bot.id??bot.bot_id,bot.tenant_id]);
   if(!runtimeStatus(current).online||current.generation!==bot.generation||current.revision!==bot.revision)return null;
   const [settings]=await this.db.query('SELECT revision FROM bilibili_settings WHERE bot_id=$1 AND tenant_id=$2',[current.id,current.tenant_id]);
   if(settings?.revision!==s.revision)return null;
-  const job=await this.rpc(current,'completion',{authority,epoch,consumerWorkId,settingsRevision:s.revision});
-  return job?{...job,workId:job.work_id,scope:job.origin_scope,senderId:job.sender_id,eventId:job.origin_event,objective:job.continuation?.objective??'',revision:job.config_revision}:null;
+  const job=await this.rpc(current,'completion',{authority,epoch,consumerWorkId,settingsRevision:s.revision,enabled:s.config.enabled});
+  return job?{...job,workId:job.work_id,scope:job.origin_scope,senderId:job.sender_id,eventId:job.origin_event,objective:job.operation==='dsh_delegate'?job.input?.goal??'':job.continuation?.objective??'',revision:job.config_revision}:null;
  }
  async ownedReceipt(job:any,operation:string,objectId:string,aid?:string){return(await this.rpc(job,'receipt',{operation,objectId,aid,accountUid:job.account_uid})).confirmed===true}
  async reconcileBudgets(bot:any){

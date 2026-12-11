@@ -90,6 +90,7 @@ class BehaviorStore:
         self.semantic_worker=None
         self.input_preparations={}
         self.execution_tasks=set()
+        self.dsh_tasks={}
         self.closing=False
         self.storage_closed=False
 
@@ -211,7 +212,8 @@ class BehaviorStore:
         self.closing=True
         self.slot_changed.set()
         for task in tuple(self.input_preparations.values()):task.cancel()
-        if self.local_db_workers:
+        for task in tuple(self.dsh_tasks.values()):task.cancel()
+        if self.local_db_workers or self.dsh_tasks:
             # Invalidate publication now, but keep storage and ownership alive
             # until the local transaction has actually stopped.
             self.reflection.closed=True;self.reflection.binding=None

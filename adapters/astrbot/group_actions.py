@@ -141,8 +141,8 @@ async def send(event,cfg,db,group,text,mention,current,on_sent,include_prepared_
             return rejected('qq_send_preflight','未发送：收件人或当前请求身份无效。私信请只填写一个明确的QQ号。')
     scope='private:'+private_user if private_user else 'group:'+group
     if service(event) and not scheduled:
-        import initiative
-        if not (cfg.get('behavior') or {}).get('groupParticipationEnabled',True) or initiative.quiet(cfg,time.time()) or initiative.paused(db,'group:'+group,time.time()):return rejected('group_send_preflight','未发送：当前群参与关闭、安静时段或会话暂停。')
+        import autonomy
+        if not (cfg.get('behavior') or {}).get('groupParticipationEnabled',True) or autonomy.quiet(cfg,time.time()) or autonomy.paused(db,'group:'+group,time.time()):return rejected('group_send_preflight','未发送：当前群参与关闭、安静时段或会话暂停。')
     if not isinstance(text,str) or len(text)>20000 or not isinstance(mention,str) or type(include_prepared_image) is not bool:return rejected('group_send_preflight','未发送：文本、图片或成员参数无效。')
     from output_clean import clean
     text=clean(text)

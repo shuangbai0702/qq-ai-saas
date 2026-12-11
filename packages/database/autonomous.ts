@@ -2,6 +2,7 @@ import {BilibiliTools} from './bilibili-tools.js';
 import type {RuntimeCall} from '../shared/runtime-client.js';
 import {externalCount,biliWorkEffects} from './external-action-budget.js';
 import {modelRequestTotals} from './model-request-budget.js';
+import {toolRequestTotals} from './tool-request-budget.js';
 import {createHash,randomUUID} from 'node:crypto';
 import type {Sql} from './index.js';
 import {runtimeOnlineSql} from '../shared/runtime-status.js';
@@ -266,10 +267,10 @@ export class AutonomyRepository {
     const [wake]=await tx.query('SELECT dedupe_key,reason,scope FROM autonomy_wakes WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND dedupe_key=$4',[s.bot_id,s.tenant_id,cycle.epoch,cycle.budget.activationWake]);
     if(wake)await this.settleActivationWake({...s,cycleId:cycle.id,epoch:cycle.epoch},wake,300,tx);
    }
-   const reserved=cycle.budget.cycleTokenBudget,externalActions=await externalCount(tx,cycle.id),requests=modelRequestTotals(cycle.budget);
+   const reserved=cycle.budget.cycleTokenBudget,externalActions=await externalCount(tx,cycle.id),requests=modelRequestTotals(cycle.budget),toolCalls=toolRequestTotals(cycle.budget);
    // No returned usage after a crash is charged conservatively, not refunded.
-   await tx.query('UPDATE autonomy_daily_usage SET reserved_tokens=GREATEST(0,reserved_tokens-$3),used_tokens=used_tokens+$3,external_actions=external_actions+$5,model_calls=model_calls+$6 WHERE bot_id=$1 AND tenant_id=$2 AND day=$4',[s.bot_id,s.tenant_id,reserved,cycle.budget.day,externalActions,requests.modelCalls]);
-   await tx.query("UPDATE autonomy_cycles SET state='interrupted',reason='lease_expired',finished_at=now(),usage=usage||$2::jsonb WHERE id=$1",[cycle.id,JSON.stringify({externalActions,tokens:reserved,modelCalls:requests.modelCalls})]);
+   await tx.query('UPDATE autonomy_daily_usage SET reserved_tokens=GREATEST(0,reserved_tokens-$3),used_tokens=used_tokens+$3,external_actions=external_actions+$5,model_calls=model_calls+$6,tool_calls=tool_calls+$7 WHERE bot_id=$1 AND tenant_id=$2 AND day=$4',[s.bot_id,s.tenant_id,reserved,cycle.budget.day,externalActions,requests.modelCalls,toolCalls]);
+   await tx.query("UPDATE autonomy_cycles SET state='interrupted',reason='lease_expired',finished_at=now(),usage=usage||$2::jsonb WHERE id=$1",[cycle.id,JSON.stringify({externalActions,tokens:reserved,modelCalls:requests.modelCalls,toolCalls})]);
   }
  }
  async renew(claim:any){
@@ -309,12 +310,12 @@ export class AutonomyRepository {
    const [parent]=await tx.query('SELECT decision FROM autonomy_cycles WHERE id=$1 AND bot_id=$2 AND tenant_id=$3',[job.work_id,claim.bot_id,claim.tenant_id]);
    if(!parent)throw new AutonomyConflict('tool_parent_missing');
    const id=claim.cycleId,owner=job.owner,goalId=parent.decision?.continuation?.goalId;
-   const objective=job.continuation?.objective||'理解原工具任务的真实结果，自主决定下一步';
+   const objective=job.operation==='dsh_delegate'?'接收已完成的DSH委托结果':job.continuation?.objective||'理解原工具任务的真实结果，自主决定下一步';
    const delegated=job.continuation?.dsh;
    if(delegated&&(!/^fishbot-[a-f0-9]{64}$/.test(delegated.sessionId)||typeof delegated.delegationId!=='string'||!delegated.delegationId||delegated.delegationId.length>256))throw new AutonomyConflict('tool_dsh_session_identity_invalid');
    // Backend routing only: the original Session locates execution history,
    // while this newly admitted cycle remains the permission/budget owner.
-   const continuation={id:job.id,owner,parentActionId:job.work_id,goalId,result:job.result,scope:job.origin_scope||'self',originEvent:job.origin_event,objective,...(delegated?{dsh:{sessionId:delegated.sessionId,delegationId:delegated.delegationId}}:{})};
+   const continuation={id:job.id,owner,parentActionId:job.work_id,goalId,result:job.result,scope:job.origin_scope||'self',originEvent:job.origin_event,objective,...(job.operation==='dsh_delegate'?{dshResult:{delegationId:job.step_id,goal:job.input?.goal??'',journalScope:job.journal_scope}}:{}),...(delegated?{dsh:{sessionId:delegated.sessionId,delegationId:delegated.delegationId}}:{})};
    const action={id,kind:'research',target:'',goalId,objective,continuation,continuationOfMoment:parent.decision?.reason==='autonomous_moment',requestSource:{scope:job.origin_scope||'self',senderId:job.sender_id||'0',origin:'model'}};
    const [cycle]=await tx.query("UPDATE autonomy_cycles SET decision=$2,state='planned',usage=$3,work_expires_at=now()+($4*interval '1 second') WHERE id=$1 AND bot_id=$5 AND tenant_id=$6 AND state='thinking' AND finished_at IS NULL RETURNING id",[id,JSON.stringify({reason:parent.decision?.reason==='autonomous_moment'?'autonomous_moment':'tool_continuation',continuation:{id:job.id,owner,parentWorkId:job.work_id,goalId}}),JSON.stringify(usage),claim.config.cycleSeconds,claim.bot_id,claim.tenant_id]);
    if(!cycle)throw new AutonomyConflict();
@@ -383,9 +384,9 @@ export class AutonomyRepository {
    // is merged into the cycle decision JSON without changing any schema.
    const [lockedCycle]=await tx.query('SELECT * FROM autonomy_cycles WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 FOR UPDATE',[claim.cycleId,claim.bot_id,claim.tenant_id]);
    if(!lockedCycle||lockedCycle.finished_at)return;
-   const mainRequests=modelRequestTotals(lockedCycle.budget,'main'),mediaRequests=modelRequestTotals(lockedCycle.budget,'media');
+   const mainRequests=modelRequestTotals(lockedCycle.budget,'main'),mediaRequests=modelRequestTotals(lockedCycle.budget,'media'),dshRequests=modelRequestTotals(lockedCycle.budget,'dsh');
    usage={...usage,modelCalls:Math.max(usage.modelCalls,mainRequests.modelCalls),tokens:Math.max(usage.tokens,mainRequests.tokens)};
-   usage={...usage,modelCalls:usage.modelCalls+mediaRequests.modelCalls,tokens:usage.tokens+mediaRequests.tokens,externalActions:await externalCount(tx,claim.cycleId),...{mediaModelCalls:mediaRequests.modelCalls,mediaTokens:mediaRequests.tokens,mediaTokenStatus:Object.values(lockedCycle.budget.modelRequests||{}).some((r:any)=>r.source==='media'&&!['settled','released'].includes(r.status))?'unknown':'actual'}};
+   usage={...usage,modelCalls:usage.modelCalls+mediaRequests.modelCalls+dshRequests.modelCalls,tokens:usage.tokens+mediaRequests.tokens+dshRequests.tokens,toolCalls:Math.max(usage.toolCalls,toolRequestTotals(lockedCycle.budget,'main'))+toolRequestTotals(lockedCycle.budget,'dsh'),externalActions:await externalCount(tx,claim.cycleId),...{mediaModelCalls:mediaRequests.modelCalls,mediaTokens:mediaRequests.tokens,mediaTokenStatus:Object.values(lockedCycle.budget.modelRequests||{}).some((r:any)=>r.source==='media'&&!['settled','released'].includes(r.status))?'unknown':'actual'}};
    const faultJson=JSON.stringify(fault?{fault:{...fault}}:{});
    const settled=['no_due_work','handoff_executed','activity_completed','goal_awaits_model_decision'].includes(reason);
    const done=await tx.query("UPDATE autonomy_cycles SET state=$2,usage=$3,reason=$4,finished_at=now(),decision=COALESCE(decision,'{}'::jsonb)||CASE WHEN work_expires_at IS NOT NULL AND NOT (COALESCE(decision,'{}'::jsonb) ? 'receiptPending') THEN '{\"receiptPending\":true}'::jsonb ELSE '{}'::jsonb END||$5::jsonb WHERE id=$1 AND bot_id=$6 AND tenant_id=$7 AND finished_at IS NULL RETURNING id",[claim.cycleId,settled?'completed':'ended',JSON.stringify(usage),reason,faultJson,claim.bot_id,claim.tenant_id]);
