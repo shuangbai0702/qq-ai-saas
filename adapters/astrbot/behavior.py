@@ -249,7 +249,8 @@ def install_runtime(core,settings):
         with auxiliary_scope(provider,phase,work.event_id,scope):
             began=time.monotonic()
             fallback=work.scope==scope and work.source in ('message','deferred_group') and bool(re.fullmatch(r'-?\d+',work.event_id)) and int(work.event_id)!=0
-            timeout=float(getattr(provider,'provider_config',{}).get('timeout',60) or 60)
+            # One shared budget for the entire delivery, including later bubbles.
+            timeout=min(10.0,float(getattr(provider,'provider_config',{}).get('timeout',60) or 60))
             decision=await st.freshness.check(scope,cursor,work.started,work.event_id,draft,confirmed,call,lambda:delivery_current(event) and stores.get(event.get_platform_id()) is st,timeout=max(0,timeout-event.get_extra('_hosted_freshness_elapsed',0)),fallback=fallback,
                 seen_events=(event.get_extra('_hosted_model_seen_events') or {}).get(scope))
             if decision.get('checked'):event.set_extra('_hosted_freshness_elapsed',event.get_extra('_hosted_freshness_elapsed',0)+time.monotonic()-began)
@@ -465,7 +466,7 @@ def install_runtime(core,settings):
         for feature,method in [('signature','set_self_longnick'),('avatar','set_qq_avatar'),('publish','send_qzone_msg')]:
             if feature in granted:permitted.add(method)
         if work and work.scope.startswith('private:') or scheduled_private():permitted.add('send_private_msg')
-        if (s['config'].get('behavior') or {}).get('groupParticipationEnabled',True):permitted.add('send_group_msg')
+        if autonomy.group_allowed(s['config'],'group:'+str(params.get('group_id'))):permitted.add('send_group_msg')
         if (s['config'].get('behavior') or {}).get('qqFavoriteSaveEnabled',True):permitted.add('add_custom_face')
         if send_kind not in permitted or not brain.effect_current(event) or not work:raise asyncio.CancelledError('internal effect denied')
         st=stores.get(id)
@@ -647,14 +648,15 @@ def install_runtime(core,settings):
         id=event.get_platform_id();st=store(id,s);group=str(event.get_group_id() or '');subject=str(event.get_sender_id());scope='group:'+group if group else 'private:'+subject
         await st.wait_compression(event)
         if not current(event):return
-        from video_inputs import ready as video_ready
-        await video_ready(st,event,lambda:current(event))
-        if not current(event):return
-        if group and cfg.get('groups') and group not in cfg['groups']:
+        from shared_context import service_groups
+        if group and group not in service_groups(cfg):
             # The retained ingress row can never bind in this scope; settle it
             # instead of leaving it to five futile recovery passes.
             st.pipeline.settle_refused_input(scope,str(getattr(event.message_obj,'message_id','') or ''))
             return
+        from video_inputs import ready as video_ready
+        await video_ready(st,event,lambda:current(event))
+        if not current(event):return
         if await poke(event,cfg,st.db,lambda:current(event)):
             # poke() consumes every notice event (non-poke notices always stop
             # here). A retained notice row can therefore never bind; settle it
@@ -1630,7 +1632,9 @@ def install_runtime(core,settings):
         if not pipeline.persist_input(event,lease):raise ValueError('ingress_original_evidence_invalid')
         # persist_input retained the real input. Recovery will enqueue it after
         # this finite compression boundary, without creating another queue.
-        if getattr(st,'compression_boundary',None) is not None:return False
+        if getattr(st,'compression_boundary',None) is not None:
+            st.notify_waiting_dialogue()
+            return False
         scope=bot_pipeline.delivery_scope(event);identifier=str(event.message_obj.message_id)
         with st.db:
             # The native SDK queue owns this delivery for thirty seconds.

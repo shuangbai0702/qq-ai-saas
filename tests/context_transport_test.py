@@ -350,7 +350,7 @@ class Wiring(unittest.IsolatedAsyncioTestCase):
                 owned=BehaviorStore(Path(folder)/'behavior.sqlite');runtime['stores']['fixture']=owned
                 scope='private:12345678'
                 latest=user();latest['content'][0]['text']=latest['content'][0]['text'].replace('event-1','event-2')
-                lease={'config':{'behavior':{'memory':True,'groupParticipationGroups':['55555']}}};settings['fixture']=lease
+                lease={'config':{'groups':['55555'],'behavior':{'memory':True,'groupParticipationGroups':['55555']}}};settings['fixture']=lease
                 extra={'_hosted_lease':lease,'_hosted_pipeline':NS(source='message',scope=scope,event_id='event-2'),'_hosted_memory_epoch':owned.reflection.epoch()}
                 event=NS(get_platform_id=lambda:'fixture',get_extra=lambda k,d=None:extra.get(k,d),set_extra=lambda k,v:extra.__setitem__(k,v))
                 token=current_message_event.set(event)
@@ -369,7 +369,7 @@ class Wiring(unittest.IsolatedAsyncioTestCase):
                     # recovery; it must not be silently migrated by this test.
                     owned.close();owned=BehaviorStore(Path(folder)/'runtime.sqlite');runtime['stores']['fixture']=owned
                     import shared_context
-                    shared_context.activate_empty(owned.db,{'behavior':{'groupParticipationGroups':['55555']}})
+                    shared_context.activate_empty(owned.db,{'groups':['55555'],'behavior':{'groupParticipationGroups':['55555']}})
                     owned.shared_context=True
                     extra['_hosted_memory_epoch']=owned.reflection.epoch()
                     event.get_self_id=lambda:'99999999'

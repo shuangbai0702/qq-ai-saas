@@ -635,6 +635,11 @@ class BotPipeline:
                 self.db.execute("UPDATE pipeline_work_inputs SET status=?,payload=NULL,owner=NULL WHERE scope=? AND event=?",('settled_ignored' if ignored else 'settled_notification',scope,event))
                 if has_issues:self.db.execute("UPDATE memory_checkpoint_issues SET status='resolved',updated=? WHERE kind=? AND status='open'",(time.time(),'input_recovery:'+scope+':'+event))
 
+    def dialogue_waiting(self,through=None):
+        return self.db.execute('''SELECT 1 FROM pipeline_work_inputs
+            WHERE status IN ('pending','queued') AND (scope LIKE 'private:%' OR addressed_self=1)
+            AND (? IS NULL OR created<=?) LIMIT 1''',(through,through)).fetchone() is not None
+
     def persist_input(self,event,lease):
         """Retain an authenticated original before admission; no second queue.
 

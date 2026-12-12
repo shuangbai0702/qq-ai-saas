@@ -61,6 +61,29 @@ class AsyncDelegation(unittest.IsolatedAsyncioTestCase):
             return json.loads(result[0].content[0].text)
         finally:tool_action_id.reset(token)
     def jobs(self):return [pipeline_tools.view(v) for v in pipeline_tools.rows(self.db) if v['request']['operation']=='dsh_delegate']
+    async def test_private_owner_group_read_after_origin_settled(self):
+        from dsh_group_tools import GroupReadBridge
+        self.settings['config']['groups']=['55555']
+        await self.admit('group-history')
+        self.db.execute("UPDATE pipeline_events SET status='sent' WHERE event='origin'");self.db.commit()
+        job,=dsh_work.claim(self.db,self.settings,{})
+        event=dsh_runtime.task_event(self.platform,self.settings,job)
+        event.bot=NS(get_login_info=AsyncMock(return_value={'user_id':'99999'}),
+          get_group_list=AsyncMock(return_value=[{'group_id':55555}]),
+          get_group_member_info=AsyncMock(return_value={'user_id':'12345'}),
+          get_group_member_list=AsyncMock(return_value=[]))
+        bridge=GroupReadBridge(self.settings,event,lambda:True,self.db,NS(context=NS(event=event)),dsh_work.proof(job))
+        self.assertEqual([r['id'] for r in bridge.catalog()],['hosted_qq_group_context'])
+        with self.assertRaisesRegex(ValueError,'target_denied'):
+            await bridge.execute('hosted_qq_group_context',{'group_id':'66666'})
+        event.bot.get_login_info.assert_not_awaited()
+        self.db.execute("INSERT INTO memory_pending(scope,subject,event,question,answer,at) VALUES('group:55555','12345','msg','hello group','',?)",(time.time(),))
+        self.assertIn('hello group',await bridge.execute('hosted_qq_group_context',{'group_id':'55555'}))
+        self.settings['config']['behavior']['ownerUin']='67890'
+        self.assertEqual(bridge.catalog(),[])
+        self.db.execute("UPDATE pipeline_events SET lease_owner='new' WHERE source='tool'")
+        with self.assertRaisesRegex(ValueError,'lease_stale'):bridge.catalog()
+
     async def test_native_acceptance_parallel_progress_and_one_queued_result(self):
         first=await self.admit('first');second=await self.admit('second','other task')
         self.assertEqual(first['execution'],'pending');self.assertNotIn('sentinel',json.dumps(first));self.assertEqual(self.requests,[])

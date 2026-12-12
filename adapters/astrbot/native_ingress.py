@@ -32,10 +32,8 @@ def admitted(raw, config):
     if raw.get('post_type') == 'notice' and raw.get('notice_type') == 'group_msg_emoji_like': return False
     group = str(raw.get('group_id') or '')
     if not group: return True
-    from shared_context import group_whitelist
-    whitelist = group_whitelist(config)
-    configured = config.get('groups', [])
-    return group in whitelist and (not configured or group in configured)
+    from shared_context import included
+    return included('group:'+group,config)
 
 
 def directed_poke(raw):

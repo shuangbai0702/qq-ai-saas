@@ -11,7 +11,7 @@ import autonomy,initiative
 class DeferredGroup(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.path=Path(self.temp.name)/'behavior.sqlite';self.store=BehaviorStore(self.path);self.db=self.store.db;self.now=time.time()
-        self.cfg={'proactive':False,'behavior':{'groupParticipationEnabled':True,'groupParticipationGroups':['12345','67890'],'groupParticipationIntervalMinutes':10,'hourlyInterjectionLimit':20,'quietStart':0,'quietEnd':0,'dailyPlanLimit':0,'dailyProactiveLimit':0}}
+        self.cfg={'proactive':False,'groups':['12345','67890'],'behavior':{'groupParticipationEnabled':True,'groupParticipationGroups':['12345','67890'],'groupParticipationIntervalMinutes':10,'hourlyInterjectionLimit':20,'quietStart':0,'quietEnd':0,'dailyPlanLimit':0,'dailyProactiveLimit':0}}
         self.var=contextvars.ContextVar('deferred',default=None);self.metrics={};self.calls=[]
         async def chat(**kwargs):self.calls.append(kwargs);return NS(completion_text=json.dumps({'reply':True,'target':'bot','participation':'direct','information':'substantive','interest':'strong','reason_code':'direct_request','confidence':'high'}))
         self.provider=NS(text_chat=chat)

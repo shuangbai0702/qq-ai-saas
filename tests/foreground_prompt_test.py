@@ -158,7 +158,7 @@ async def main():
         for active in (False,True):
             id='empty-'+str(active)
             settings[id]={'tenantId':'tenant','botId':id,'generation':1,'revision':1,'root':str(Path(TEMP.name)/id),'config':{'proactive':False,'behavior':{'memory':False,'qqProfile':False,'memeEnabled':False,'styleLearning':False,'fatigueEnabled':False,'burstDebounceMs':0}}}
-            settings[id]['config']['behavior']['groupParticipationGroups']=['34567890']
+            settings[id]['config']['groups']=['34567890']
             runtime['manage'](id,{'action':'list'})
             brain.install(id,{'tenantId':'tenant','botId':id,'generation':1,'revision':1,'epoch':1,'until':time.time()*1000+14000,'config':{'mode':'active' if active else 'passive','rollout':'live','capabilities':[]}})
             msg=AstrBotMessage();msg.type=MessageType.GROUP_MESSAGE;msg.self_id='90000000';msg.group_id='34567890';msg.session_id='34567890';msg.message_id=id;msg.sender=MessageMember('12345678','fixture');msg.message=[At(qq='90000000')];msg.message_str='';msg.raw_message={'post_type':'message'}
@@ -196,7 +196,7 @@ async def main():
         # durable disposition using the same request and send paths as runtime.
         id='burst-21'
         group='44556677';scope='group:'+group
-        settings[id]={'tenantId':'tenant','botId':id,'generation':1,'revision':1,'root':str(Path(TEMP.name)/id),'config':{'proactive':False,'behavior':{'memory':True,'qqProfile':False,'memeEnabled':False,'styleLearning':False,'fatigueEnabled':False,'burstDebounceMs':80,'groupParticipationGroups':[group]}}}
+        settings[id]={'tenantId':'tenant','botId':id,'generation':1,'revision':1,'root':str(Path(TEMP.name)/id),'config':{'proactive':False,'groups':[group],'behavior':{'memory':True,'qqProfile':False,'memeEnabled':False,'styleLearning':False,'fatigueEnabled':False,'burstDebounceMs':80,'groupParticipationGroups':[group]}}}
         runtime['manage'](id,{'action':'list'})
         brain.install(id,{'tenantId':'tenant','botId':id,'generation':1,'revision':1,'epoch':1,'until':time.time()*1000+14000,'config':{'mode':'active','rollout':'live','capabilities':[]}})
         st=runtime['stores'][id];burst_events=[]

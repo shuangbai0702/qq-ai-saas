@@ -16,7 +16,7 @@ class Mechanisms(unittest.IsolatedAsyncioTestCase):
         self.tmp=tempfile.TemporaryDirectory();self.store=BehaviorStore(Path(self.tmp.name)/'bot.sqlite');self.db=self.store.db
         self.now=datetime(2026,11,9,12,tzinfo=timezone(timedelta(hours=8))).timestamp()
         self.event=contextvars.ContextVar('independent_mechanisms',default=None)
-        self.cfg={'proactive':False,'behavior':{'memory':False,'ownerUin':'12345678','ownerContactEnabled':False,'groupParticipationEnabled':False,'groupParticipationGroups':['55555'],'quietStart':0,'quietEnd':0,'proactiveIntervalSeconds':0,'silenceSeconds':0,'proactiveModelSchedule':True}}
+        self.cfg={'proactive':False,'groups':['55555'],'behavior':{'memory':False,'ownerUin':'12345678','ownerContactEnabled':False,'groupParticipationEnabled':False,'groupParticipationGroups':['55555'],'quietStart':0,'quietEnd':0,'proactiveIntervalSeconds':0,'silenceSeconds':0,'proactiveModelSchedule':True}}
     def tearDown(self):self.store.close();self.tmp.cleanup()
     def contact(self,cfg):
         initiative.incoming(self.db,'private:12345678','12345678','99999999','真实私聊',self.now-7200)
@@ -105,7 +105,7 @@ class Mechanisms(unittest.IsolatedAsyncioTestCase):
             user=await run(UserProvider(),RunControl(2,0,24000,10,lambda:rt.valid('bot',{**work,'_model_origin':False})),'authorized task','system')
             self.assertEqual(user['status'],'completed');self.assertEqual(user['usage']['modelCalls'],1)
     def test_contract_defaults_and_normal_reply_do_not_spend_proactive_budget(self):
-        cfg={'behavior':{'groupParticipationGroups':['55555']}}
+        cfg={'groups':['55555'],'behavior':{'groupParticipationGroups':['55555']}}
         self.assertTrue(autonomy.group_allowed(cfg,'group:55555'));self.assertFalse(autonomy.group_allowed({'behavior':{}},'group:55555'))
         for hour,expected in [(0,False),(1,True),(6,True),(7,False),(23,False)]:
             at=datetime(2026,11,9,hour,tzinfo=timezone(timedelta(hours=8))).timestamp()

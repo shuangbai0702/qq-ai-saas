@@ -140,14 +140,33 @@ def finish_semantic_batches(st,cfg,scope):
     result['media']=semantic_media.drain(st.db)
     native=getattr(st,'semantic_native',None)
     if native:
-        legacy=None
+        legacy=[]
         if st.db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_semantic_discard_audit'").fetchone():
-            legacy=st.db.execute("SELECT b.checkpoint_id FROM memory_semantic_batches b JOIN memory_semantic_discard_audit a ON a.checkpoint_id=b.checkpoint_id WHERE b.scope='bot_shared' AND b.state='retired' ORDER BY b.cutoff DESC LIMIT 1").fetchone()
-            if legacy and st.db.execute("SELECT 1 FROM memory_checkpoint_issues WHERE scope='bot_shared' AND checkpoint_id=? AND kind='native_legacy_cleanup' AND status='resolved'",(legacy[0],)).fetchone():legacy=None
+            # A proven reset covers earlier authorized cutovers on this same
+            # member. Never clear today's SDK cache to settle an old receipt.
+            grants=st.db.execute('''SELECT b.checkpoint_id,i.status,i.detail FROM memory_semantic_batches b
+              JOIN memory_semantic_discard_audit a ON a.checkpoint_id=b.checkpoint_id
+              LEFT JOIN memory_checkpoint_issues i ON i.scope=b.scope AND i.checkpoint_id=b.checkpoint_id AND i.kind='native_legacy_cleanup'
+              WHERE b.scope='bot_shared' AND b.state='retired' AND length(a.administrator)>0 AND length(a.request_id)>0
+              ORDER BY b.cutoff DESC,b.checkpoint_id DESC''').fetchall()
+            proof=None
+            with st.db:
+                for index,(checkpoint,status,detail) in enumerate(grants):
+                    if status=='resolved':
+                        try:receipt=json.loads(detail)
+                        except (ValueError,TypeError):continue
+                        if isinstance(receipt,dict) and receipt.get('result')=='clean' and receipt.get('legacyReset') is True:
+                            proof=checkpoint
+                    elif status=='open' or index==0:
+                        if proof is None:legacy.append(checkpoint)
+                        else:st.reflection.checkpoint_issue('bot_shared',checkpoint,'native_legacy_cleanup',{'result':'clean','coveredByCheckpoint':proof},resolved=True)
         try:result['native']=clean_native_history(native[0],native[1],st,reset_legacy=bool(legacy))
         except (OSError,sqlite3.Error,ValueError,TypeError) as error:result['native']={'result':'pending','reason':type(error).__name__}
         if legacy:
-            with st.db:st.reflection.checkpoint_issue('bot_shared',legacy[0],'native_legacy_cleanup',result['native'],resolved=result['native'].get('result')=='clean')
+            with st.db:
+                for checkpoint in legacy:
+                    st.reflection.checkpoint_issue('bot_shared',checkpoint,'native_legacy_cleanup',result['native'],
+                        resolved=result['native'].get('result')=='clean' and result['native'].get('legacyReset') is True)
         with st.db:
             for checkpoint,native_scope in st.db.execute("SELECT checkpoint_id,scope FROM memory_semantic_batches WHERE state='retired'").fetchall():
                 st.reflection.checkpoint_issue(native_scope,checkpoint,'native_history_cleanup',result['native'],resolved=result['native'].get('result')=='clean')

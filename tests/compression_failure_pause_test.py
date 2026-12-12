@@ -153,6 +153,36 @@ class PausedCheckpoint(unittest.IsolatedAsyncioTestCase):
             await self.store.reflection._degraded_checkpoint(None,None,None,None,None,None,None,None,None,None,None)
         self.assertEqual(self.snapshot(),before)
 
+    async def test_pending_dialogue_yields_stalled_read_without_losing_history(self):
+        self.populate(30);before=self.snapshot();entered=asyncio.Event();calls=[]
+        async def stream(**request):
+            calls.append('stream')
+            try:
+                entered.set();await asyncio.Event().wait()
+                yield NS(is_chunk=False)
+            finally:calls.append('closed')
+        st=self.store;r=st.reflection
+        r.binding=(self.cfg,NS(text_chat_stream=stream),lambda:True,self.metrics,contextvars.ContextVar('idle',default=None))
+        with patch('summary_response.DIALOGUE_IDLE_SECONDS',0):
+            self.assertTrue(r.retry());await asyncio.wait_for(entered.wait(),2)
+            with st.db:st.db.execute("INSERT INTO pipeline_work_inputs(scope,event,status,addressed_self) VALUES('group:12345','a','pending',0)")
+            st.notify_waiting_dialogue();self.assertFalse(r.summary_reads.waiting)
+            with st.db:st.db.execute("INSERT INTO pipeline_work_inputs(scope,event,status,created) VALUES('private:12345','b','pending',?)",(time.time(),))
+            st.notify_waiting_dialogue()
+            result=await asyncio.wait_for(r.task,2)
+        self.assertEqual(result['failure']['code'],'summary_dialogue_idle')
+        self.assertEqual(calls,['stream','closed']);self.assertEqual(self.snapshot(),before)
+        self.assertFalse(r.summary_reads.waiting);self.assertFalse(st.compression_active)
+        self.assertIsNone(st.model_writer.owner);self.assertFalse(r.retry())
+        self.assertEqual(st.db.execute("SELECT count(*) FROM pipeline_work_inputs WHERE status='pending' AND event IN ('a','b')").fetchone()[0],2)
+        with st.db:self.assertTrue(r.resume_on_dialogue('bot_shared'))
+        self.assertFalse(r.retry(),'a new input must not trap the older waiting prefix again')
+        with st.db:st.db.execute("UPDATE pipeline_work_inputs SET status='settled' WHERE event='b'")
+        self.mode='stop'
+        result=await self.execute()
+        self.assertEqual(st.db.execute('SELECT count(*) FROM memory_rounds').fetchone()[0],0)
+        self.assertEqual(len(self.requests),1)
+
     async def test_model_has_no_total_deadline_and_owned_cancel_releases_history(self):
         self.populate(30);before=self.snapshot();calls=[];closed=[];entered=asyncio.Event()
         async def stream(**request):

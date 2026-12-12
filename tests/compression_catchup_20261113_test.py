@@ -81,7 +81,8 @@ class Catchup(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(db.execute('SELECT round_count,state FROM memory_reconstruction_checkpoints').fetchall(),[(78,'consumed')])
         self.assertIsNotNone(db.execute("SELECT 1 FROM memory_operation_audits WHERE reason='degraded_checkpoint' AND state='committed'").fetchone())
         self.assertFalse(r.retry())
-        failed_calls=len(self.requests);self.assertEqual(failed_calls,2)
+        failed_calls=len(self.requests)
+        self.assertEqual([bool(request.get('stream')) for request in self.requests],[True,True,True,False])
         self.mode='stop';self.populate(30,start=78)
         self.assertTrue(r.retry())
         # The success callback schedules the same existing retry owner. Await

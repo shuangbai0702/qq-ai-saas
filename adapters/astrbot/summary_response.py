@@ -179,8 +179,45 @@ def validate_summary_output(response):
 
 
 STREAM_FALLBACK_FAILURES=3
+DIALOGUE_IDLE_SECONDS=45
 
-async def summary_model_output(provider,request,live,metrics,limit,on_decode=None,on_attempt=None,on_response=None,recovered=None,on_validation_error=None):
+
+class SummaryReads:
+    """One member's in-flight read and consecutive stream failures, never a writer."""
+    def __init__(self):
+        self.waiting=False
+        self.timer=None
+        self.binding=None
+        self.failures=0
+
+    def dialogue_waiting(self):
+        if not self.waiting:
+            self.waiting=True
+            self.progress()
+
+    def progress(self):
+        if self.waiting and self.timer and not self.timer.expired():
+            self.timer.reschedule(asyncio.get_running_loop().time()+DIALOGUE_IDLE_SECONDS)
+
+    async def receive(self,read):
+        # No wall-clock limit on a progressing stream. Only the model read
+        # can yield to queued dialogue, never the checkpoint transaction.
+        timer=asyncio.timeout(None)
+        try:
+            async with timer:
+                self.timer=timer
+                self.progress()
+                response=await read()
+        except TimeoutError as error:
+            if timer.expired():raise TimeoutError('summary_dialogue_idle') from error
+            raise
+        finally:
+            self.timer=None
+        if timer.expired():raise TimeoutError('summary_dialogue_idle')
+        return response
+
+
+async def summary_model_output(provider,request,live,metrics,limit,on_decode=None,on_attempt=None,on_response=None,recovered=None,on_validation_error=None,reads=None):
     """Retry only a complete model read and its mandatory output validation.
 
     No product writes or transaction callbacks belong inside this boundary.
@@ -191,9 +228,14 @@ async def summary_model_output(provider,request,live,metrics,limit,on_decode=Non
     request=copy.deepcopy(request)
     system=str(request.get('system_prompt') or '')
     request['system_prompt']=(system+'\n' if system else '')+SUMMARY_JSON_INSTRUCTION
-    nonstream=False
+    reads=reads or SummaryReads()
+    config=getattr(provider,'provider_config',{}) or {}
+    binding=(id(provider),config.get('id'),config.get('model'),config.get('api_base'))
+    if reads.binding!=binding:
+        reads.binding=binding
+        reads.failures=0
+    nonstream=reads.failures>=STREAM_FALLBACK_FAILURES and callable(getattr(provider,'text_chat',None))
     validation_errors=[]
-    stream_failures=0
     validation_retries=0
     attempt=0
     async def read():
@@ -208,6 +250,7 @@ async def summary_model_output(provider,request,live,metrics,limit,on_decode=Non
         try:
             async with aclosing(provider.text_chat_stream(**copy.deepcopy(request))) as responses:
                 async for response in responses:
+                    reads.progress()
                     if not getattr(response,'is_chunk',False):
                         final=response
                         if on_response:
@@ -230,7 +273,8 @@ async def summary_model_output(provider,request,live,metrics,limit,on_decode=Non
             if on_attempt:on_attempt()
             metrics['summaryRequests']=metrics.get('summaryRequests',0)+1
         try:
-            response=restored if restored is not None else await read()
+            response=restored if restored is not None else await reads.receive(read)
+            reads.failures=0
             if restored is not None:metrics['summaryResponsesRecovered']=metrics.get('summaryResponsesRecovered',0)+1
             if not live():return None
             validate_summary_output(response)
@@ -255,13 +299,13 @@ async def summary_model_output(provider,request,live,metrics,limit,on_decode=Non
             if not live():return None
             if isinstance(error,SummaryValidationError):
                 # A returned response breaks the consecutive transport failure streak.
-                stream_failures=0
+                reads.failures=0
                 failure={'attempt':attempt+1,'stage':error.stage,'path':error.path,'code':error.code}
                 validation_errors.append(failure)
                 error.validation_errors=list(validation_errors)
                 metrics['summaryValidationErrors']=list(validation_errors)
                 if on_validation_error:on_validation_error(error,attempt+1)
-                if nonstream or validation_retries>=1:raise
+                if reads.waiting or nonstream or validation_retries>=1:raise
                 validation_retries+=1
                 feedback=f' 上次响应校验失败：{error.path}: {error.code}。重新输出原合同要求的完整JSON对象；仅纠正格式或结构，不改变原始材料、身份、权限、版本和产品合同，不猜测补全。'
                 if error.code=='summary_output_capacity_exceeded_material_retained':
@@ -282,9 +326,14 @@ async def summary_model_output(provider,request,live,metrics,limit,on_decode=Non
                 # signal. Recover on the same bound nonstream transport too.
                 or isinstance(error,RuntimeError) and str(error)=='incomplete_model_stream'
             )
-            if not transport_error or nonstream:raise
-            stream_failures+=1
-            if stream_failures>=STREAM_FALLBACK_FAILURES:
+            if not transport_error or nonstream:
+                reads.failures=0
+                raise
+            reads.failures+=1
+            # Keep the three-failure rule across real dialogue retries without
+            # holding a waiting sender behind the entire sequence.
+            if reads.waiting:raise
+            if reads.failures>=STREAM_FALLBACK_FAILURES:
                 if not callable(getattr(provider,'text_chat',None)):raise
                 nonstream=True
                 metrics['summaryNonstreamFallbacks']=metrics.get('summaryNonstreamFallbacks',0)+1

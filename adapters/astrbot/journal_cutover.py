@@ -254,13 +254,13 @@ def retire_owner_journals(db,bot_id,grant,backup_sha,cfg,product,*,normalize_leg
     from context_protocol import model_json
     import journal_storage
     from readonly_journal import ReadonlyJournal
-    from shared_context import JOURNAL_SCOPE,active,group_whitelist,initialize,_record_activation,reserve_journal
+    from shared_context import JOURNAL_SCOPE,active,participation_groups,initialize,_record_activation,reserve_journal
     from semantic_batch import event_key
     from memory_reflection import publish_owner_migration_summary
 
     expected=_verify_grant(db,bot_id,grant,backup_sha)
     limit=2
-    group_whitelist(cfg,limit)
+    participation_groups(cfg,limit)
     db.execute('PRAGMA secure_delete=ON')
     db.execute('BEGIN IMMEDIATE')
     try:

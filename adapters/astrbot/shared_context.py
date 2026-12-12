@@ -21,7 +21,15 @@ def committed_origins(st):
             for message in messages if (origin:=source(message))}
 
 
-def group_whitelist(cfg,group_limit=2):
+def service_groups(cfg):
+    """Only explicitly enabled service groups may enter the shared dialogue."""
+    groups=cfg.get('groups',[])
+    if not isinstance(groups,list) or any(not isinstance(g,str) or not re.fullmatch(r'\d{4,20}',g) for g in groups):
+        raise ValueError('shared_context_invalid_service_groups')
+    return frozenset(groups)
+
+
+def participation_groups(cfg,group_limit=2):
     values=(cfg.get('behavior') or cfg).get('groupParticipationGroups',[])
     if not isinstance(values,list) or any(not isinstance(x,str) or not re.fullmatch(r'\d{4,20}',x) for x in values):
         raise ValueError('shared_context_invalid_group_whitelist')
@@ -33,7 +41,10 @@ def group_whitelist(cfg,group_limit=2):
 
 
 def included(scope,cfg,group_limit=2):
-    groups=group_whitelist(cfg,group_limit)
+    return _included(scope,service_groups(cfg))
+
+
+def _included(scope,groups):
     return bool(re.fullmatch(r'private:\d{5,20}',scope) or
                 scope.startswith('group:') and scope[6:] in groups)
 
@@ -126,7 +137,7 @@ def activate_empty(db,cfg,*,group_limit=None):
               'fishbot_operator_session_archives','memory_reconstruction_checkpoints','memory_rounds',
               'memory_pending','memory_summaries','memory_summary_origins')
     limit=group_limit if group_limit is not None else (4 if len((cfg.get('behavior') or cfg).get('groupParticipationGroups') or ())>2 else 2)
-    group_whitelist(cfg,limit)
+    participation_groups(cfg,limit)
     from readonly_journal import ReadonlyJournal
     ReadonlyJournal(db,None)
     db.execute('BEGIN IMMEDIATE')
@@ -156,7 +167,7 @@ def activate_authorized(db,cfg,expected,authorization,release,group_limit=2):
     evidence and tasks stay intact; only the explicitly ended Journals leave
     the active table, byte-for-byte in the immutable operator archive.
     """
-    group_whitelist(cfg,group_limit)
+    participation_groups(cfg,group_limit)
     if not isinstance(authorization,str) or not 8<=len(authorization)<=100 or not re.fullmatch(r'[a-f0-9]{40}',release):
         raise ValueError('shared_context_explicit_authorization_required')
     if db.in_transaction:raise ValueError('shared_context_operator_requires_idle_database')
@@ -260,6 +271,7 @@ def observe(db,event,cfg,group_limit=2):
 
 def queued(db,cfg,journal,group_limit=2,current=None):
     known={(o['scope'],str(o['event_id'])) for m in (journal.last.base if journal.last else []) if (o:=source(m))}
+    allowed=service_groups(cfg)
     pending=list(db.execute('SELECT id,scope,event,message FROM fishbot_shared_inputs ORDER BY id'))
     # A group background window is not permission to omit an outstanding
     # directed input. Reuse its trusted admission identity; no second queue.
@@ -274,7 +286,7 @@ def queued(db,cfg,journal,group_limit=2,current=None):
     rows=[];discarded=[]
     for row in pending:
         identifier,scope,event,_=row
-        if not included(scope,cfg,group_limit) or (scope,event) in known:continue
+        if not _included(scope,allowed) or (scope,event) in known:continue
         if scope.startswith('group:') and identifier<=adopted.get(scope,0) and (scope,event) not in required and not (current and (scope,event)==current[:2]):
             discarded.append(identifier);continue
         rows.append(row)
@@ -297,21 +309,20 @@ def queued(db,cfg,journal,group_limit=2,current=None):
         rows.sort(key=lambda row:order.get((row[1],row[2]),(float('inf'),row[0])))
     result=[]
     for _,scope,event,raw in rows:
-        if included(scope,cfg,group_limit) and (scope,event) not in known:
-            message=json.loads(raw)
-            if current and (scope,event)==current[:2]:
-                # Prefer SDK-rendered quotes/voice/media for the current NEW
-                # event. A previously committed event never enters this branch.
-                native=copy.deepcopy(current[2]);a=source(native);b=source(message)
-                if not a or not b or any(str(a.get(k))!=str(b.get(k)) for k in ('scope','event_id','sender_id')):raise ValueError('shared_context_current_author_changed')
-                content=native['content'];parts=[{'type':'text','text':content}] if isinstance(content,str) else content
-                line,sep,body=parts[0]['text'].partition('\n');a['at']=b.get('at')
-                parts[0]['text']=SOURCE+model_json(a)+'\n'+body
-                # Only this never-submitted event may receive SDK enrichment.
-                # Freeze the queue's trusted time/identity and a single shape.
-                parts[0]={**parts[0],'text':body}
-                message={**native,**event_message(a,parts)}
-            result.append(message)
+        message=json.loads(raw)
+        if current and (scope,event)==current[:2]:
+            # Prefer SDK-rendered quotes/voice/media for the current NEW
+            # event. A previously committed event never enters this branch.
+            native=copy.deepcopy(current[2]);a=source(native);b=source(message)
+            if not a or not b or any(str(a.get(k))!=str(b.get(k)) for k in ('scope','event_id','sender_id')):raise ValueError('shared_context_current_author_changed')
+            content=native['content'];parts=[{'type':'text','text':content}] if isinstance(content,str) else content
+            line,sep,body=parts[0]['text'].partition('\n');a['at']=b.get('at')
+            parts[0]['text']=SOURCE+model_json(a)+'\n'+body
+            # Only this never-submitted event may receive SDK enrichment.
+            # Freeze the queue's trusted time/identity and a single shape.
+            parts[0]={**parts[0],'text':body}
+            message={**native,**event_message(a,parts)}
+        result.append(message)
     # Selection alone grants no deletion. Even a failed prepare must retain
     # every queued resource until this exact window reaches the Journal.
     journal.shared_input_window=({(scope,event) for _,scope,event,_ in rows},discarded)

@@ -189,8 +189,14 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
                         except asyncio.CancelledError:raise
                         except Exception as error:
                             from model_cache import record_diagnostic
-                            record_diagnostic(settings,{'kind':'dsh_callback_error','workId':record.get('work_id'),'reason':type(error).__name__,'diagnosticDetail':frame.get('operation')})
-                            ack['error']='工具请求未完成；结果以权威回执为准，未确认的外部操作不得重复执行。'
+                            from dsh_work import error_code
+                            code=error_code(error)
+                            record_diagnostic(settings,{'kind':'dsh_callback_error','workId':record.get('work_id'),'reason':code,'diagnosticDetail':frame.get('operation')})
+                            ack['error']={'dsh_group_target_denied':'群不在本次获授权的查询范围内。',
+                                'dsh_group_arguments_invalid':'群历史查询参数不符合工具定义。',
+                                'dsh_group_tool_unavailable':'当前委托没有该群查询工具，请按本次目录选择。',
+                                'dsh_tool_unavailable':'当前任务没有该工具，请按本次目录选择。'}.get(code,
+                                '工具请求未完成；结果以权威回执为准，未确认的外部操作不得重复执行。')
                         if not settling:assert_current()
                         headers={'Authorization':'Bearer '+bridge['token']}
                         if frame['operation']=='vision_images':headers['X-FishBot-Vision-Callback']=frame['id']

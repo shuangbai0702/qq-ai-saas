@@ -9,6 +9,28 @@ def valid():
     return NS(completion_text='{"summary":"complete"}',raw_completion={'choices':[{'finish_reason':'stop'}]})
 
 class Recovery(unittest.IsolatedAsyncioTestCase):
+    async def test_waiting_sender_releases_each_failure_and_preserves_transport_order(self):
+        from summary_response import SummaryReads
+        reads=SummaryReads();calls=[]
+        async def stream(**kw):
+            calls.append('stream')
+            raise ConnectionError('read failed')
+            yield
+        async def chat(**kw):
+            calls.append('nonstream')
+            return valid()
+        provider=NS(text_chat_stream=stream,text_chat=chat)
+        for i in range(3):
+            reads.dialogue_waiting()
+            with self.assertRaises(ConnectionError):
+                await summary_model_output(provider,{},lambda:True,{},800,reads=reads)
+            self.assertEqual(calls,['stream']*(i+1))
+            reads.waiting=False
+        result=await summary_model_output(provider,{},lambda:True,{},800,reads=reads)
+        self.assertEqual(result[2],'complete')
+        self.assertEqual(calls,['stream']*3+['nonstream'])
+        self.assertEqual(reads.failures,0)
+
     async def test_format_retry_breaks_transport_failure_streak(self):
         calls=[]
         async def stream(**kw):

@@ -30,6 +30,18 @@ def admit(db,settings,parent,call_id,inputs,*,self_id,journal_scope,internal=Non
         return tasks.view(tasks.row(db,id))
 
 
+def error_code(error):
+    # Do not expose arbitrary provider bodies, arguments or credentials.
+    if isinstance(error,ValueError) and str(error) in {
+        'dsh_group_target_denied','dsh_group_tool_unavailable','dsh_group_work_mismatch',
+        'dsh_group_scope_mismatch','dsh_group_arguments_invalid','dsh_task_lease_stale',
+        'dsh_task_identity_mismatch','dsh_tool_unavailable','dsh_callback_rejected',
+        'dsh_delegation_failed','dsh_bridge_unavailable','dsh_final_missing','dsh_final_contract_invalid',
+        'dsh_configuration_changed','dsh_parent_changed','dsh_callback_invalid',
+    }:return str(error)
+    return type(error).__name__
+
+
 def failure(code):
     # This is a computation outcome, not a claim about an external operation.
     # QQ/Bilibili dispatch receipts remain with their original executor.

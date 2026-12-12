@@ -49,7 +49,7 @@ class Durability(unittest.TestCase):
                 p=self.candidate();self.assertTrue(self.j.stage_candidate(p))
                 persisted=self.db.execute('SELECT payload FROM fishbot_readonly_journals').fetchone()[0]
                 with patch.object(self.j,'_persist',side_effect=sqlite3.OperationalError('disk full')):
-                    self.assertTrue(getattr(self.j,method)(p,*(['request_submission_unknown'] if method=='retain_submitted' else [])))
+                    self.assertTrue(getattr(self.j,method)(p))
                 self.assertEqual(ReadonlyJournal(self.db,self.scope).last.wire,p.wire)
                 self.assertEqual(self.db.execute('SELECT payload FROM fishbot_readonly_journals').fetchone()[0],persisted)
                 self.assertEqual(p.wire[:len(self.first.wire)],self.first.wire)
@@ -93,7 +93,7 @@ class Durability(unittest.TestCase):
 class DecisionLifecycle(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.store=BehaviorStore(Path(self.temp.name)/'behavior.sqlite');self.db=self.store.db;self.now=time.time()
-        self.cfg={'behavior':{'groupParticipationEnabled':True,'groupParticipationGroups':['12345'],'groupParticipationIntervalMinutes':10,'hourlyInterjectionLimit':20,'quietStart':0,'quietEnd':0}}
+        self.cfg={'groups':['12345'],'behavior':{'groupParticipationEnabled':True,'groupParticipationGroups':['12345'],'groupParticipationIntervalMinutes':10,'hourlyInterjectionLimit':20,'quietStart':0,'quietEnd':0}}
         self.var=contextvars.ContextVar('decision-test',default=None)
     def tearDown(self):self.store.close();self.temp.cleanup()
     async def test_activity_diagnostics_are_owned_and_late_tasks_release_busy(self):

@@ -37,7 +37,7 @@ class SDK(unittest.IsolatedAsyncioTestCase):
             # This is the SDK model boundary after hosted observe/admission/context.
             model_inputs.append((event.get_message_str(),event.get_extra('_hosted_context')))
         PipelineScheduler.execute=pipeline
-        cfg={'groups':[],'trigger':'all','behavior':{'groupParticipationGroups':['12345','12346'],
+        cfg={'groups':['12345','12346'],'trigger':'all','behavior':{'groupParticipationGroups':['12345','12346'],
             'pokeReply':True,'pokeProbability':1,'memory':False,'typingSimulation':False,
             'burstDebounceMs':0,'cooldownSeconds':0,'quietStart':0,'quietEnd':0}}
         async def send_poke(**params):pokes.append(params)

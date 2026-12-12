@@ -160,12 +160,11 @@ def record_decision(db,cfg,scope,event,data,reply,now,kind):
 
 
 def group_allowed(cfg, scope):
-    from shared_context import group_whitelist
+    from shared_context import participation_groups,service_groups
     b = cfg.get('behavior') or {}
     group = scope[6:] if scope.startswith('group:') else ''
     return bool(b.get('enabled', True) and b.get('groupParticipationEnabled', BEHAVIOR_DEFAULTS['groupParticipationEnabled'])
-                and group and group in group_whitelist(cfg)
-                and (not cfg.get('groups') or group in cfg['groups']))
+                and group and group in service_groups(cfg) and group in participation_groups(cfg))
 
 
 def group_muted(db, scope, now):

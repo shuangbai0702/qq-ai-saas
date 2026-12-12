@@ -8,7 +8,7 @@ from native_ingress import admitted,bind,directed_poke
 from chat_rhythm import poke
 import bot_pipeline
 
-CFG={'groups':[],'behavior':{'groupParticipationGroups':['12345'],'pokeReply':True,'pokeProbability':1}}
+CFG={'groups':['12345'],'behavior':{'groupParticipationGroups':['12345'],'pokeReply':True,'pokeProbability':1}}
 RAW={'post_type':'notice','notice_type':'notify','sub_type':'poke','self_id':'99999','user_id':'11111','target_id':'99999'}
 
 def extract(name,namespace,prefix=False,file='behavior.py'):
@@ -88,7 +88,7 @@ class Policy(unittest.IsolatedAsyncioTestCase):
     async def test_opt_in_busy_scope_waits_existing_lock_and_is_concise_protocol_event(self):
         cfg={**CFG,'behavior':{**CFG['behavior'],'pokeIntoAiContext':True}}
         async def wait_compression(*a):return None
-        st=NS(scope_turns={},db=self.db,wait_compression=wait_compression,slot_changed=asyncio.Event())
+        st=NS(scope_turns={},db=self.db,shared_context=False,pipeline=bot_pipeline.BotPipeline(self.db),wait_compression=wait_compression,slot_changed=asyncio.Event())
         st.acquire_scope=extract('acquire_scope',{'asyncio':asyncio}).__get__(st)
         st.release_scope=extract('release_scope',{}).__get__(st)
         self.assertTrue(await st.acquire_scope('group:12345',lambda:True))
@@ -97,6 +97,7 @@ class Policy(unittest.IsolatedAsyncioTestCase):
             'time':time,'poke':poke,'asyncio':asyncio,'Plain':lambda text:NS(text=text),
             'delivery_current':lambda e:True,'bot_pipeline':bot_pipeline},prefix=True)
         task=asyncio.create_task(run(None,ev));await asyncio.sleep(0)
+        if task.done():await task
         self.assertFalse(task.done());self.assertIsNone(ev.get_extra('_hosted_scope_owner'))
         st.release_scope('group:12345');await task
         self.assertEqual(ev.get_extra('_hosted_scope_owner'),(st,'group:12345'))

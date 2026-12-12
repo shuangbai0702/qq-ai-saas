@@ -27,7 +27,13 @@ export class BilibiliExecutor {
  tick(){if(this.stopped||this.busy||Date.now()<this.nextRun)return;this.nextRun=Date.now()+3000;this.controller=new AbortController();const signal=this.controller.signal;void this.flight.run(()=>this.run(signal).catch(e=>{if(!signal.aborted)this.failure('run',e)}).finally(()=>{this.controller=undefined}))}
  private failure(stage:string,error:unknown,botId?:string){
   const candidate=error instanceof BiliError?error.code:(error as any)?.code;
-  const code=typeof candidate==='string'&&/^[a-zA-Z0-9_]{1,80}$/.test(candidate)?candidate:'executor_error';
+  // Node fetch wraps loopback connection failures in TypeError. Keep only
+  // known transport codes, never the URL, error text or response body.
+  const cause=(error as any)?.cause?.code;
+  const transport=typeof cause==='string'&&/^(ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE|UND_ERR_(CONNECT_TIMEOUT|SOCKET))$/.test(cause)?cause:
+   error instanceof Error&&/^autonomous_ipc_[45]\d\d$/.test(error.message)?error.message:
+   error instanceof Error&&error.name==='TimeoutError'?'runtime_timeout':'executor_error';
+  const code=typeof candidate==='string'&&/^[a-zA-Z0-9_]{1,80}$/.test(candidate)?candidate:transport;
   const type=error instanceof Error&&/^[a-zA-Z0-9_]{1,80}$/.test(error.name)?error.name:'unknown';
   console.error('B站工具执行器失败',JSON.stringify({at:new Date().toISOString(),stage,botId,code,type}));
  }

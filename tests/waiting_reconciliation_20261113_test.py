@@ -46,6 +46,9 @@ class WaitingReconciliation(unittest.TestCase):
         from unittest.mock import patch
         next_work=Work('bot','group:12345','12345678','99999','new','message',2,{})
         with patch('shared_context.active',return_value=True):self.assertTrue(self.p.claim_scope(next_work))
+        self.assertEqual(self.db.execute('SELECT status,owner FROM pipeline_work_inputs').fetchone(),('deferred',None))
+        from context_protocol import event_message
+        self.p.request_inputs(next_work,[event_message({'scope':'group:12345','event_id':'old','sender_id':'12345678','at':1},'original protocol')])
         self.assertEqual(self.db.execute('SELECT status,owner,payload FROM pipeline_work_inputs').fetchone(),('owned','new','original protocol'))
     def test_admission_recovery_does_not_reclassify_execution_unknown_or_live_owner(self):
         cases=[{'attempted':1},{'stage':'model_tools'},{'status':'error','reason':'model_error'}, {'reason':'waiting_input_blocked','status':'blocked','exit_reason':'model_error'}]
@@ -199,7 +202,7 @@ class WaitingReconciliation(unittest.TestCase):
             plan=waiting_reconciliation_plan(self.db)
         self.assertEqual(plan,{'actions':[],'protected':{'current_inbox':1}})
     def test_valid_old_inbox_is_not_deleted_by_age(self):
-        cfg={'behavior':{'groupParticipationEnabled':True,'groupParticipationGroups':['12345']}}
+        cfg={'groups':['12345'],'behavior':{'groupParticipationEnabled':True,'groupParticipationGroups':['12345']}}
         old=time.time()-3*86400
         self.db.execute("INSERT INTO autonomy_group_inbox VALUES('group:12345','old','{}',?,0)",(old,))
         from unittest.mock import patch

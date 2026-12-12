@@ -38,7 +38,7 @@ async def run():
  runtime=install_runtime(core,settings)
  def fresh(group='55555',message='boundary',text='真实输入',bind=True,**behavior):
   runtime['release']('qq')
-  config={'proactive':False,'behavior':{'enabled':True,'memory':False,'memeEnabled':False,'qqFaces':False,'splitMessages':True,'sendIntervalMs':0,'typingSimulation':False,'styleLearning':False,'fatigueEnabled':False,'quietStart':0,'quietEnd':0,'groupParticipationEnabled':True,'groupParticipationGroups':['55555'],**behavior}}
+  config={'proactive':False,'groups':['55555'],'behavior':{'enabled':True,'memory':False,'memeEnabled':False,'qqFaces':False,'splitMessages':True,'sendIntervalMs':0,'typingSimulation':False,'styleLearning':False,'fatigueEnabled':False,'quietStart':0,'quietEnd':0,'groupParticipationEnabled':True,'groupParticipationGroups':['55555'],**behavior}}
   lease={'root':str(Path(temp.name)/message),'botId':'logical-bot','generation':1,'config':config};settings['qq']=lease
   extra={'_hosted_lease':lease,'_hosted_generation':1}
   event=NS(clear_result=lambda:None,message_obj=NS(message_id=message,timestamp=time.time(),raw_message={}),get_platform_id=lambda:'qq',get_self_id=lambda:'90000',get_group_id=lambda:group,get_sender_id=lambda:'12345678',get_sender_name=lambda:'真实发送者',get_message_str=lambda:text,get_messages=lambda:[Plain(text)],get_extra=lambda k,d=None:extra.get(k,d),set_extra=lambda k,v:extra.update({k:v}))

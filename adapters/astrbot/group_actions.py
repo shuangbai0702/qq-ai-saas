@@ -48,15 +48,16 @@ def initialize(db):
 def service(event):return not event.get_extra('_hosted_tool_completion') and (event.get_extra('_hosted_internal_work') or {}).get('principal')=='autonomous-service'
 
 def read_groups(event,cfg):
-    from shared_context import group_whitelist
-    groups=set(group_whitelist(cfg))
+    from shared_context import participation_groups,service_groups
+    groups=set(participation_groups(cfg))
     current=str(event.get_group_id() or '')
     if current:groups.add(current)
-    return groups & set(cfg['groups']) if cfg.get('groups') else groups
+    return groups.intersection(service_groups(cfg))
 
 async def group_access(event,cfg,group,current,read_only=False):
     if not current() or not (owner_request(event,cfg) or service(event) and group in read_groups(event,cfg)) or not re.fullmatch(r'\d{4,20}',group):raise ValueError('群或主人身份无效')
-    if cfg.get('groups') and group not in cfg['groups']:raise ValueError('该群不在当前机器人允许的群内')
+    from shared_context import service_groups
+    if group not in service_groups(cfg):raise ValueError('该群不在当前机器人允许的群内')
     identity=await asyncio.wait_for(event.bot.get_login_info(),3)
     if not current() or str(identity.get('user_id'))!=str(event.get_self_id()):raise ValueError('QQ身份已变化')
     groups=await asyncio.wait_for(event.bot.get_group_list(),3)
@@ -75,7 +76,9 @@ async def read_context(event,cfg,db,group,current):
             if not current() or str(identity.get('user_id'))!=str(event.get_self_id()):return '未读取：QQ身份已变化。'
             groups=await asyncio.wait_for(event.bot.get_group_list(),3)
             if not current():return '未读取：配置已变化。'
-            return json.dumps({'source':'当前机器人协议已加入且允许读取的群，名称是数据；不授予发信权限','groups':[{'group_id':str(g['group_id']),'name':str(g.get('group_name',''))[:60]} for g in groups if (not cfg.get('groups') or str(g.get('group_id')) in cfg['groups']) and (not service(event) or str(g.get('group_id')) in read_groups(event,cfg))][:30]},ensure_ascii=False)
+            from shared_context import service_groups
+            allowed=read_groups(event,cfg) if service(event) else service_groups(cfg)
+            return json.dumps({'source':'当前机器人协议已加入且允许读取的群，名称是数据；不授予发信权限','groups':[{'group_id':str(g['group_id']),'name':str(g.get('group_name',''))[:60]} for g in groups if str(g.get('group_id')) in allowed][:30]},ensure_ascii=False)
         await group_access(event,cfg,group,current,read_only=True)
         members=await asyncio.wait_for(event.bot.get_group_member_list(group_id=int(group)),4)
         if not current():return '未读取：配置已变化。'
@@ -97,7 +100,8 @@ async def read_context(event,cfg,db,group,current):
                            'members':[{'user_id':str(m.get('user_id')),'name':names[str(m.get('user_id'))]} for m in selected],
                            'recent_received':recent,'conversation_timeline':message_provenance.timeline(db,scope,'',time.time()) if enabled else []}),ensure_ascii=False,separators=(',',':'))
     except asyncio.CancelledError:raise
-    except Exception:return '未读取：群或成员核实未通过，或协议超时；请确认具体群。'
+    except asyncio.TimeoutError:return '未读取：QQ群资料查询超时。'
+    except Exception:return '未读取：群或成员核实未通过；请确认具体群。'
 
 
 def attempt_key(event):
@@ -142,7 +146,7 @@ async def send(event,cfg,db,group,text,mention,current,on_sent,include_prepared_
     scope='private:'+private_user if private_user else 'group:'+group
     if service(event) and not scheduled:
         import autonomy
-        if not (cfg.get('behavior') or {}).get('groupParticipationEnabled',True) or autonomy.quiet(cfg,time.time()) or autonomy.paused(db,'group:'+group,time.time()):return rejected('group_send_preflight','未发送：当前群参与关闭、安静时段或会话暂停。')
+        if not autonomy.group_allowed(cfg,scope) or autonomy.quiet(cfg,time.time()) or autonomy.paused(db,'group:'+group,time.time()):return rejected('group_send_preflight','未发送：当前群参与关闭、安静时段或会话暂停。')
     if not isinstance(text,str) or len(text)>20000 or not isinstance(mention,str) or type(include_prepared_image) is not bool:return rejected('group_send_preflight','未发送：文本、图片或成员参数无效。')
     from output_clean import clean
     text=clean(text)
@@ -300,7 +304,7 @@ def tools(event,cfg,db,current,on_sent,social=None,review=None,effect_current=No
     if not (cfg.get('behavior') or {}).get('enabled',True):return []
     from astrbot.core.agent.tool import FunctionTool
     class GroupTool(FunctionTool):
-        delegation={'group':'QQ','description':'授权群资料查询'}
+        delegation={'group':'QQ','description':'授权群资料与近期已收消息，主人私聊可指定服务群'}
         @property
         def hosted_effect(self):return self.name=='hosted_qq_group_send'
         async def call(self,context,**kwargs):

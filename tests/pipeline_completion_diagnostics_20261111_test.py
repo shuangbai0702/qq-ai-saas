@@ -53,7 +53,7 @@ class CompletionEvidence(unittest.TestCase):
         self.assertEqual((diagnostic['status'], diagnostic['reason']), ('blocked', 'cancelled'))
         detail = json.loads(diagnostic['diagnosticDetail'])
         self.assertEqual(detail, {'stage': 'model_tools', 'source': 'message', 'finishedAt': 140,
-                                  'protocolAttempts': 0, 'protocolConfirmed': 0})
+                                  'protocolAttempts': 0, 'protocolConfirmed': 0, 'plannedMessages': 0, 'confirmedMessages': 0})
         # A protocol redelivery must not rewrite the original finish or create
         # a new execution merely because diagnostic columns were added.
         with patch('bot_pipeline.time.time', return_value=180):

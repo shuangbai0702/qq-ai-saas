@@ -33,7 +33,7 @@ class AutonomyTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.path=Path(self.tmp.name)/'behavior.sqlite';self.store=BehaviorStore(self.path);self.db=self.store.db
         self.now=100000;self.event=contextvars.ContextVar('autonomy_test',default=None);self.metrics={};self.provider=Provider()
-        self.cfg={'proactive':True,'systemPrompt':'有自己的看法','behavior':{'enabled':True,'groupParticipationEnabled':True,'groupParticipationGroups':['12345','67890'],'groupParticipationIntervalMinutes':15,'groupDecisionTimeoutSeconds':3,'quietStart':0,'quietEnd':0,'ownerContactEnabled':True,'ownerUin':'11111111','ownerContactIntervalMinutes':60,'ownerContactIdleMinutes':30,'ownerContactDailyChecks':12,'proactiveIntervalSeconds':0,'dailyProactiveLimit':3,'hourlyInterjectionLimit':20}}
+        self.cfg={'proactive':True,'systemPrompt':'有自己的看法','groups':['12345','67890'],'behavior':{'enabled':True,'groupParticipationEnabled':True,'groupParticipationGroups':['12345','67890'],'groupParticipationIntervalMinutes':15,'groupDecisionTimeoutSeconds':3,'quietStart':0,'quietEnd':0,'ownerContactEnabled':True,'ownerUin':'11111111','ownerContactIntervalMinutes':60,'ownerContactIdleMinutes':30,'ownerContactDailyChecks':12,'proactiveIntervalSeconds':0,'dailyProactiveLimit':3,'hourlyInterjectionLimit':20}}
     def tearDown(self):self.store.close();self.tmp.cleanup()
     async def judge(self,scope='group:12345',event='one',now=None,live=lambda:True):
         now=self.now if now is None else now

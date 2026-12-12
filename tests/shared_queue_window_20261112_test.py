@@ -10,7 +10,7 @@ from context_protocol import event_message,source,model_json
 class GroupQueueWindow(unittest.TestCase):
     def setUp(self):
         self.db=sqlite3.connect(':memory:');shared.initialize(self.db)
-        self.cfg={'groupParticipationGroups':['12345','23456']}
+        self.cfg={'groups':['12345','23456']}
         self.j=NS(last=None,has_staged=False)
         self.messages={}
     def tearDown(self):self.db.close()

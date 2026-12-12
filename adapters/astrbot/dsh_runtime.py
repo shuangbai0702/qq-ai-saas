@@ -74,8 +74,8 @@ async def execute(core,platform,settings,store,all_settings,job):
         raise
     except Exception as error:
         from model_cache import record_diagnostic
-        record_diagnostic(settings,{'kind':'dsh_background_error','workId':job['work_id'],'reason':type(error).__name__})
-        if not getattr(store,'storage_closed',False):dsh_work.finish(db,id,owner,dsh_work.failure(type(error).__name__))
+        record_diagnostic(settings,{'kind':'dsh_background_error','workId':job['work_id'],'reason':dsh_work.error_code(error)})
+        if not getattr(store,'storage_closed',False):dsh_work.finish(db,id,owner,dsh_work.failure(dsh_work.error_code(error)))
     finally:
         if heartbeat:
             heartbeat.cancel();await asyncio.gather(heartbeat,return_exceptions=True)

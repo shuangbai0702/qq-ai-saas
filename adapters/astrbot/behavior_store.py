@@ -80,6 +80,7 @@ class BehaviorStore:
         self.compression_active=False
         self.compression_boundary=None
         self.reflection.admission=self.compression_admission
+        self.reflection.dialogue_waiting=self.pipeline.dialogue_waiting
         self.freshness=group_freshness.GroupFreshness()
         self.scope_turns={}
         self.compression_jobs={}
@@ -112,6 +113,10 @@ class BehaviorStore:
         scope=bot_pipeline.delivery_scope(event)
         identifier=str(getattr(event.message_obj,'message_id',''))
         return self.db.execute("SELECT 1 FROM pipeline_work_inputs WHERE scope=? AND event=? AND status='owned'",(scope,identifier)).fetchone() is not None
+
+    def notify_waiting_dialogue(self):
+        if self.compression_boundary is not None and not self.reflection.summary_reads.waiting and self.pipeline.dialogue_waiting():
+            self.reflection.summary_reads.dialogue_waiting()
 
     async def wait_compression(self,event=None):
         while self.compression_active or not self.before_compression(event):
@@ -148,11 +153,13 @@ class BehaviorStore:
                 for task in owners:task.cancel('compression_drain_deadline')
                 async with asyncio.timeout(COMPRESSION_CANCEL_SECONDS):await idle()
             self.compression_active=True
+            self.notify_waiting_dialogue()
             await self.model_writer.acquire()
             acquired=True
             yield
         finally:
             if acquired:self.model_writer.release()
+            self.reflection.summary_reads.waiting=False
             self.compression_active=False;self.compression_boundary=None;self.slot_changed.set()
 
     async def acquire_scope(self,scope,valid,timeout=120):
@@ -201,7 +208,8 @@ class BehaviorStore:
 
     def eligible(self,cfg,scope,group,mentioned,text,now=None,*,continuation=False):
         now=time.time() if now is None else now;b=cfg.get('behavior') or {}
-        if group and cfg.get('groups') and group not in cfg['groups']:return False
+        from shared_context import service_groups
+        if group and group not in service_groups(cfg):return False
         if not continuation and now-self.last.get(scope,-1e12)<b.get('cooldownSeconds',0):return False
         if group and not mentioned and not text.startswith('/'):return False
         if not continuation:self.last[scope]=now

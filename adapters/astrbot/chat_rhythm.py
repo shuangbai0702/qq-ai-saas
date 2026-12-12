@@ -35,7 +35,8 @@ async def poke(event,cfg,db,current,rng=random.random,now=None):
         return False
     if not b.get('pokeReply'):return True
     group=str(event.get_group_id() or '')
-    if group and cfg.get('groups') and group not in cfg['groups']:return True
+    from shared_context import service_groups
+    if group and group not in service_groups(cfg):return True
     db.execute('CREATE TABLE IF NOT EXISTS poke_cooldown(scope TEXT PRIMARY KEY,at REAL)')
     scope='group:'+group if group else 'private:'+str(event.get_sender_id())
     row=db.execute('SELECT at FROM poke_cooldown WHERE scope=?',(scope,)).fetchone()

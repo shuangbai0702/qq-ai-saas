@@ -13,7 +13,7 @@ test('one unreachable Worker does not starve other bridges or the executor queue
  t.after(async()=>{await executor.stop();await rm(root,{recursive:true,force:true})});
  (executor as any).mediaCheckAt=Date.now();(executor as any).mediaStatus={ready:true};
  let claimed=0,accountTicks=0;const reconciled:string[]=[],logs:string[]=[];
- executor.repo.pending=async(b:any)=>{if(b.id==='failed')throw Object.assign(new Error('SECRET_CREDENTIAL_DO_NOT_LOG'),{code:'ECONNREFUSED'});return[]};
+ executor.repo.pending=async(b:any)=>{if(b.id==='failed')throw new TypeError('fetch failed',{cause:Object.assign(new Error('SECRET_CREDENTIAL_DO_NOT_LOG'),{code:'ECONNREFUSED'})});return[]};
  executor.repo.reconcileBudgets=async(b:any)=>{reconciled.push(b.id)};
  executor.repo.claim=async()=>{claimed++;return undefined};executor.accounts.tick=async()=>{accountTicks++};
  t.mock.method(console,'error',(...args:unknown[])=>{logs.push(args.join(' '))});

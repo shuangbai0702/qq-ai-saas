@@ -612,7 +612,13 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.st.db.execute("SELECT status FROM memory_checkpoint_issues WHERE kind='native_legacy_cleanup'").fetchone(),('open',))
         self.assertTrue(finish_semantic_batches(self.st,{},SCOPE)['native']['legacyReset'])
         self.assertEqual(self.st.db.execute("SELECT status FROM memory_checkpoint_issues WHERE kind='native_legacy_cleanup'").fetchone(),('resolved',))
+        with self.st.db:
+            self.st.db.execute("INSERT INTO memory_semantic_batches SELECT 3,scope,digest,members,90,state,created,completed FROM memory_semantic_batches WHERE checkpoint_id=2")
+            self.st.db.execute("INSERT INTO memory_semantic_discard_audit VALUES(3,'admin','older')")
+            self.st.reflection.checkpoint_issue('bot_shared',3,'native_legacy_cleanup',{'result':'pending'})
         self.assertFalse(finish_semantic_batches(self.st,{},SCOPE)['native']['legacyReset'])
+        status,detail=self.st.db.execute("SELECT status,detail FROM memory_checkpoint_issues WHERE kind='native_legacy_cleanup' AND checkpoint_id=3").fetchone()
+        self.assertEqual(status,'resolved');self.assertEqual(json.loads(detail)['coveredByCheckpoint'],2)
 
 class NativeMessageRetirementTests(unittest.TestCase):
     setUp=RuntimeTests.setUp

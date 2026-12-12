@@ -83,7 +83,11 @@ class GroupReadBridge:
         work=event.get_extra('_hosted_pipeline')
         from pipeline_tools import validate_parent
         validate_parent(self.db,self.settings,self.parent)
-        if work is not None and (work.scope,work.subject,work.event_id)!=(self.parent.get('origin_scope'),self.parent.get('sender_id'),self.parent.get('origin_event')):
+        # An async Work is identified by its leased delegation. validate_parent
+        # above binds that row to the original sender, event and configuration.
+        delegation=self.parent.get('delegation')
+        expected=delegation['id'] if delegation else self.parent['origin_event']
+        if work is None or (work.bot_id,work.scope,work.subject,work.event_id)!=(self.parent['bot_id'],self.parent['origin_scope'],self.parent['sender_id'],expected):
             raise ValueError('dsh_group_work_mismatch')
         from dsh_bridge import parent_record
         if parent_record(self.settings,event,self.current,self.db,self.context)!=self.parent:raise ValueError('dsh_group_work_mismatch')
@@ -96,15 +100,22 @@ class GroupReadBridge:
 
     def _tools(self):
         group=self._check()
-        if not group:return {}
         import group_actions
+        from shared_context import service_groups
         cfg=self.settings['config']
+        if group and group not in service_groups(cfg):return {}
+        if not group and not (self.parent['authority']=='foreground'
+                and self.parent['origin_scope']=='private:'+str(self.event.get_sender_id())
+                and group_actions.owner_request(self.event,cfg) and service_groups(cfg)):
+            return {}
         result={}
         # Existing authorization remains authoritative; visibility never grants
         # an owner or service role to an ordinary group sender.
         declarations=_registrations(self.settings,self.event,self.current,self.db)
         if group_actions.owner_request(self.event,cfg) or group_actions.service(self.event):
             result.update((tool.name,tool) for tool,_ in declarations if tool.name=='hosted_qq_group_context')
+        # The SDK history tool is bound to the initiating group only.
+        if not group:return result
         plugin=getattr(self.context.context,'context',None)
         if plugin is None:return result
         history=plugin.get_config(umo=self.event.unified_msg_origin).get('provider_ltm_settings',{})
@@ -135,11 +146,17 @@ class GroupReadBridge:
         allowed={'limit','before_id','keyword','sender'} if name=='get_group_message_history' else {'group_id'}
         if set(args)-allowed:raise ValueError('dsh_group_arguments_invalid')
         import jsonschema
-        jsonschema.validate(args,tool.parameters)
+        try:jsonschema.validate(args,tool.parameters)
+        except jsonschema.ValidationError as error:raise ValueError('dsh_group_arguments_invalid') from error
         if name=='hosted_qq_group_context':
             group=self._check()
-            if args.get('group_id') not in (None,'',group):raise ValueError('dsh_group_target_denied')
-            args['group_id']=group
+            if group:
+                if args.get('group_id') not in (None,'',group):raise ValueError('dsh_group_target_denied')
+                args['group_id']=group
+            else:
+                from shared_context import service_groups
+                if args.get('group_id') and args['group_id'] not in service_groups(self.settings['config']):
+                    raise ValueError('dsh_group_target_denied')
         result=await tool.call(self.context,**args)
         self._check()
         return result

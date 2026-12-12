@@ -56,7 +56,8 @@ async def resume_completion(core,id,settings,store,all_settings):
         self_id=str(login.get('user_id') or '')
         if not self_id.isdigit() or settings.get('expectedUin') and self_id!=str(settings['expectedUin']) or all_settings.get(id) is not settings:return False
         if not scope.startswith(('private:','group:')) or scope.startswith('private:') and scope!='private:'+subject:return False
-        if scope.startswith('group:') and settings['config'].get('groups') and scope[6:] not in settings['config']['groups']:return False
+        from shared_context import service_groups
+        if scope.startswith('group:') and scope[6:] not in service_groups(settings['config']):return False
         from pipeline_tools import owns_completion
         def current():
             return (all_settings.get(id) is settings and not getattr(getattr(core,'_hosted_stop_fence',None),'quiescing',False)
