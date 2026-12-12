@@ -39,4 +39,23 @@ test('card API shares config authority, CAS and audit while preserving unrelated
  agent.ai.applyCards=async()=>{reached();await barrier;return true};const inFlight=Object.getPrototypeOf(agent).applyUserCards.call(agent,id,(await detail()).bot.tenant_id,4);await arrived;await db.query('UPDATE bots SET generation=generation+1 WHERE id=$1',[id]);release();assert.equal(await inFlight,false,'an old generation acknowledgement is not current success');
  await db.query("UPDATE bots SET desired_state='stopped' WHERE id=$1",[id]);
  const maximum=Array.from({length:5},(_,i)=>({...card('limit-'+i),content:'\u0001'.repeat(2500)}));const large=await put(4,maximum);assert.equal(large.statusCode,200,large.body);assert.deepEqual((await detail()).config.characterCards,maximum,'legal escaped content is not rejected by the old 64KB body limit');
+
+ // A lifecycle change can commit while the save waits for the bot row.
+ await db.query("UPDATE bots SET desired_state='running' WHERE id=$1",[id]);
+ const previousTransaction=db.transaction,transaction=db.transaction.bind(db);
+ let changed=false;
+ db.transaction=fn=>transaction(async tx=>fn({...tx,query:async(sql:string,args?:any[])=>{
+   if(!changed&&sql==='SELECT id FROM bots WHERE id=$1 FOR UPDATE'&&args?.[0]===id){
+     changed=true;
+     await tx.query('UPDATE bots SET generation=generation+1 WHERE id=$1',[id]);
+   }
+   return tx.query(sql,args);
+ }}));
+ try{
+   const saved=await put(5,[card('after-lock')]);
+   assert.equal(saved.statusCode,200,saved.body);
+   assert.ok(changed);
+   const [row]=await db.query("SELECT c.generation AS applied,b.generation FROM bots b JOIN commands c ON c.bot_id=b.id WHERE b.id=$1 AND c.idempotency_key='config-6' AND c.kind='apply'",[id]);
+   assert.equal(row.applied,row.generation);
+ }finally{db.transaction=previousTransaction}
 });

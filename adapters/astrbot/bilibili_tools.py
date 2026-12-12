@@ -3,6 +3,7 @@
 The Node Agent publishes a fenced, purpose-specific bridge manifest. Both the
 foreground Agent and autonomous inner Agent use exactly this registry.
 """
+from http_body import read_bounded
 import asyncio,hashlib,json,re,time
 from pathlib import Path
 import aiohttp
@@ -59,7 +60,7 @@ def tools(settings,event,current,evidence,identity=None,db=None):
             job_id=None
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8),trust_env=False,headers=headers) as client:
                 async def small(response):
-                    raw=await response.content.read(131073)
+                    raw=await read_bounded(response.content,131072)
                     if len(raw)>131072:raise ValueError('bridge_response_too_large')
                     value=json.loads(raw)
                     if response.status>=400:

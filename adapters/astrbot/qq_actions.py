@@ -5,6 +5,7 @@ No scheduled publishing, arbitrary URLs, filesystem arguments or cookie exposure
 """
 from tool_outcome import rejected
 CONTENT_LIMITS={'nickname':36,'signature':120,'publish':500,'status':12}
+from http_body import read_bounded
 import asyncio,json,re,time,tempfile
 from pathlib import Path
 from http.cookies import SimpleCookie
@@ -222,7 +223,7 @@ async def own_feed(event,current):
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12),trust_env=False) as client:
         async with client.get(url,params={'uin':str(event.get_self_id()),'g_tk':str(gtk),'format':'json','num':'5','pos':'0'},headers={'Cookie':cookie.output(header='',sep=';').strip(),'Referer':'https://user.qzone.qq.com/'},allow_redirects=False) as response:
             if response.status!=200:raise RuntimeError('HTTP failure')
-            raw=await response.content.read(262145)
+            raw=await read_bounded(response.content,262144)
             if len(raw)>262144:raise RuntimeError('response too large')
     if not current():raise RuntimeError('stale')
     text=raw.decode('utf-8-sig').strip()

@@ -66,14 +66,14 @@ class CheckpointFoundation(unittest.IsolatedAsyncioTestCase):
  @patch('summary_fallback.LOSSY_FALLBACK_ENABLED',True)
  async def test_failure_preserves_old_summary_then_next_legal_cut_converges_after_restart(self):
   await self.first_two();self.mode='fail';await self.batch(70)
-  self.assertEqual(len(self.calls),4)
+  self.assertEqual(len(self.calls),2+3+1)  # Two checkpoints, three streams and one nonstream.
   before=self.r.foundation(SCOPE)
   self.assertEqual(before[0]['summary'],'持续记忆2')
   self.assertEqual(self.db.execute("SELECT count(*) FROM memory_operation_audits WHERE reason='degraded_checkpoint'").fetchone()[0],1)
   self.store.close();self.store=BehaviorStore(self.path);self.r=self.store.reflection;self.db=self.store.db;self.r.shared_context=False
   self.assertEqual(self.r.foundation(SCOPE),before)
   self.r.checkpoint_callback=self.notify;self.mode='ok';await self.batch(105)
-  self.assertEqual(len(self.calls),5)
+  self.assertEqual(len(self.calls),7)
   self.assertEqual(len(self.calls[-1]['previous_summaries']),2)
   self.assertEqual([r['level'] for r in self.r.foundation(SCOPE)],['big'])
   self.assertEqual(self.db.execute('SELECT count(*) FROM memory_summaries').fetchone()[0],1)

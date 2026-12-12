@@ -81,7 +81,8 @@ class AsyncDelegation(unittest.IsolatedAsyncioTestCase):
         self.store.pipeline.bind(event,self.settings)
         self.db.execute("UPDATE pipeline_events SET status='sent',attempted=1,execution_started=1 WHERE event=?",(event.message_obj.message_id,));self.db.commit()
         job=self.jobs()[1];pipeline_tools.acknowledge(self.store.pipeline,job['id'],job['completion_owner'],'pending')
-        self.assertTrue(await tool_completion.resume_completion(self.core,'bot',self.settings,self.store,self.all));self.assertEqual(len(self.enqueued),1)
+        self.assertEqual(self.jobs()[1]['completion_state'],'unknown')
+        self.assertFalse(await tool_completion.resume_completion(self.core,'bot',self.settings,self.store,self.all));self.assertEqual(len(self.enqueued),1)
         self.assertEqual(self.db.execute('SELECT payload,sha FROM fishbot_readonly_journals').fetchall(),before)
         self.assertIsNone(pipeline_tools.claim(self.store.pipeline,'bilibili-worker'))
         self.store.active=0
@@ -125,7 +126,9 @@ class AsyncDelegation(unittest.IsolatedAsyncioTestCase):
         self.assertIn('原目标：unique objective sentinel',tool_completion.dsh_prompt(self.db,'one','unique objective sentinel','new result','bot_shared'))
         dsh_work.finish(self.db,job['id'],job['lease_owner'],{'execution':'completed','receipt':{'status':'not_applicable'},'text':'new result'})
         claimed=pipeline_tools.completion(self.store.pipeline,self.settings,{'enabled':False,'settingsRevision':42});self.assertIsNotNone(claimed)
-        pipeline_tools.acknowledge(self.store.pipeline,job['id'],claimed['owner'],'done')
+        self.assertFalse(pipeline_tools.acknowledge(self.store.pipeline,job['id'],claimed['owner'],'done')['updated'])
+        seed(self.db,[event_message({'scope':self.work.scope,'event_id':'dsh-result:'+job['id'],'sender_id':'12345'},'new result')])
+        self.assertTrue(pipeline_tools.acknowledge(self.store.pipeline,job['id'],claimed['owner'],'done')['updated'])
         self.assertEqual(pipeline_tools.retire_batch(self.db,'private:12345',{scoped_event_hash('private:12345','dsh-result:'+job['id'])}),1)
         self.assertIsNone(pipeline_tools.row(self.db,job['id'])['request']);self.assertIsNone(pipeline_tools.row(self.db,job['id'])['result'])
     async def test_validation_and_public_failure_notice_remain_truthful(self):
@@ -137,6 +140,53 @@ class AsyncDelegation(unittest.IsolatedAsyncioTestCase):
             self.assertIn('委托执行未完成',result);self.assertEqual(self.jobs(),[])
             with self.assertRaises(ValueError):json.loads(result)
         finally:tool_action_id.reset(token)
+
+    async def test_cancelled_before_admission_redelivers_result_not_external_work(self):
+        await self.admit('cancel');job=dsh_work.claim(self.db,self.settings,{})[0]
+        dsh_work.finish(self.db,job['id'],job['lease_owner'],{'text':'only result'})
+        async def wake():
+            return await tool_completion.resume_completion(self.core,'bot',self.settings,self.store,self.all)
+        self.assertTrue(await wake())
+        old=self.enqueued[0];pipeline=self.store.pipeline
+        work=pipeline.bind(old,self.settings)
+        work.stage('observe');work.stop('cancelled','blocked');pipeline.finish(work,{})
+        self.assertFalse(tool_completion.acknowledge_received(self.store,old,work))
+        value=pipeline_tools.row(self.db,job['id']);value['request']['completion']['until']=0
+        pipeline_tools.save_request(self.db,value);self.db.commit()
+        self.assertTrue(await wake());self.assertEqual(len(self.enqueued),2)
+        self.assertFalse(pipeline_tools.acknowledge(pipeline,job['id'],value['request']['completion']['owner'],'pending')['updated'])
+        new=self.enqueued[-1];retry=pipeline.bind(new,self.settings)
+        self.assertTrue(retry.ledger_owner);self.assertEqual(work.event_id,retry.event_id)
+        self.assertEqual(new.message_str,old.message_str)
+        self.assertEqual(dsh_work.claim(self.db,self.settings,{}),[])
+        retry.stage('observe');retry.stage('admission');retry.stop('cancelled','blocked');pipeline.finish(retry,{})
+        value=pipeline_tools.row(self.db,job['id']);value['request']['completion']['until']=0
+        pipeline_tools.save_request(self.db,value);self.db.commit()
+        self.assertFalse(await wake());self.assertEqual(self.jobs()[0]['completion_state'],'unknown')
+        before=self.db.total_changes
+        for _ in range(3):pipeline_tools.handle(pipeline,self.settings,'pending',{})
+        self.assertEqual(self.db.total_changes,before)
+        self.assertEqual(len(self.enqueued),2)
+
+    async def test_expired_queue_owner_and_legacy_null_execution_are_not_replay_authority(self):
+        await self.admit('old');job=dsh_work.claim(self.db,self.settings,{})[0]
+        dsh_work.finish(self.db,job['id'],job['lease_owner'],{'text':'result'})
+        async def wake():
+            return await tool_completion.resume_completion(self.core,'bot',self.settings,self.store,self.all)
+        def expire():
+            value=pipeline_tools.row(self.db,job['id']);value['request']['completion']['until']=0
+            with self.db:pipeline_tools.save_request(self.db,value)
+        self.assertTrue(await wake());expire();self.assertTrue(await wake())
+        old,new=self.enqueued
+        self.assertEqual(self.store.pipeline.bind(old,self.settings).status,'duplicate')
+        work=self.store.pipeline.bind(new,self.settings)
+        self.assertTrue(work.ledger_owner)
+        work.stop('cancelled','blocked');self.store.pipeline.finish(work,{})
+        self.db.execute("UPDATE pipeline_events SET execution_started=NULL WHERE event=?",(work.event_id,))
+        expire()
+        self.assertFalse(await wake())
+        self.assertEqual(self.jobs()[0]['completion_state'],'unknown')
+        self.assertEqual(len(self.enqueued),2)
 
     async def test_result_ack_requires_journal_acceptance_and_slow_consumer_converges(self):
         await self.admit('ack');job=dsh_work.claim(self.db,self.settings,{})[0]
@@ -171,7 +221,9 @@ class AsyncDelegation(unittest.IsolatedAsyncioTestCase):
         pipeline_tools.refresh_completions(self.db,self.settings,{})
         self.assertEqual(self.jobs()[0]['completion_state'],'unknown')
         self.assertIsNone(pipeline_tools.completion(self.store.pipeline,self.settings,{}))
-        self.db.execute("UPDATE pipeline_events SET status='sent',attempted=1 WHERE event=?",(work.event_id,));self.db.commit()
+        seed(self.db,[event_message({'scope':work.scope,'event_id':work.event_id,'sender_id':work.subject},event.message_str)])
+        work.attempted=work.confirmed=1
+        self.store.pipeline.finish(work,{})
         pipeline_tools.refresh_completions(self.db,self.settings,{})
         self.assertEqual(pipeline_tools.view(pipeline_tools.row(self.db,job['id']))['completion_state'],'done')
 

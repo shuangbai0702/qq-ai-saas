@@ -245,6 +245,52 @@ def retire_ready(db,value):
             if db.execute("SELECT 1 FROM memory_semantic_batches b,json_each(b.members) m WHERE b.state='retired' AND b.scope=? AND m.value=? LIMIT 1",(scope,member)).fetchone():retire_batch(db,scope,{member});break
 
 
+def owns_completion(db,item,scope,subject,event,settings):
+    """A delayed queue entry cannot take the next owner's delivery slot."""
+    value=row(db,item['id'])
+    request=(value or {}).get('request')
+    if not request or request['authority']!='foreground' or request.get('delegation'):return False
+    claim=request.get('completion',{})
+    return (value['scope']==scope and value['subject']==subject and completion_event(value)==event
+            and request['generation']==settings['generation'] and request['config_revision']==settings['revision']
+            and claim.get('state')=='claimed' and claim.get('owner')==item['owner'] and claim.get('until',0)>time.time())
+
+
+def received(db,channel,event,journal_scope):
+    """Only the original, committed Journal input proves foreground acceptance."""
+    from journal_storage import read_snapshot
+    from context_protocol import model_json,source
+    try:snapshot=read_snapshot(db,model_json(journal_scope),ready=True)
+    except ValueError as error:
+        if str(error)=='journal_snapshot_not_ready':return False
+        raise
+    return any((origin:=source(message)) and origin['scope']==channel and str(origin['event_id'])==event
+               for message in (snapshot or {}).get('wire',[]))
+
+
+# The terminal transition and the bind CAS must agree on replay permission.
+REDELIVERABLE="""source='tool_continuation' AND execution_started=0 AND attempted=0 AND confirmed=0
+    AND ((status='blocked' AND reason IN ('cancelled','scope_work_owned_elsewhere'))
+         OR (status='interrupted' AND reason='runtime_restarted'))"""
+
+
+def reconcile_foreground(db,value):
+    from journal_storage import shared_context_active
+    request=value['request'];claim=request['completion']
+    event=completion_event(value);channel=value['scope']
+    consumer=db.execute('SELECT status,('+REDELIVERABLE+'),updated_at FROM pipeline_events WHERE scope=? AND subject=? AND event=?',
+                        (channel,value['subject'],event)).fetchone()
+    if not consumer:
+        # No binding before lease expiry. An already uncertain operation, on
+        # the other hand, never gains permission from a missing consumer.
+        return 'unknown' if claim['state']=='unknown' else 'pending'
+    if consumer[1]:return 'pending'
+    if consumer[0] not in ACTIVE and (claim['state']!='unknown' or (consumer[2] or 0)>(value['updated_at'] or 0)):
+        scope='bot_shared' if shared_context_active(db) else request.get('journal_scope') or channel
+        if received(db,channel,event,scope):return 'done'
+    return 'unknown'
+
+
 def refresh_completions(db,settings,data):
     """Reconcile original consumers before applying current admission fences."""
     now=time.time()
@@ -252,13 +298,16 @@ def refresh_completions(db,settings,data):
         r=value['request']
         if not r or r['operation'] not in ASYNC_OPERATIONS or value['status'] in ACTIVE:continue
         c=r.get('completion',{})
-        if c.get('state')=='unknown' or c.get('state')=='claimed' and c.get('until',0)<=now:
+        previous=c.get('state')
+        recovering=previous=='unknown' or previous=='claimed' and c.get('until',0)<=now
+        if r['authority']=='foreground':
+            if recovering or previous=='pending':c['state']=reconcile_foreground(db,value)
+        elif recovering:
             consumer=c.get('consumerWorkId') or completion_event(value)
-            executed=db.execute('SELECT status,execution_started,attempted FROM pipeline_events WHERE event=? AND scope=?',(consumer,'self' if r['authority']=='autonomous' else value['scope'])).fetchone()
+            executed=db.execute("SELECT status,execution_started,attempted FROM pipeline_events WHERE event=? AND scope='self'",(consumer,)).fetchone()
             if executed and (executed[1] or executed[2]):
                 c['state']='done' if executed[0] in ('sent','silent','completed','combined','superseded') else 'unknown'
-            elif c.get('state')!='unknown':c['state']='pending'
-            save_request(db,value)
+            elif previous!='unknown':c['state']='pending'
         stale=any(r.get(k)!=settings[v] for k,v in (('generation','generation'),('config_revision','revision')))
         if r['operation']=='analyze':
             stale=stale or ('settingsRevision' in data and r.get('settings_revision')!=data['settingsRevision']) or data.get('enabled') is False
@@ -267,7 +316,8 @@ def refresh_completions(db,settings,data):
         # Identity revocation ends this consumer's authority, not the original
         # external operation. Keep its result/effects and legal retirement proof.
         if stale and c.get('state') in ('pending','claimed','unknown'):
-            c['state']='stale';save_request(db,value)
+            c['state']='stale'
+        if previous!=c.get('state'):save_request(db,value)
         retire_ready(db,value)
 
 
@@ -289,7 +339,7 @@ def completion(pipeline,settings,data):
     return None
 
 
-def acknowledge(pipeline,id,owner,status,consumer=None):
+def acknowledge(pipeline,id,owner,status,consumer=None,*,journal_scope=None):
     if status not in ('done','unknown','pending'):raise ValueError('tool_completion_status')
     with pipeline.db:
         value=row(pipeline.db,id)
@@ -297,6 +347,20 @@ def acknowledge(pipeline,id,owner,status,consumer=None):
         c=value['request'].get('completion',{})
         if c.get('state') not in ('claimed','unknown') or c.get('owner')!=owner:return {'ok':True,'updated':False}
         if consumer and c.get('consumerWorkId') not in (None,consumer):raise ValueError('tool_consumer_identity')
+        request=value['request']
+        if request['authority']=='foreground':
+            event=completion_event(value)
+            if consumer and consumer!=event:raise ValueError('tool_consumer_identity')
+            # A Bilibili continuation can hand off to another admitted media
+            # request without entering the main Journal. No DSH result can.
+            handoff=request['operation']=='analyze' and (request.get('continuation') or {}).get('dsh') and not consumer
+            if status=='done' and not handoff:
+                scope=journal_scope or request.get('journal_scope') or value['scope']
+                if not received(pipeline.db,value['scope'],event,scope):return {'ok':True,'updated':False}
+                consumer=event
+            elif status=='pending':
+                status=reconcile_foreground(pipeline.db,value)
+        if status==c['state'] and not consumer:return {'ok':True,'updated':False}
         c['state']=status;c.pop('until',None)
         if consumer:c['consumerWorkId']=consumer
         save_request(pipeline.db,value)
@@ -315,7 +379,9 @@ def retire_batch(db,scope,members):
     for (id,) in db.execute("SELECT event FROM pipeline_events WHERE source='tool' AND request IS NOT NULL AND status IN ('completed','canceled')").fetchall():
         value=row(db,id);request=value['request'];completion=request.get('completion',{})
         if request['operation'] in ASYNC_OPERATIONS and not request.get('delegation') and completion.get('state')!='stale':
-            if completion.get('state')!='done':continue
+            # This batch's exact consumer membership also proves receipt if
+            # the worker stopped between Journal commit and acknowledgement.
+            if completion.get('state')!='done' and not (request['authority']=='foreground' and completion.get('state') in ('claimed','unknown')):continue
             consumer=completion.get('consumerWorkId') or completion_event(value)
             channel='self' if request['authority']=='autonomous' else value['scope']
         else:

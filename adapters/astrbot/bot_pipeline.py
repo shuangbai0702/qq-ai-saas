@@ -730,7 +730,9 @@ class BotPipeline:
     def execution_boundary(self,work,name):
         # observe starts background learning/tool preparation before the main
         # model_tools stage. Conservatively revoke recovery before any of it.
-        if name=='ingress':return
+        # A completion only observes an internal result here. Its first
+        # executable stage is admission, unlike background work on QQ input.
+        if name=='ingress' or work.source=='tool_continuation' and name=='observe':return
         with self.db:
             self.db.execute('UPDATE pipeline_events SET execution_started=1,stage=?,updated_at=? WHERE scope=? AND subject=? AND event=? AND execution_started=0',(name,time.time(),work.scope,work.subject,work.event_id))
 
@@ -1115,12 +1117,20 @@ class BotPipeline:
         if not work.event_id:return work
         now=time.time()
         recoverable=source=='message' and self.persist_input(event,lease)
+        continuation=source=='tool_continuation'
         with self.db:
+            if continuation:
+                from pipeline_tools import owns_completion,REDELIVERABLE
+                if not owns_completion(self.db,event.get_extra('_hosted_tool_completion'),scope,subject,work.event_id,lease):
+                    work.stop('stale_completion','duplicate');return work
+                work.ledger_owner=bool(self.db.execute(
+                    "UPDATE pipeline_events SET status='received',reason='completion_recovery',stage='ingress',finished_at=NULL,updated_at=? "
+                    "WHERE scope=? AND subject=? AND event=? AND "+REDELIVERABLE,(now,scope,subject,work.event_id)).rowcount)
             # Only explicitly unstarted, authenticated queue redispatch can
             # reactivate a cancelled root. Old rows have NULL, never permission.
             if recoverable:
                 work.ledger_owner=bool(self.db.execute("UPDATE pipeline_events SET status='received',reason='input_recovery',stage='ingress',finished_at=NULL,updated_at=? WHERE scope=? AND subject=? AND event=? AND (execution_started=0 AND reason IN ('cancelled','runtime_restarted') OR reason='context_capacity_ready') AND attempted=0 AND confirmed=0 AND status IN ('blocked','interrupted') AND EXISTS(SELECT 1 FROM pipeline_work_inputs i WHERE i.scope=pipeline_events.scope AND i.event=pipeline_events.event AND i.status='queued')",(now,scope,subject,work.event_id)).rowcount)
-            work.ledger_owner=bool(self.db.execute("INSERT OR IGNORE INTO pipeline_events(scope,subject,event,at,source,stage,status,reason,updated_at,execution_started) VALUES(?,?,?,?,?,'ingress','received','',?,?)",(scope,subject,work.event_id,now,source,now,0 if recoverable else None)).rowcount) or work.ledger_owner
+            work.ledger_owner=bool(self.db.execute("INSERT OR IGNORE INTO pipeline_events(scope,subject,event,at,source,stage,status,reason,updated_at,execution_started) VALUES(?,?,?,?,?,'ingress','received','',?,?)",(scope,subject,work.event_id,now,source,now,0 if recoverable or continuation else None)).rowcount) or work.ledger_owner
             # Retain exact recovery evidence while its model input lacks final
             # provenance; a blanket 24h/2048 prune caused irreparable Holds.
             from message_provenance import model_output_protection_sql
@@ -1133,6 +1143,9 @@ class BotPipeline:
             # activations have only this content-free key: pruning it would
             # silently turn an unresolved old delivery into a new execution.
             protected+=" AND NOT EXISTS(SELECT 1 FROM pipeline_action_effects e WHERE e.action=pipeline_events.event AND e.state IN ('dispatching','unknown'))"
+            protected+=""" AND NOT (source='tool_continuation' AND EXISTS(
+                SELECT 1 FROM pipeline_events t WHERE t.source='tool' AND t.event=substr(pipeline_events.event,instr(pipeline_events.event,':')+1)
+                AND json_extract(t.request,'$.completion.state') IN ('pending','claimed','unknown')))"""
             terminal="((status IN ('sent','silent','superseded','blocked','error','interrupted','combined') OR source='autonomous' AND status IN ('completed','canceled')) AND attempted=confirmed OR source='tool' AND status IN ('completed','canceled') AND request IS NULL AND result IS NULL AND expires_at<?) AND coalesce(reason,'') NOT IN ('waiting_responsibility_missing','context_capacity_ready') AND coalesce(reason,'') NOT LIKE 'context_capacity_waiting:%'"
             self.db.execute('DELETE FROM pipeline_events WHERE at<? AND '+terminal+' AND '+protected,(now-86400,now))
             self.db.execute('DELETE FROM pipeline_events WHERE rowid NOT IN (SELECT rowid FROM pipeline_events ORDER BY at DESC LIMIT 2048) AND '+terminal+' AND '+protected,(now,))
@@ -1143,9 +1156,10 @@ class BotPipeline:
             with self.db:
                 self.db.execute("UPDATE pipeline_work_inputs SET status=CASE WHEN EXISTS (SELECT 1 FROM pipeline_events e WHERE e.scope=? AND e.subject=? AND e.event=? AND e.status IN ('sent','silent','superseded','combined') AND e.attempted=e.confirmed) THEN 'settled_duplicate' ELSE 'blocked_unknown' END WHERE scope=? AND event=? AND status IN ('pending','queued')",(scope,subject,work.event_id,scope,work.event_id))
         else:
-            if self.claim_scope(work) and recoverable:
-                with self.db:self.db.execute("UPDATE pipeline_work_inputs SET status='owned',owner=? WHERE scope=? AND event=? AND status IN ('pending','queued')",(work.event_id,scope,work.event_id))
-                work.on_stage=lambda name:self.execution_boundary(work,name)
+            if self.claim_scope(work):
+                if recoverable or continuation:work.on_stage=lambda name:self.execution_boundary(work,name)
+                if recoverable:
+                    with self.db:self.db.execute("UPDATE pipeline_work_inputs SET status='owned',owner=? WHERE scope=? AND event=? AND status IN ('pending','queued')",(work.event_id,scope,work.event_id))
         if work.ledger_owner:
             self.activation_progress(work,0,'activated')
         return work

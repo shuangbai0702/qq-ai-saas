@@ -25,6 +25,7 @@ main=next(n for n in worker.body if isinstance(n,ast.AsyncFunctionDef) and n.nam
 put=next(n for n in main.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='put')
 from aiohttp.web import HTTPBadRequest as BadRequest
 class Request:
+    query={}
     match_info={'id':'bot-A'}
     def __init__(self,value):self.value=value
     def clone(self,**kw):return self

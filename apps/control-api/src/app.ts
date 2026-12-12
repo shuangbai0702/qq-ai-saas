@@ -170,30 +170,35 @@ export async function createApp(options:{root?:string;databaseUrl?:string;agent?
      v.config.baseUrl=await validateModelSelection(v.config,credential,(req.body as any).config.baseUrl);
     }
    }
-   await db.transaction(async tx=>{const bot=await owned(req,req.params.id,tx);await tx.query('SELECT id FROM bots WHERE id=$1 FOR UPDATE',[bot.id]);const [current]=await tx.query('SELECT revision,desired_state,deleted_at,expected_uin FROM bots WHERE id=$1',[bot.id]);if(current.deleted_at||current.desired_state==='deleting')fail('机器人正在删除',409);if(current.revision!==v.expectedRevision)fail('配置已被其他操作修改，请刷新后重试',409);if(v.expectedUin!==(current.expected_uin||''))fail('不能通过配置修改QQ账号。已绑定账号不可更换；如需换号，请删除机器人后重新创建。',409);revision=current.revision+1;
+   await db.transaction(async tx=>{
+     const bot=await lockOwnedBot(tx,owned,req,req.params.id);
+     if(bot.deleted_at||bot.desired_state==='deleting')fail('机器人正在删除',409);
+     if(bot.revision!==v.expectedRevision)fail('配置已被其他操作修改，请刷新后重试',409);
+     if(v.expectedUin!==(bot.expected_uin||''))fail('不能通过配置修改QQ账号。已绑定账号不可更换；如需换号，请删除机器人后重新创建。',409);
+     revision=bot.revision+1;
      if(!v.apiKey&&!v.clearKey){
-      const [saved]=await tx.query('SELECT r.config FROM bot_config_revisions r JOIN secrets s ON s.bot_id=r.bot_id AND s.tenant_id=$3 WHERE r.bot_id=$1 AND r.revision=$2',[bot.id,current.revision,bot.tenant_id]);
+      const [saved]=await tx.query('SELECT r.config FROM bot_config_revisions r JOIN secrets s ON s.bot_id=r.bot_id AND s.tenant_id=$3 WHERE r.bot_id=$1 AND r.revision=$2',[bot.id,bot.revision,bot.tenant_id]);
       const destination=(config:z.infer<typeof BotConfigSchema>)=>[modelCredentialDestination(config.baseUrl),modelCredentialDestination(config.behavior?.embeddingBaseUrl||'')];
       const next=destination(v.config);
       if(saved&&destination(saved.config).some((value,index)=>value!==next[index]))fail('模型服务地址已更改，请输入对应的 API Key，或清除已保存的 Key');
      }
-     const [prior]=await tx.query('SELECT config FROM bot_config_revisions WHERE bot_id=$1 AND revision=$2',[bot.id,current.revision]);
+     const [prior]=await tx.query('SELECT config FROM bot_config_revisions WHERE bot_id=$1 AND revision=$2',[bot.id,bot.revision]);
      if(prior)prior.config=BotConfigSchema.parse(prior.config);
-     if(cardsOnly&&isDeepStrictEqual(prior.config.characterCards,v.config.characterCards)){revision=current.revision;unchanged=true;return;}
+     if(cardsOnly&&isDeepStrictEqual(prior.config.characterCards,v.config.characterCards)){revision=bot.revision;unchanged=true;return;}
      cardsChanged=!isDeepStrictEqual(prior.config.characterCards,v.config.characterCards);
      const withoutCards=(config:any)=>Object.fromEntries(Object.entries(config).filter(([key])=>key!=='characterCards'));
      cardsOnlyChange=cardsChanged&&!v.apiKey&&!v.clearKey&&isDeepStrictEqual(withoutCards(prior.config),withoutCards(v.config));
      if(!cardsOnlyChange)await requirePlatformCredit(v.config,req.user!.tenant_id,tx,Boolean(prior?.config?.platformModel));
      const withoutPersona=(config:any)=>Object.fromEntries(Object.entries(config).filter(([key])=>key!=='systemPrompt'));
      personaOnly=prior?.config?.systemPrompt!==v.config.systemPrompt&&!v.apiKey&&!v.clearKey&&isDeepStrictEqual(withoutPersona(prior.config),withoutPersona(v.config));
-     toolsOnly=!!prior&&!v.apiKey&&!v.clearKey&&v.expectedUin===(current.expected_uin||'')&&!isDeepStrictEqual(toolConfigValue(prior.config),toolConfigValue(v.config))&&isDeepStrictEqual(withoutToolConfig(prior.config),withoutToolConfig(v.config));
+     toolsOnly=!!prior&&!v.apiKey&&!v.clearKey&&v.expectedUin===(bot.expected_uin||'')&&!isDeepStrictEqual(toolConfigValue(prior.config),toolConfigValue(v.config))&&isDeepStrictEqual(withoutToolConfig(prior.config),withoutToolConfig(v.config));
      await tx.query('INSERT INTO bot_config_revisions(bot_id,revision,config) VALUES($1,$2,$3)',[bot.id,revision,JSON.stringify(v.config)]);await tx.query('UPDATE bots SET name=$2,revision=$3,expected_uin=$4 WHERE id=$1',[bot.id,v.name,revision,v.expectedUin]);
      if(v.config.proactive&&!prior?.config?.proactive)await new AutonomyRepository(db).enableProactive(bot.tenant_id,bot.id,tx);
      if(v.clearKey)await tx.query('DELETE FROM secrets WHERE bot_id=$1 AND tenant_id=$2',[bot.id,req.user!.tenant_id]);else if(v.apiKey)await tx.query('INSERT INTO secrets(id,tenant_id,bot_id,ciphertext) VALUES($1,$2,$3,$4) ON CONFLICT(bot_id) DO UPDATE SET ciphertext=$4,updated_at=now()',[randomUUID(),req.user!.tenant_id,bot.id,encrypt(key,`${req.user!.tenant_id}:${bot.id}`,v.apiKey)]);
      if(bot.desired_state==='running')await tx.query('INSERT INTO commands(id,bot_id,idempotency_key,generation,kind) VALUES($1,$2,$3,$4,$5)',[randomUUID(),bot.id,`config-${revision}`,bot.generation,'apply']);
      // This audit row is the backend-issued, one-use witness for a System
      // contract transition. No request-body field can mint this permission.
-     await tx.query("INSERT INTO audit_events(tenant_id,event,bot_id,detail) VALUES($1,'config.saved',$2,$3)",[req.user!.tenant_id,bot.id,JSON.stringify({actorId:req.user!.id,revision,credentialChanged:!!v.apiKey||!!v.clearKey,changedRegion:cardsOnlyChange?'character_cards':undefined,source:'authenticated_web_config'})]);});let applied=false,applicationError:string|undefined;if(cardsOnlyChange){try{applied=await runtime.applyUserCards(req.params.id,req.user!.tenant_id,revision)}catch{applicationError='角色卡应用失败，已保留重试任务';req.log.warn({botId:req.params.id},'Character cards live apply pending')}}if(personaOnly){try{applied=await runtime.applyUserPersona(req.params.id,req.user!.tenant_id)}catch{req.log.warn({botId:req.params.id},'Persona live apply pending; durable apply command retained')}}if(toolsOnly){try{applied=await runtime.applyUserTools(req.params.id,req.user!.tenant_id,revision)}catch{req.log.warn({botId:req.params.id},'Tool configuration live apply pending')}}return{revision,applied,applicationError,unchanged};
+     await tx.query("INSERT INTO audit_events(tenant_id,event,bot_id,detail) VALUES($1,'config.saved',$2,$3)",[req.user!.tenant_id,bot.id,JSON.stringify({actorId:req.user!.id,revision,credentialChanged:!!v.apiKey||!!v.clearKey,changedRegion:cardsOnlyChange?'character_cards':undefined,source:'authenticated_web_config'})]);});let applied=false,applicationError:string|undefined;if(cardsOnlyChange){try{applied=await runtime.applyUserCards(req.params.id,req.user!.tenant_id,revision)}catch{applicationError='角色卡应用失败，已保留重试任务';req.log.warn({botId:req.params.id},'Character cards live apply pending')}}if(personaOnly){try{applied=await runtime.applyUserPersona(req.params.id,req.user!.tenant_id,revision)}catch{req.log.warn({botId:req.params.id},'Persona live apply pending; durable apply command retained')}}if(toolsOnly){try{applied=await runtime.applyUserTools(req.params.id,req.user!.tenant_id,revision)}catch{req.log.warn({botId:req.params.id},'Tool configuration live apply pending')}}return{revision,applied,applicationError,unchanged};
  }
  app.put<{Params:{id:string}}>('/v1/bots/:id/config',{bodyLimit:262144},req=>saveConfig(req));
  app.put<{Params:{id:string}}>('/v1/bots/:id/character-cards',{bodyLimit:131072},req=>saveConfig(req,true));

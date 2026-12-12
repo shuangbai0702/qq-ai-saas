@@ -254,6 +254,8 @@ async def summary_model_output(provider,request,live,metrics,limit,on_decode=Non
         except Exception as error:
             if not live():return None
             if isinstance(error,SummaryValidationError):
+                # A returned response breaks the consecutive transport failure streak.
+                stream_failures=0
                 failure={'attempt':attempt+1,'stage':error.stage,'path':error.path,'code':error.code}
                 validation_errors.append(failure)
                 error.validation_errors=list(validation_errors)

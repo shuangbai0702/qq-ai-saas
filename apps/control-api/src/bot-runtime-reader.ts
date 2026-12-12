@@ -18,7 +18,7 @@ export interface EmbeddedAgentPort {
   protocolContext(bot: any, loginIntent?: ProtocolContext['loginIntent']): Promise<ProtocolContext>;
   context(bot: any): Promise<AiRuntimeContext>;
   applyUserCards(botId: string, tenantId: string, expectedRevision: number): Promise<boolean>;
-  applyUserPersona(botId: string, tenantId: string): Promise<boolean>;
+  applyUserPersona(botId: string, tenantId: string, expectedRevision: number): Promise<boolean>;
   applyUserTools(botId: string, tenantId: string, expectedRevision?:number): Promise<boolean>;
 }
 
@@ -46,7 +46,7 @@ export interface RuntimeControlPort {
   isAiRunning(bot: any): Promise<boolean>;
   aiIpcTarget(bot: any): Promise<AiIpcTarget>;
   applyUserCards(botId: string, tenantId: string, expectedRevision: number): Promise<boolean>;
-  applyUserPersona(botId: string, tenantId: string): Promise<boolean>;
+  applyUserPersona(botId: string, tenantId: string, expectedRevision: number): Promise<boolean>;
   applyUserTools(botId: string, tenantId: string, expectedRevision?:number): Promise<boolean>;
   mockTransition(bot: any, body: { state: string; uin?: string }): Promise<unknown>;
 }
@@ -238,8 +238,8 @@ export function createEmbeddedRuntimeControl(agent: EmbeddedAgentPort): RuntimeC
     applyUserCards(botId, tenantId, expectedRevision) {
       return agent.applyUserCards(botId, tenantId, expectedRevision);
     },
-    applyUserPersona(botId, tenantId) {
-      return agent.applyUserPersona(botId, tenantId);
+    applyUserPersona(botId, tenantId, expectedRevision) {
+      return agent.applyUserPersona(botId, tenantId, expectedRevision);
     },
     applyUserTools(botId, tenantId, expectedRevision) {
       return agent.applyUserTools(botId, tenantId, expectedRevision);

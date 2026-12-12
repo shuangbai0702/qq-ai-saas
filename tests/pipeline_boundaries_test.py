@@ -36,16 +36,16 @@ async def run():
  PipelineScheduler.execute=native_execute;AiocqhttpMessageEvent.send=transport
  settings={};core=NS(event_bus=NS(stopped_platforms=set()),provider_manager=NS(inst_map={}))
  runtime=install_runtime(core,settings)
- def fresh(group='55555',message='boundary',text='真实输入',**behavior):
+ def fresh(group='55555',message='boundary',text='真实输入',bind=True,**behavior):
   runtime['release']('qq')
   config={'proactive':False,'behavior':{'enabled':True,'memory':False,'memeEnabled':False,'qqFaces':False,'splitMessages':True,'sendIntervalMs':0,'typingSimulation':False,'styleLearning':False,'fatigueEnabled':False,'quietStart':0,'quietEnd':0,'groupParticipationEnabled':True,'groupParticipationGroups':['55555'],**behavior}}
   lease={'root':str(Path(temp.name)/message),'botId':'logical-bot','generation':1,'config':config};settings['qq']=lease
   extra={'_hosted_lease':lease,'_hosted_generation':1}
-  event=NS(message_obj=NS(message_id=message,timestamp=time.time(),raw_message={}),get_platform_id=lambda:'qq',get_self_id=lambda:'90000',get_group_id=lambda:group,get_sender_id=lambda:'12345678',get_sender_name=lambda:'真实发送者',get_message_str=lambda:text,get_messages=lambda:[Plain(text)],get_extra=lambda k,d=None:extra.get(k,d),set_extra=lambda k,v:extra.update({k:v}))
+  event=NS(clear_result=lambda:None,message_obj=NS(message_id=message,timestamp=time.time(),raw_message={}),get_platform_id=lambda:'qq',get_self_id=lambda:'90000',get_group_id=lambda:group,get_sender_id=lambda:'12345678',get_sender_name=lambda:'真实发送者',get_message_str=lambda:text,get_messages=lambda:[Plain(text)],get_extra=lambda k,d=None:extra.get(k,d),set_extra=lambda k,v:extra.update({k:v}))
   runtime['manage']('qq',{'action':'list'});st=runtime['stores']['qq']
   scope='group:'+group if group else 'private:12345678'
   initiative.incoming(st.db,scope,'12345678','90000',text,time.time()-1)
-  work=st.pipeline.bind(event,lease)
+  work=st.pipeline.bind(event,lease) if bind else None
   return event,extra,st,work
  async def check(name,fn):
   try:await fn();print('PASS '+name)
@@ -92,9 +92,7 @@ async def run():
   assert len(receipts)==1 and work.status=='partial','new interaction during dispatch must still invalidate remaining bubbles'
   assert extra.get('_hosted_freshness_history')=='已送出。','native history must keep only the confirmed prefix even without a freshness rewrite'
  async def context_failure_releases_activity():
-  event,extra,st,work=fresh(group='',message='context-failure')
-  # execute owns bind; use a new protocol ID, not the prepared fixture work.
-  event.message_obj.message_id='context-failure-actual';extra.pop('_hosted_pipeline',None)
+  event,extra,st,work=fresh(group='',message='context-failure',bind=False)
   before=len(execute_calls)
   with patch.object(st.social,'context',side_effect=OSError('controlled catalog failure')):
    try:await PipelineScheduler.execute(None,event)
@@ -118,8 +116,7 @@ async def run():
    await AiocqhttpMessageEvent.send(event,MessageChain(chain=[Plain('不应使用已撤销的记忆。')]))
    assert receipts==[],'completion bypassed the old-memory output fence'
  async def combined_silent_work_refunds_selected_reservation():
-  event,extra,st,work=fresh(message='combined',burstDebounceMs=100)
-  event.message_obj.message_id='combined-first';extra.pop('_hosted_pipeline',None)
+  event,extra,st,work=fresh(message='combined-first',burstDebounceMs=100,bind=False)
   selected=copy.copy(event);selected_extra={'_hosted_lease':settings['qq'],'_hosted_generation':1}
   selected.message_obj=NS(message_id='combined-last',timestamp=time.time(),raw_message={})
   selected.get_extra=lambda k,d=None:selected_extra.get(k,d)
@@ -130,7 +127,7 @@ async def run():
   core.provider_manager.inst_map['provider-qq']=NS(text_chat=chat)
   entered,release=asyncio.Event(),asyncio.Event();original_wait=asyncio.wait_for
   async def held_wait(awaitable,timeout):
-   if timeout==.1:
+   if 0<timeout<=.1:
     entered.set();await release.wait()
     awaitable.close()
     raise asyncio.TimeoutError

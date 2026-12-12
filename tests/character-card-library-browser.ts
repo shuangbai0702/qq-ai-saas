@@ -39,6 +39,27 @@ try{
  const bob=await account('library-reader@example.test','星河'),b=bob.page;assert.equal(await b.getByRole('button',{name:'编辑',exact:true}).count(),0);await b.getByRole('button',{name:'预览角色卡 雨天的问候',exact:true}).click();await b.getByRole('button',{name:'添加到机器人',exact:true}).click();await b.getByRole('button',{name:'保存并生效',exact:true}).click();await b.getByRole('status').filter({hasText:'下次启动'}).waitFor();
  const installed=await(await bob.context.request.get(address+'/v1/bots/'+bob.id)).json();const copy=installed.config.characterCards[0];assert.deepEqual(Object.keys(copy).sort(),['content','enabled','id','kind','name']);assert.equal(copy.content,'唯一正文 雨天的问候');
  await a.getByLabel('公共角色卡正文',{exact:true}).fill('作者编辑后的正文');await a.getByLabel('公共角色卡描述',{exact:true}).fill('作者更新描述');await a.getByRole('button',{name:'保存修改',exact:true}).click();await a.getByRole('button',{name:'创作角色卡',exact:true}).waitFor();const changedCard=await(await alice.context.request.get(address+'/v1/character-card-library/'+card.id)).json();assert.notEqual(changedCard.coverUrl,card.coverUrl,'saved revision gives the browser a new cache URL');const unchanged=await(await bob.context.request.get(address+'/v1/bots/'+bob.id)).json();assert.deepEqual(unchanged.config.characterCards,[copy]);
+ // Keep the first PUT in flight while installing another public copy.
+ let entered!:()=>void,release!:()=>void;
+ const started=new Promise<void>(r=>entered=r),resume=new Promise<void>(r=>release=r);
+ await b.route('**/bots/'+bob.id+'/character-cards',async route=>{
+   assert.equal(route.request().postDataJSON().characterCards.length,1);
+   entered();await resume;await route.continue();
+ },{times:1});
+ await b.getByLabel('角色卡 1 名称',{exact:true}).fill('我的副本');
+ const save=b.getByRole('button',{name:'保存并生效',exact:true});
+ await save.click();await started;
+ try{
+   await b.getByRole('tab',{name:'公共卡库',exact:true}).click();
+   await b.getByRole('button',{name:'预览角色卡 猫咪的小百科',exact:true}).click();
+   await b.getByRole('button',{name:'添加到机器人',exact:true}).click();
+ }finally{release()}
+ await save.waitFor();
+ assert.equal(await save.isEnabled(),true);
+ assert.match(await b.getByRole('status').innerText(),/有未保存修改/);
+ await save.click();await b.getByRole('status').filter({hasText:'下次启动'}).waitFor();
+ const saved=await(await bob.context.request.get(address+'/v1/bots/'+bob.id)).json();
+ assert.deepEqual(saved.config.characterCards.map((c:{name:string})=>c.name),['我的副本','猫咪的小百科']);
  await a.getByRole('button',{name:'我的创作',exact:true}).click();await a.getByRole('button',{name:'预览角色卡 雨天的问候',exact:true}).waitFor();assert.equal(await a.locator('.cc-library-card').count(),3);await a.locator('.cc-library-card').filter({hasText:'雨天的问候'}).getByRole('button',{name:'编辑',exact:true}).click();await a.getByRole('button',{name:'移除封面',exact:true}).click();await a.getByRole('button',{name:'保存修改',exact:true}).click();await a.getByRole('button',{name:'创作角色卡',exact:true}).waitFor();assert.equal((await(await alice.context.request.get(address+'/v1/character-card-library/'+card.id)).json()).coverUrl,null);const removed=await alice.context.request.get(address+card.coverUrl,{headers:{'If-None-Match':cover.headers()['etag']}});assert.equal(removed.status(),404);assert.equal(removed.headers()['cache-control'],'no-store');
  await a.locator('.cc-library-card').filter({hasText:'雨天的问候'}).getByRole('button',{name:'编辑',exact:true}).click();a.removeAllListeners('dialog');a.on('dialog',d=>d.accept());await a.getByRole('button',{name:'删除我的卡片',exact:true}).click();await a.getByRole('button',{name:'创作角色卡',exact:true}).waitFor();assert.equal(await a.getByRole('button',{name:'创作角色卡',exact:true}).isDisabled(),false);assert.equal(await a.locator('.cc-library-card').count(),2);
  // Decode finishes after route ownership ended: release the bitmap and never publish.

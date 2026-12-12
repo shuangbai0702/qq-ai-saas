@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {Plus,ArrowUp,ArrowDown,Trash2,Save} from 'lucide-react';
 import {CharacterCardsSchema,characterCardLimits,type CharacterCard} from '../../../packages/contracts/character-cards';
+import {runtimeStatus} from '../../../packages/shared/runtime-status';
 import {api} from './api';
 import {useLifetime} from './hooks';
 import {CharacterCardLibrary} from './character-card-library';
@@ -11,25 +12,26 @@ export function CharacterCards({id,data,onDirtyChange,onSaved}:{id:string;data:a
  const [cards,setCards]=useState<CharacterCard[]>(()=>(data.config.characterCards||[]).map((card:CharacterCard)=>({...card})));
  const [revision,setRevision]=useState<number>(data.bot.revision),[dirty,setDirty]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[ack,setAck]=useState<{revision:number;generation:number}|null>(null),[saved,setSaved]=useState(false),[applicationError,setApplicationError]=useState('');
  const [view,setView]=useState('library'),[libraryDirty,setLibraryDirty]=useState(false),[libraryNotice,setLibraryNotice]=useState('');
- const owner=useLifetime(),pending=useRef(false);
+ const owner=useLifetime(),pending=useRef(false),edit=useRef(0);
  useEffect(()=>{onDirtyChange(dirty||libraryDirty||busy);return()=>onDirtyChange(false)},[dirty,libraryDirty,busy,onDirtyChange]);
  useEffect(()=>{if(!dirty&&!pending.current&&data.bot.revision>revision){setCards((data.config.characterCards||[]).map((card:CharacterCard)=>({...card})));setRevision(data.bot.revision);setAck(null);setApplicationError('');setSaved(false)}},[data,dirty,revision]);
- function change(next:CharacterCard[]){setCards(next);setDirty(true);setError('')}
+ function change(next:Parameters<typeof setCards>[0]){edit.current++;setCards(next);setDirty(true);setError('')}
  function patch(index:number,value:Partial<CharacterCard>){change(cards.map((c,i)=>i===index?{...c,...value}:c))}
  function move(index:number,offset:number){const next=[...cards];[next[index],next[index+offset]]=[next[index+offset],next[index]];change(next)}
  async function save(){
   const page=owner.current;if(!page||page.signal.aborted||pending.current)return;
   const parsed=CharacterCardsSchema.safeParse(cards);if(!parsed.success){setError(parsed.error.issues[0].message);return}
+  const submitted=edit.current;
   pending.current=true;setBusy(true);setError('');
-  try{const result=await api(`/bots/${id}/character-cards`,{expectedRevision:revision,characterCards:cards},'PUT',page.signal);if(page.signal.aborted)return;setRevision(result.revision);setDirty(false);setSaved(true);if(!result.unchanged)setAck(result.applied?{revision:result.revision,generation:data.bot.generation}:null);setApplicationError(result.applicationError||'');await onSaved()}
+  try{const result=await api(`/bots/${id}/character-cards`,{expectedRevision:revision,characterCards:cards},'PUT',page.signal);if(page.signal.aborted)return;setRevision(result.revision);if(edit.current===submitted)setDirty(false);setSaved(true);if(!result.unchanged)setAck(result.applied?{revision:result.revision,generation:data.bot.generation}:null);setApplicationError(result.applicationError||'');await onSaved()}
   catch(e){if(!page.signal.aborted)setError((e as Error).message)}finally{if(!page.signal.aborted){pending.current=false;setBusy(false)}}
  }
  const failed=data.commands?.find((c:any)=>c.kind==='apply'&&c.status==='failed'&&c.idempotency_key===`config-${revision}`);
  const running=data.bot.desired_state==='running';
- const applied=running&&(ack?.revision===revision&&ack.generation===data.bot.generation||data.bot.health?.ai?.ready===true&&data.bot.applied_revision>=revision);
+ const applied=running&&(ack?.revision===revision&&ack.generation===data.bot.generation||runtimeStatus(data.bot).aiReady&&data.bot.applied_revision>=revision);
  const status=dirty?'有未保存修改':!running?'已保存，下次启动时应用':applied?'已生效':failed||applicationError?'应用失败':'已保存，等待应用';
  return <div className="cc-workspace"><div className="cc-workspace-tabs" role="tablist" aria-label="角色卡区域"><button type="button" role="tab" aria-selected={view==='library'} onClick={()=>setView('library')}>公共卡库</button><button type="button" role="tab" aria-selected={view==='installed'} onClick={()=>setView('installed')}>机器人装配 · {cards.length}/5{dirty?' *':''}</button></div>
- <div className="cc-view" hidden={view!=='library'}><CharacterCardLibrary installed={cards} onDirtyChange={setLibraryDirty} onAdd={card=>{const key='library-'+card.id;setCards(current=>current.length>=characterCardLimits.maxCards||current.some(c=>c.id===key)?current:[...current,{id:key,name:card.name,kind:card.kind,content:card.content!,enabled:true}]);setDirty(true);setLibraryNotice('已添加当前版本副本。保存后生效；封面和描述不会发送给模型。');setView('installed')}}/></div>
+ <div className="cc-view" hidden={view!=='library'}><CharacterCardLibrary installed={cards} onDirtyChange={setLibraryDirty} onAdd={card=>{const key='library-'+card.id;change(current=>current.length>=characterCardLimits.maxCards||current.some(c=>c.id===key)?current:[...current,{id:key,name:card.name,kind:card.kind,content:card.content!,enabled:true}]);setLibraryNotice('已添加当前版本副本。保存后生效；封面和描述不会发送给模型。');setView('installed')}}/></div>
  <div className="cc-view" hidden={view!=='installed'}><section className="panel character-cards" aria-label="角色卡管理"><div className="section-heading"><span className="eyebrow">CHARACTER CARDS / INSTALLED</span><h2>角色卡 <small>{cards.length}/5</small></h2><p>当前机器人的独立配置。启用卡片按顺序位于 note 与角色提示词之间；不会自动跟随公共卡库的编辑。</p></div>
  {libraryNotice&&<p className="notice">{libraryNotice}</p>}
   <div className="button-row"><span role="status">{status}{saved&&!dirty?` · v${revision}`:''}</span><span className="muted">启用正文合计 {cards.filter(c=>c.enabled).reduce((n,c)=>n+c.content.length,0).toLocaleString()} / {(characterCardLimits.maxContentLength*characterCardLimits.maxCards).toLocaleString()} 字</span></div>

@@ -1,4 +1,5 @@
 """Queued tool results enter the original main pipeline; no independent sender."""
+from http_body import read_bounded
 import asyncio,json,time
 import aiohttp
 from bilibili_tools import manifest
@@ -20,20 +21,12 @@ def acknowledge_received(store,event,work):
     item=event.get_extra('_hosted_tool_completion')
     if not item:return False
     import pipeline_tools
-    from journal_storage import read_snapshot
-    from context_protocol import model_json,source
     value=pipeline_tools.row(store.db,item['id'])
     request=(value or {}).get('request')
     if not request or request['authority']!='foreground' or request.get('delegation'):return False
     if value['scope']!=work.scope or value['subject']!=work.subject or pipeline_tools.completion_event(value)!=work.event_id:return False
     scope=event.get_extra('_hosted_journal_scope') or ('bot_shared' if store.shared_context else work.scope)
-    try:snapshot=read_snapshot(store.db,model_json(scope),ready=True)
-    except ValueError as error:
-        if str(error)=='journal_snapshot_not_ready':return False
-        raise
-    if not any((origin:=source(message)) and origin['scope']==work.scope and str(origin['event_id'])==work.event_id
-               for message in (snapshot or {}).get('wire',[])):return False
-    return pipeline_tools.acknowledge(store.pipeline,item['id'],item['owner'],'done',work.event_id)['updated']
+    return pipeline_tools.acknowledge(store.pipeline,item['id'],item['owner'],'done',work.event_id,journal_scope=scope)['updated']
 
 
 async def resume_completion(core,id,settings,store,all_settings):
@@ -50,7 +43,7 @@ async def resume_completion(core,id,settings,store,all_settings):
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3),trust_env=False,headers=headers) as client:
         async with client.post(base+'/completion',json={},allow_redirects=False) as response:
             if response.status!=200:return False
-            raw=await response.content.read(131073)
+            raw=await read_bounded(response.content,131072)
             if len(raw)>131072:return False
             item=json.loads(raw).get('completion')
         if not item or all_settings.get(id) is not settings:return False
@@ -64,23 +57,21 @@ async def resume_completion(core,id,settings,store,all_settings):
         if not self_id.isdigit() or settings.get('expectedUin') and self_id!=str(settings['expectedUin']) or all_settings.get(id) is not settings:return False
         if not scope.startswith(('private:','group:')) or scope.startswith('private:') and scope!='private:'+subject:return False
         if scope.startswith('group:') and settings['config'].get('groups') and scope[6:] not in settings['config']['groups']:return False
-        row=store.db.execute('SELECT status,attempted FROM pipeline_events WHERE scope=? AND subject=? AND event=?',(scope,subject,event_id)).fetchone()
-        if row:
-            # Any protocol attempt is non-replayable. A completed no-output
-            # outcome also cannot be turned into a different model decision.
-            if row[1] or row[0] not in ('received','interrupted'):
-                async with client.post(base+'/completion-ack',json={'id':item['id'],'owner':item['owner'],'status':'unknown' if row[0] in ('sending','unknown','interrupted') else 'done'},allow_redirects=False) as response:await response.read()
-                return True
-            if row[0]=='received':return True
-            # Restart before any dispatch: a new computation may safely resume.
-            store.db.execute('DELETE FROM pipeline_events WHERE scope=? AND subject=? AND event=? AND attempted=0',(scope,subject,event_id));store.db.commit()
+        from pipeline_tools import owns_completion
+        def current():
+            return (all_settings.get(id) is settings and not getattr(getattr(core,'_hosted_stop_fence',None),'quiescing',False)
+                    and owns_completion(store.db,item,scope,subject,event_id,settings))
+        if not current():return False
         if is_dsh:
             prompt=dsh_prompt(store.db,item['step_id'],item['objective'],item['result']['text'],item['journal_scope'])
         elif item.get('continuation',{}).get('dsh'):
             from dsh_completion import resume
             try:
-                text=await resume(settings,item,lambda:all_settings.get(id) is settings and not getattr(getattr(core,'_hosted_stop_fence',None),'quiescing',False),store.db)
-            except asyncio.CancelledError:raise
+                text=await resume(settings,item,current,store.db)
+            except asyncio.CancelledError:
+                # Revoking this result must not cancel the shared initiative sweep.
+                if asyncio.current_task().cancelling() or current():raise
+                return True
             except Exception:
                 async with client.post(base+'/completion-ack',json={'id':item['id'],'owner':item['owner'],'status':'pending'},allow_redirects=False) as response:
                     if response.status!=200:raise ValueError('dsh_completion_release_failed')
@@ -96,6 +87,7 @@ async def resume_completion(core,id,settings,store,all_settings):
             prompt='（先前请求的委托已完成；这是平台结果续接，对方没有发新消息。）\n'+text
         else:
             prompt='（平台工具结果续接：对方没有发新消息。这是先前真实请求的持久任务结果。原请求尚有未完成步骤时，沿用原工作身份和授权继续执行，再交付真实结果或必要限制；不要重复已完成的工具，也不要扩展成新委托，不把片段当完整视频。）\n'+json.dumps({'originalRequest':item['objective'],'toolResult':item['result']},ensure_ascii=False)
+        if not current():return False
         msg=AstrBotMessage();msg.type=MessageType.GROUP_MESSAGE if scope.startswith('group:') else MessageType.FRIEND_MESSAGE
         msg.self_id=self_id;msg.session_id=scope.split(':',1)[1];msg.message_id=event_id
         msg.sender=MessageMember(user_id=subject,nickname='原请求者');msg.message=[Plain(prompt)];msg.message_str=prompt;msg.timestamp=int(time.time());msg.raw_message={'message_type':'group' if scope.startswith('group:') else 'private','user_id':int(subject),'self_id':int(msg.self_id or 0),'message_id':event_id,'sender':{'user_id':int(subject)},'message':[{'type':'text','data':{'text':prompt}}],**({'group_id':int(scope[6:])} if scope.startswith('group:') else {})}

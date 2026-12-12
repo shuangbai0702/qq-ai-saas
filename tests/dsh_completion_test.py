@@ -94,6 +94,13 @@ class DshCompletion(unittest.IsolatedAsyncioTestCase):
     async def test_late_success_after_shutdown_is_rejected(self):
         self.delayed=True;task=asyncio.create_task(self.resume());await self.ready.wait();self.live=False;self.release.set()
         with self.assertRaises(asyncio.CancelledError):await task
+    async def test_claim_takeover_drops_only_this_result_without_cancelling_sweep(self):
+        self.delayed=True;task=asyncio.create_task(self.complete());await self.ready.wait()
+        value=pipeline_tools.row(self.db,self.item['id']);value['request']['completion']['owner']='replacement'
+        with self.db:pipeline_tools.save_request(self.db,value)
+        self.release.set()
+        self.assertEqual(await task,[])
+        self.assertEqual(self.acks,[])
     async def test_late_success_after_completion_lease_takeover_is_rejected(self):
         self.delayed=True;task=asyncio.create_task(self.resume());await self.ready.wait()
         value=pipeline_tools.row(self.db,self.item['id']);value['request']['completion']['owner']='replacement'

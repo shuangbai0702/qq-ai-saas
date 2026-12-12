@@ -9,6 +9,21 @@ def valid():
     return NS(completion_text='{"summary":"complete"}',raw_completion={'choices':[{'finish_reason':'stop'}]})
 
 class Recovery(unittest.IsolatedAsyncioTestCase):
+    async def test_format_retry_breaks_transport_failure_streak(self):
+        calls=[]
+        async def stream(**kw):
+            calls.append('stream')
+            if len(calls) in (1,2,4):raise ConnectionError('fixture')
+            response=valid()
+            if len(calls)==3:response.completion_text='bad json'
+            yield response
+        async def chat(**kw):
+            calls.append('nonstream')
+            return valid()
+        result=await summary_model_output(NS(text_chat_stream=stream,text_chat=chat),{},lambda:True,{},800)
+        self.assertEqual(result[2],'complete')
+        self.assertEqual(calls,['stream']*5)
+
     async def test_nonretryable_http_errors_do_not_repeat_paid_requests(self):
         import httpx
         from openai import AuthenticationError,PermissionDeniedError,RateLimitError
