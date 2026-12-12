@@ -61,7 +61,28 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError,'summary_output_capacity_exceeded_material_retained'):
             await summary_model_output(NS(text_chat_stream=stream),{},lambda:True,{},1500)
         self.assertEqual(len(calls),2)
-    async def test_disconnect_closes_stream_and_uses_same_request_once(self):
+    async def test_stream_recovers_on_second_and_third_attempt_without_nonstream_fallback(self):
+        for fail_count in (1,2):
+            with self.subTest(fail_count=fail_count):
+                calls=[];closed=[];metrics={};request={'prompt':'original','request_max_retries':0}
+                async def stream(**kw):
+                    calls.append(('stream',kw))
+                    try:
+                        yield NS(is_chunk=True)
+                        if len(calls)<=fail_count:raise OSError('read interrupted')
+                        yield valid()
+                    finally:closed.append(True)
+                async def chat(**kw):calls.append(('chat',kw));return valid()
+                result=await summary_model_output(NS(text_chat_stream=stream,text_chat=chat),request,lambda:True,metrics,800)
+                expected={**request,'system_prompt':SUMMARY_JSON_INSTRUCTION}
+                self.assertEqual(result[2],'complete')
+                self.assertEqual(calls,[('stream',expected)]*(fail_count+1))
+                self.assertEqual(len(closed),fail_count+1)
+                self.assertNotIn('summaryNonstreamFallbacks',metrics)
+                self.assertEqual(metrics['summaryImmediateRetries'],fail_count)
+                self.assertEqual(metrics['summaryRequests'],fail_count+1)
+
+    async def test_disconnect_closes_stream_and_falls_back_after_three_stream_failures(self):
         calls=[];closed=[];metrics={};request={'prompt':'original','request_max_retries':0}
         async def stream(**kw):
             calls.append(('stream',kw))
@@ -72,11 +93,11 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         async def chat(**kw):calls.append(('chat',kw));return valid()
         result=await summary_model_output(NS(text_chat_stream=stream,text_chat=chat),request,lambda:True,metrics,800)
         expected={**request,'system_prompt':SUMMARY_JSON_INSTRUCTION}
-        self.assertEqual(result[2],'complete');self.assertEqual(calls,[('stream',expected),('chat',expected)])
+        self.assertEqual(result[2],'complete');self.assertEqual(calls,[('stream',expected)]*3+[('chat',expected)])
         self.assertEqual(request,{'prompt':'original','request_max_retries':0})
-        self.assertEqual(closed,[True]);self.assertEqual(metrics['summaryNonstreamFallbacks'],1)
+        self.assertEqual(closed,[True,True,True]);self.assertEqual(metrics['summaryNonstreamFallbacks'],1)
 
-    async def test_hosted_empty_stream_uses_existing_nonstream_recovery(self):
+    async def test_hosted_empty_stream_uses_existing_nonstream_recovery_after_three_failures(self):
         # behavior.text_stream reports EOF before a final response with this
         # error; the lower helper never gets to raise its ValueError variant.
         calls=[]
@@ -86,9 +107,9 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             yield
         async def chat(**kw):calls.append('chat');return valid()
         result=await summary_model_output(NS(text_chat_stream=stream,text_chat=chat),{},lambda:True,{},800)
-        self.assertEqual(result[2],'complete');self.assertEqual(calls,['stream','chat'])
+        self.assertEqual(result[2],'complete');self.assertEqual(calls,['stream','stream','stream','chat'])
 
-    async def test_upstream_stream_errors_try_same_bound_nonstream_request(self):
+    async def test_upstream_stream_errors_try_same_bound_nonstream_request_after_three_failures(self):
         import httpx
         from openai import APIError,InternalServerError
         http_request=httpx.Request('POST','https://summary.example/v1/chat/completions')
@@ -107,9 +128,9 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
                 result=await summary_model_output(NS(text_chat_stream=stream,text_chat=chat),request,lambda:True,metrics,800)
                 self.assertEqual(result[2],'complete')
                 expected={**request,'system_prompt':SUMMARY_JSON_INSTRUCTION}
-                self.assertEqual(calls,[('closed',expected),('chat',expected)])
+                self.assertEqual(calls,[('closed',expected)]*3+[('chat',expected)])
                 self.assertNotIn('system_prompt',request)
-                self.assertEqual(metrics['summaryRequests'],2)
+                self.assertEqual(metrics['summaryRequests'],4)
 
     async def test_network_idle_timeout_closes_stream_before_fallback(self):
         from httpx import ReadTimeout
@@ -121,18 +142,18 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
                 yield
             finally:closed.append(True)
         async def chat(**kw):
-            self.assertEqual(closed,[True]);calls.append('chat');return valid()
+            self.assertEqual(closed,[True,True,True]);calls.append('chat');return valid()
         result=await summary_model_output(NS(text_chat_stream=stream,text_chat=chat),{},lambda:True,{},800)
-        self.assertEqual(result[2],'complete');self.assertEqual(calls,['stream','chat'])
+        self.assertEqual(result[2],'complete');self.assertEqual(calls,['stream','stream','stream','chat'])
 
-    async def test_invalid_nonstream_result_does_not_start_third_request(self):
+    async def test_invalid_nonstream_result_does_not_start_fifth_request(self):
         calls=[]
         async def stream(**kw):
             calls.append('stream');raise OSError('read interrupted')
             yield
         async def chat(**kw):calls.append('chat');return NS(completion_text='invalid',raw_completion={'choices':[{'finish_reason':'stop'}]})
         with self.assertRaises(ValueError):await summary_model_output(NS(text_chat_stream=stream,text_chat=chat),{},lambda:True,{},800)
-        self.assertEqual(calls,['stream','chat'])
+        self.assertEqual(calls,['stream','stream','stream','chat'])
 
     async def test_configuration_change_during_fallback_discards_response(self):
         live=True
@@ -153,6 +174,6 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         task=asyncio.create_task(summary_model_output(NS(text_chat_stream=stream,text_chat=chat),{},lambda:True,{},800))
         await started.wait();task.cancel()
         with self.assertRaises(asyncio.CancelledError):await task
-        self.assertEqual(calls,['stream','chat'])
+        self.assertEqual(calls,['stream','stream','stream','chat'])
 
 if __name__=='__main__':unittest.main()

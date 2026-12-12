@@ -29,7 +29,7 @@ class PausedCheckpoint(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(r.retry());result=await r.task
         return result
 
-    async def check_failure(self,mode,category):
+    async def check_failure(self,mode,category,expected_requests=None):
         from summary_fallback import LOSSY_FALLBACK_ENABLED
         self.assertFalse(LOSSY_FALLBACK_ENABLED)
         self.assertFalse(self.store.reflection.operational_health()['lossyFallbackEnabled'])
@@ -39,8 +39,9 @@ class PausedCheckpoint(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result['failure']['historyRetained']);self.assertFalse(result['failure']['lossyFallbackEnabled'])
         self.assertEqual(self.snapshot(),before)
         self.assertEqual(db.execute('SELECT count(*) FROM memory_reconstruction_checkpoints').fetchone()[0],0)
-        self.assertEqual(len(self.requests),2)
-        self.assertFalse(r.retry());self.assertEqual(len(self.requests),2)
+        if expected_requests is None:expected_requests=4 if mode=='network_error' else 2
+        self.assertEqual(len(self.requests),expected_requests)
+        self.assertFalse(r.retry());self.assertEqual(len(self.requests),expected_requests)
         retry=db.execute("SELECT next_at,deadline FROM memory_reflection_retry WHERE scope='bot_shared'").fetchone()
         self.assertGreater(retry[0],time.time()+50);self.assertIsNotNone(retry[1])
         issue=json.loads(db.execute("SELECT detail FROM memory_checkpoint_issues WHERE kind='failure_summary' AND status='open'").fetchone()[0])
@@ -54,7 +55,7 @@ class PausedCheckpoint(unittest.IsolatedAsyncioTestCase):
     async def test_upstream_http_failure_keeps_journal_and_reports_status(self):
         result=await self.check_failure('network_error','upstream')
         self.assertEqual(result['failure']['httpStatus'],503)
-        self.assertEqual(self.requests[0]['messages'],self.requests[1]['messages'])
+        self.assertEqual(self.requests[0]['messages'],self.requests[3]['messages'])
 
     async def test_complete_malformed_output_is_format_failure_without_retirement(self):
         result=await self.check_failure('invalid_json','format')
@@ -68,7 +69,7 @@ class PausedCheckpoint(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(r.retry())
         with db:self.assertTrue(r.resume_on_dialogue('bot_shared'))
         self.mode='stop';self.assertTrue(r.retry());await r.task
-        self.assertEqual(len(self.requests),3)
+        self.assertEqual(len(self.requests),5)
         self.assertEqual(db.execute('SELECT round_count,state FROM memory_reconstruction_checkpoints').fetchall(),[(30,'consumed')])
         self.assertEqual(db.execute("SELECT count(*) FROM memory_operation_audits WHERE reason='degraded_checkpoint'").fetchone()[0],0)
         self.assertNotIn('lastSummaryFailure',self.metrics)
@@ -83,14 +84,14 @@ class PausedCheckpoint(unittest.IsolatedAsyncioTestCase):
         self.store.reflection=reopened
         try:
             self.assertFalse(reopened.retry())
-            self.assertEqual(len(self.requests),2)
+            self.assertEqual(len(self.requests),4)
             self.assertEqual(db.execute('SELECT waiting_for_dialogue FROM memory_reflection_retry').fetchone(),(1,))
             with db:
                 self.assertFalse(reopened.resume_on_dialogue('group:99999'))
                 self.assertTrue(reopened.resume_on_dialogue('bot_shared'))
                 self.assertFalse(reopened.resume_on_dialogue('bot_shared'))
             self.mode='stop';self.assertTrue(reopened.retry());await reopened.task
-            self.assertEqual(len(self.requests),3)
+            self.assertEqual(len(self.requests),5)
             self.assertEqual(db.execute('SELECT state FROM memory_reconstruction_checkpoints').fetchall(),[('consumed',)])
         finally:
             reopened.close();self.store.reflection=r

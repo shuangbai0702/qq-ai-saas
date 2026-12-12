@@ -72,8 +72,8 @@ class StreamingSummary(SemanticSummary):
 del SemanticSummary
 
 class StreamRead(unittest.IsolatedAsyncioTestCase):
- async def test_failures_retry_exactly_twice_and_close_partial_streams(self):
-  for mode in ('disconnect','no_final','json','truncated','empty','capacity'):
+ async def test_failures_retry_within_bounds_and_close_partial_streams(self):
+  for mode,expected in (('disconnect',3),('no_final',3),('json',2),('truncated',2),('empty',2),('capacity',2)):
    with self.subTest(mode=mode):
     calls=[];closed=[];metrics={}
     async def stream(**kw):
@@ -86,8 +86,8 @@ class StreamRead(unittest.IsolatedAsyncioTestCase):
       yield NS(is_chunk=False,completion_text=value,raw_completion={'choices':[{'finish_reason':'length' if mode=='truncated' else 'stop'}]})
      finally:closed.append(True)
     with self.assertRaises(Exception):await summary_model_output(NS(text_chat_stream=stream),{'request_max_retries':0},lambda:True,metrics,800)
-    self.assertEqual(len(calls),2);self.assertEqual(len(closed),2)
-    self.assertEqual(metrics['summaryRequests'],2)
+    self.assertEqual(len(calls),expected);self.assertEqual(len(closed),expected)
+    self.assertEqual(metrics['summaryRequests'],expected)
  async def test_cancellation_closes_stream_without_retry(self):
   started=asyncio.Event();closed=[];calls=[]
   async def stream(**kw):

@@ -145,18 +145,19 @@ class SemanticProviderWire(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.requests),1)
         self.assertNotIn('max_tokens',self.requests[0]);self.assertNotIn('max_completion_tokens',self.requests[0])
 
-    async def test_network_failure_is_two_bounded_sdk_requests_with_same_material(self):
+    async def test_network_failure_is_bounded_three_stream_then_one_nonstream_sdk_requests(self):
         from summary_response import summary_model_output
         async def no_retry(provider,error,*args,**kwargs):raise error
         self.mode='network_error'
         with patch.object(type(self.provider),'_handle_api_error',no_retry):
             with self.assertRaises(Exception):
                 await summary_model_output(self.provider,dict(prompt='fixture',contexts=[],func_tool=None,request_max_retries=0),lambda:True,{},800)
-        self.assertEqual(len(self.requests),2)
-        self.assertTrue(self.requests[0]['stream'])
-        self.assertFalse(self.requests[1].get('stream',False))
-        self.assertEqual(self.requests[0]['messages'],self.requests[1]['messages'])
-        self.assertEqual(self.requests[0]['model'],self.requests[1]['model'])
+        self.assertEqual(len(self.requests),4)
+        for index in range(3):
+            self.assertTrue(self.requests[index]['stream'])
+        self.assertFalse(self.requests[3].get('stream',False))
+        self.assertEqual(self.requests[0]['messages'],self.requests[3]['messages'])
+        self.assertEqual(self.requests[0]['model'],self.requests[3]['model'])
 
     async def test_retired_shared_quote_cleanup_adds_zero_context_and_zero_http(self):
         from context_protocol import model_json
@@ -197,11 +198,12 @@ class SemanticProviderWire(unittest.IsolatedAsyncioTestCase):
         with patch.object(type(self.provider),'_handle_api_error',no_retry):
             result=await summary_model_output(self.provider,dict(prompt='original fixture',contexts=[],func_tool=None,request_max_retries=0),lambda:True,metrics,800)
         self.assertEqual(result[2],SUMMARY)
-        self.assertEqual(len(self.requests),2)
-        self.assertTrue(self.requests[0]['stream'])
-        self.assertFalse(self.requests[1].get('stream',False))
+        self.assertEqual(len(self.requests),4)
+        for index in range(3):
+            self.assertTrue(self.requests[index]['stream'])
+        self.assertFalse(self.requests[3].get('stream',False))
         for field in ('model','messages'):
-            self.assertEqual(self.requests[0][field],self.requests[1][field])
+            self.assertEqual(self.requests[0][field],self.requests[3][field])
         self.assertEqual(metrics['summaryNonstreamFallbacks'],1)
 
     async def test_missing_persona_returns_at_licensed_checkpoint_with_exact_card_and_fresh_memory(self):
@@ -527,7 +529,7 @@ class SemanticProviderWire(unittest.IsolatedAsyncioTestCase):
         self.populate()
         self.mode = 'length'
         await self.summarize()
-        self.assert_complete_summary_http(attempts=2)
+        self.assert_complete_summary_http(attempts=4)
         self.assert_lossy_checkpoint()
         self.assertEqual(self.metrics['summaryFailures'], 1)
 

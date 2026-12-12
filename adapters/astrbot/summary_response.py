@@ -178,6 +178,8 @@ def validate_summary_output(response):
     if reason!='stop':raise SummaryValidationError('invalid_summary_finish_reason','$.finish_reason','transport')
 
 
+STREAM_FALLBACK_FAILURES=3
+
 async def summary_model_output(provider,request,live,metrics,limit,on_decode=None,on_attempt=None,on_response=None,recovered=None,on_validation_error=None):
     """Retry only a complete model read and its mandatory output validation.
 
@@ -191,6 +193,9 @@ async def summary_model_output(provider,request,live,metrics,limit,on_decode=Non
     request['system_prompt']=(system+'\n' if system else '')+SUMMARY_JSON_INSTRUCTION
     nonstream=False
     validation_errors=[]
+    stream_failures=0
+    validation_retries=0
+    attempt=0
     async def read():
         if nonstream:
             # Same bound Provider/transport, identity, budget and diagnostics.
@@ -218,7 +223,7 @@ async def summary_model_output(provider,request,live,metrics,limit,on_decode=Non
         if final is None:raise ValueError('incomplete_summary_stream')
         if validation_error:raise validation_error
         return final
-    for attempt in range(2):
+    while True:
         if not live():return None
         restored=recovered if attempt==0 else None
         if restored is None:
@@ -254,13 +259,16 @@ async def summary_model_output(provider,request,live,metrics,limit,on_decode=Non
                 error.validation_errors=list(validation_errors)
                 metrics['summaryValidationErrors']=list(validation_errors)
                 if on_validation_error:on_validation_error(error,attempt+1)
-            if attempt:raise
-            if isinstance(error,SummaryValidationError):
+                if nonstream or validation_retries>=1:raise
+                validation_retries+=1
                 feedback=f' 上次响应校验失败：{error.path}: {error.code}。重新输出原合同要求的完整JSON对象；仅纠正格式或结构，不改变原始材料、身份、权限、版本和产品合同，不猜测补全。'
                 if error.code=='summary_output_capacity_exceeded_material_retained':
                     feedback+=f' summary不超过{limit}字符，目标{max(1,limit*3//4)}字符；按语义合并重复描述，保留关键人物、条件、纠正和未完事项，不截断句子，不增加新结论。'
                     metrics['summaryCapacityRetries']=metrics.get('summaryCapacityRetries',0)+1
                 request={**request,'system_prompt':str(request.get('system_prompt') or '')+feedback}
+                metrics['summaryImmediateRetries']=metrics.get('summaryImmediateRetries',0)+1
+                attempt+=1
+                continue
             from httpx import TransportError
             from openai import APIConnectionError,APIError,InternalServerError
             transport_error=(isinstance(error,(TransportError,APIConnectionError,InternalServerError,OSError,asyncio.TimeoutError))
@@ -272,8 +280,11 @@ async def summary_model_output(provider,request,live,metrics,limit,on_decode=Non
                 # signal. Recover on the same bound nonstream transport too.
                 or isinstance(error,RuntimeError) and str(error)=='incomplete_model_stream'
             )
-            if not isinstance(error,SummaryValidationError) and not transport_error:raise
-            if transport_error and callable(getattr(provider,'text_chat',None)):
+            if not transport_error or nonstream:raise
+            stream_failures+=1
+            if stream_failures>=STREAM_FALLBACK_FAILURES:
+                if not callable(getattr(provider,'text_chat',None)):raise
                 nonstream=True
                 metrics['summaryNonstreamFallbacks']=metrics.get('summaryNonstreamFallbacks',0)+1
             metrics['summaryImmediateRetries']=metrics.get('summaryImmediateRetries',0)+1
+            attempt+=1
