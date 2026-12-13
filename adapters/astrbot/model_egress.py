@@ -4,6 +4,15 @@ from urllib.parse import urlsplit
 import httpx,httpcore
 
 MAX_RESPONSE_BYTES=1024*1024
+# Repeated SSE envelopes count against the wire budget too. Keep the higher
+# ceiling local to streaming checkpoints, never ordinary chat or JSON bodies.
+SUMMARY_SSE_BYTES=16*MAX_RESPONSE_BYTES
+
+def response_byte_limit(wire,response):
+    if (wire and wire['attempt']['phase'] in ('small_summary','big_merge') and response.is_success
+            and response.headers.get('content-type','').partition(';')[0].strip().lower()=='text/event-stream'):
+        return SUMMARY_SSE_BYTES
+    return MAX_RESPONSE_BYTES
 
 def dsh_user_agent():
     # Keep the identity contract in sync with packages/shared/model-attribution.ts.
@@ -13,14 +22,16 @@ def dsh_user_agent():
     return f'deepseek-harness/{version} (+https://github.com/deepseek-ai/deepseek-harness)'
 
 class LimitedStream(httpx.AsyncByteStream):
-    def __init__(self,stream,wire=None,status=None):self.stream=stream;self.closed=False;self.wire=wire;self.status=status
+    def __init__(self,stream,wire=None,status=None,limit=MAX_RESPONSE_BYTES):
+        self.stream=stream;self.closed=False;self.wire=wire;self.status=status;self.limit=limit
     async def __aiter__(self):
         from model_cache import transport_result
         size=0
         try:
             async for chunk in self.stream:
                 size+=len(chunk)
-                if size>MAX_RESPONSE_BYTES:
+                if size>self.limit:
+                    transport_result(self.wire,'failed','response_byte_limit',self.status)
                     raise httpx.ReadError('Model response exceeded the hosted byte limit')
                 if self.wire:
                     value=self.wire['attempt']
@@ -68,12 +79,13 @@ class GuardedTransport(httpx.AsyncHTTPTransport):
             transport_result(wire,'canceled' if isinstance(error,asyncio.CancelledError) else 'unknown',type(error).__name__)
             raise
         if wire:wire['attempt']['headersReceived']=True
+        limit=response_byte_limit(wire,response)
         length=response.headers.get('content-length','')
-        if response.headers.get('content-encoding','identity').lower()!='identity' or (length.isdecimal() and (len(length)>12 or int(length)>MAX_RESPONSE_BYTES)):
+        if response.headers.get('content-encoding','identity').lower()!='identity' or (length.isdecimal() and (len(length)>12 or int(length)>limit)):
             await response.aclose()
             transport_result(wire,'failed','response_size_or_encoding',response.status_code)
             raise httpx.ReadError('Model response encoding or size is not supported')
-        response.stream=LimitedStream(response.stream,wire,response.status_code)
+        response.stream=LimitedStream(response.stream,wire,response.status_code,limit)
         if capture:
             capture.status=response.status_code
             response.stream=CaptureStream(response.stream,capture)

@@ -553,14 +553,32 @@ def transport_result(wire,status,reason=None,http_status=None):
         'durationMs':round((time.monotonic()-wire['started'])*1000)})
 
 
+@contextmanager
+def summary_stream_progress(provider,notify):
+    """Bind a content-free progress signal to this auxiliary read only."""
+    owner=_auxiliary.get()
+    if not owner or owner['provider'] is not provider or owner['phase'] not in ('small_summary','big_merge'):
+        yield
+        return
+    owner['streamProgress']=notify
+    try:yield
+    finally:owner.pop('streamProgress',None)
+
+
 def observe_stream_chunk(response):
-    """Count SDK deltas for unfinished compression; retain no output text."""
+    """Count SDK deltas before the provider wrapper consumes them."""
     value=_attempt.get()
     if not value or value['ended'] or value['phase'] not in ('small_summary','big_merge') or not getattr(response,'is_chunk',False):return
     value.setdefault('streamContentChars',0)
+    advanced=False
     for field,key in (('completion_text','streamContentChars'),('reasoning_content','streamReasoningChars')):
         text=getattr(response,field,None)
-        if isinstance(text,str):value[key]=value.get(key,0)+len(text)
+        if isinstance(text,str):
+            value[key]=value.get(key,0)+len(text)
+            if text:advanced=True
+    owner=_auxiliary.get()
+    if advanced and owner and owner.get('streamProgress') and owner['attempts'] and owner['attempts'][-1] is value:
+        owner['streamProgress']()
 
 
 def finish_attempt(status,response=None,reason=None):

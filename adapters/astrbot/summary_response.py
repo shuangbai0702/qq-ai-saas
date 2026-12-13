@@ -179,7 +179,7 @@ def validate_summary_output(response):
 
 
 STREAM_FALLBACK_FAILURES=3
-DIALOGUE_IDLE_SECONDS=45
+DIALOGUE_IDLE_SECONDS=120
 
 
 class SummaryReads:
@@ -225,6 +225,7 @@ async def summary_model_output(provider,request,live,metrics,limit,on_decode=Non
     """
     from contextlib import aclosing
     from output_clean import clean
+    from model_cache import summary_stream_progress
     request=copy.deepcopy(request)
     system=str(request.get('system_prompt') or '')
     request['system_prompt']=(system+'\n' if system else '')+SUMMARY_JSON_INSTRUCTION
@@ -250,8 +251,11 @@ async def summary_model_output(provider,request,live,metrics,limit,on_decode=Non
         try:
             async with aclosing(provider.text_chat_stream(**copy.deepcopy(request))) as responses:
                 async for response in responses:
-                    reads.progress()
-                    if not getattr(response,'is_chunk',False):
+                    # Some providers expose their own deltas directly.
+                    if getattr(response,'is_chunk',False):
+                        if getattr(response,'completion_text',None) or getattr(response,'reasoning_content',None):
+                            reads.progress()
+                    else:
                         final=response
                         if on_response:
                             try:on_response(response)
@@ -273,7 +277,13 @@ async def summary_model_output(provider,request,live,metrics,limit,on_decode=Non
             if on_attempt:on_attempt()
             metrics['summaryRequests']=metrics.get('summaryRequests',0)+1
         try:
-            response=restored if restored is not None else await reads.receive(read)
+            if restored is not None:response=restored
+            elif nonstream:response=await reads.receive(read)
+            else:
+                # The hosted SDK hook consumes intermediate deltas. Renew the
+                # same read timer there without forwarding the model's text.
+                with summary_stream_progress(provider,reads.progress):
+                    response=await reads.receive(read)
             reads.failures=0
             if restored is not None:metrics['summaryResponsesRecovered']=metrics.get('summaryResponsesRecovered',0)+1
             if not live():return None

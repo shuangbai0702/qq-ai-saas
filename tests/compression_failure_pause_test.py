@@ -226,4 +226,59 @@ class FailureAttribution(unittest.TestCase):
             with self.subTest(error=type(error).__name__):self.assertEqual(summary_failure(error,'request')['category'],category)
 
 
+class SummaryTransport(unittest.IsolatedAsyncioTestCase):
+    async def test_only_meaningful_hosted_chunks_renew_the_waiting_read(self):
+        import inspect
+        import model_cache
+        from provider_wire_hooks import install_provider_hooks
+        from summary_response import SummaryReads,summary_model_output,DIALOGUE_IDLE_SECONDS
+        reads=SummaryReads()
+        reads.dialogue_waiting()
+        loop=asyncio.get_running_loop()
+        deadlines=[]
+        class Provider:
+            provider_config={}
+            _prepare_chat_payload=_resolve_image_part=_apply_provider_specific_request_overrides=None
+            text_chat=None
+            async def text_chat_stream(self,**kwargs):
+                for reasoning,body in [('thinking',''),('','data'),('','')]:
+                    early=loop.time()+10
+                    reads.timer.reschedule(early)
+                    yield NS(is_chunk=True,reasoning_content=reasoning,completion_text=body)
+                    deadlines.append(reads.timer.when()-early)
+                yield NS(is_chunk=False,completion_text='{"summary":"done"}',
+                         raw_completion={'choices':[{'message':{},'finish_reason':'stop'}]})
+        install_provider_hooks(Provider,contextvars.ContextVar('event',default=None),{},{},{},
+            setting=lambda e:None,current=lambda e:True,delivery_current=lambda e:True,provider_for=lambda _:None,
+            inject=lambda f,o,a,k:inspect.signature(f).bind(o,*a,**k))
+        provider=Provider()
+        with model_cache.auxiliary_scope(provider,'small_summary') as owner:
+            result=await summary_model_output(provider,{},lambda:True,{},1500,reads=reads)
+            self.assertNotIn('streamProgress',owner)
+        self.assertEqual(result[2],'done')
+        self.assertEqual(DIALOGUE_IDLE_SECONDS,120)
+        self.assertTrue(all(delta>=110 for delta in deadlines[:2]))
+        self.assertEqual(deadlines[2],0)
+        self.assertIsNone(reads.timer)
+
+    async def test_only_successful_summary_event_streams_get_the_larger_wire_budget(self):
+        import httpx
+        from model_egress import response_byte_limit,LimitedStream,MAX_RESPONSE_BYTES,SUMMARY_SSE_BYTES
+        wire={'attempt':{'phase':'small_summary'}}
+        sse=httpx.Response(200,headers={'content-type':'text/event-stream; charset=utf-8'})
+        self.assertEqual(response_byte_limit(wire,sse),SUMMARY_SSE_BYTES)
+        self.assertEqual(response_byte_limit(wire,httpx.Response(200,json={})),MAX_RESPONSE_BYTES)
+        self.assertEqual(response_byte_limit({'attempt':{'phase':'foreground'}},sse),MAX_RESPONSE_BYTES)
+        self.assertEqual(response_byte_limit(wire,httpx.Response(500,headers=sse.headers)),MAX_RESPONSE_BYTES)
+        chunk=bytes(MAX_RESPONSE_BYTES)
+        async def upstream():
+            for _ in range(17):yield chunk
+        stream=LimitedStream(upstream(),limit=SUMMARY_SSE_BYTES)
+        count=0
+        with self.assertRaises(httpx.ReadError):
+            async for block in stream:count+=len(block)
+        self.assertEqual(count,SUMMARY_SSE_BYTES)
+        self.assertTrue(stream.closed)
+
+
 if __name__=='__main__':unittest.main()
