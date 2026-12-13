@@ -20,7 +20,18 @@ def refresh_completion(store,job):
     if db.execute("SELECT 1 FROM memory_checkpoint_issues WHERE scope=? AND checkpoint_id=? AND status='open' AND kind IN ('semantic_retirement','native_legacy_cleanup','native_history_cleanup')",(scope,checkpoint)).fetchone():return
     tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if 'semantic_media_owned' in tables and db.execute("SELECT 1 FROM semantic_media_owned WHERE state='pending' LIMIT 1").fetchone():return
-    if 'semantic_media_protocol_issues' in tables and db.execute('SELECT 1 FROM semantic_media_protocol_issues LIMIT 1').fetchone():return
+    if 'semantic_media_protocol_issues' in tables and db.execute('SELECT 1 FROM semantic_media_protocol_issues LIMIT 1').fetchone():
+        # Only a durable retirement and purge can attribute a protocol issue
+        # to an earlier batch. Keep unknown and current events blocking.
+        if 'semantic_media_retired_events' not in tables:return
+        total,prior=db.execute("""SELECT count(*),count(p.checkpoint_id)
+          FROM semantic_media_protocol_issues i
+          LEFT JOIN semantic_media_retired_events e ON e.event=i.event AND e.checkpoint_id<?
+          LEFT JOIN memory_reconstruction_checkpoints c ON c.id=e.checkpoint_id AND c.scope=? AND c.state='consumed'
+          LEFT JOIN memory_semantic_batches b ON b.checkpoint_id=c.id AND b.scope=c.scope AND b.state='retired'
+          LEFT JOIN memory_semantic_purges p ON p.checkpoint_id=b.checkpoint_id""",(checkpoint,scope)).fetchone()
+        if total!=prior:return
+        job['priorBatchMediaIssues']=prior
     job['state']='completed';job['finishedAt']=time.time()
 
 

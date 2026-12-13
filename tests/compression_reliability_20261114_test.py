@@ -210,6 +210,28 @@ class Reliability(unittest.IsolatedAsyncioTestCase):
         self.st.db.execute("UPDATE memory_reflection_retry SET next_at=0 WHERE scope='__retirement__'");self.st.db.commit()
         self.assertTrue(r.retry());await r.task;self.assertEqual(len(calls),2)
 
+    async def test_admin_separates_proven_prior_media_issues_from_this_checkpoint(self):
+        from compression_admin import refresh_completion
+        import semantic_media
+        db=self.st.db
+        semantic_media.initialize(db)
+        db.execute("UPDATE memory_reconstruction_checkpoints SET state='consumed',scope='bot_shared'")
+        db.execute("UPDATE memory_semantic_batches SET state='retired',scope='bot_shared'")
+        db.execute("""INSERT INTO memory_reconstruction_checkpoints(scope,through_round_id,round_count,epoch,state,created)
+                      VALUES('bot_shared',60,30,0,'consumed',2)""")
+        db.execute("INSERT INTO memory_semantic_batches VALUES(2,'bot_shared','new','[]',2,'retired',2,2)")
+        db.execute("INSERT INTO memory_semantic_purges VALUES(2,2,0)")
+        db.execute("INSERT INTO semantic_media_protocol_issues VALUES('old','file','protocol_image_outside_bot_cache',1)")
+        db.execute("INSERT INTO semantic_media_retired_events VALUES('old',1)")
+        job={'state':'pending_cleanup','result':{'ok':True,'checkpointId':2}}
+        refresh_completion(self.st,job);self.assertEqual(job['state'],'pending_cleanup')
+        db.execute("INSERT INTO memory_semantic_purges VALUES(1,1,0)")
+        prior={'state':'pending_cleanup','result':{'ok':True,'checkpointId':1}}
+        refresh_completion(self.st,prior);self.assertEqual(prior['state'],'pending_cleanup')
+        refresh_completion(self.st,job);self.assertEqual(job['state'],'completed')
+        self.assertEqual(job['priorBatchMediaIssues'],1)
+        self.assertEqual(db.execute('SELECT count(*) FROM semantic_media_protocol_issues').fetchone()[0],1)
+
     async def test_admin_requires_retirement_and_media_cleanup_proof(self):
         from compression_admin import refresh_completion
         db=self.st.db
