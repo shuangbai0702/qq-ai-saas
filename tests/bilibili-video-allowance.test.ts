@@ -9,6 +9,7 @@ test('video output allowance is sent and fully reserved before model dispatch',a
  const web:any={video:async()=>({pages:[{page:1,duration:8,cid:1}]}),get:async()=>({dash:{video:[{baseUrl:'https://x.bilivideo.com/video'}]}})};
  let reserved=0,wire:any;
  const service=new VideoEvidence(db,root,key,web,async(_url:any,init:any)=>{
+  if(String(_url).endsWith('/models'))return Response.json({data:[{id:'fixture'}]});
   wire=JSON.parse(init.body);assert.ok(reserved>0,'model dispatch preceded reservation');
   return new Response(JSON.stringify({choices:[{message:{reasoning_content:'思'.repeat(50000),content:'fixture complete'},finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:6000,total_tokens:6010,completion_tokens_details:{reasoning_tokens:5990}}}));
  },{admit:async()=>{},download:async(_url,file)=>{await writeFile(file,'fixture')},process:async(exe,args)=>{
@@ -17,7 +18,7 @@ test('video output allowance is sent and fully reserved before model dispatch',a
  }});
  const settings={config:BilibiliConfigSchema.parse({enabled:true,model:{provider:'bot'}})};
  const result=await service.analyze({id:'fixture',bot_id:'bot',tenant_id:'tenant',config_revision:1,args:{bvid:'BV1eFs96uE3K',part:1,start:0,seconds:8,frameCount:4,audio:'none'}},settings,undefined,new AbortController().signal,async n=>{reserved=n});
- assert.equal(wire.max_tokens,32768);
+ assert.equal(wire.max_tokens,32768);assert.equal(wire.reasoning_effort,undefined);
  assert.equal(reserved,Buffer.byteLength(JSON.stringify(wire.messages[1].content.filter((p:any)=>p.type!=='image_url')))+4*4096+wire.max_tokens+512);
  assert.equal(result.analysisComplete,true);assert.equal(result.frameCount,4);assert.equal(result.analysis,'fixture complete');
  assert.equal(result.usage.providerUsage.completion_tokens,6000);

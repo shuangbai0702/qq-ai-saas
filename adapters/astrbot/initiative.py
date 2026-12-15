@@ -321,6 +321,8 @@ def start(core,settings,store,metrics):
                         protocol_retry.pop(id,None)
                         m=metrics.setdefault(id,{});m['groupDeferredChecksQueued']=m.get('groupDeferredChecksQueued',0)+1
                         continue
+                    from main_model import retry_seconds
+                    if retry_seconds(provider):continue
                     items=candidates(st.db,cfg,time.time())
                     if not items:
                         # Keep the empty-sweep reason visible instead of folding

@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {modelHttp} from './model-http.js';
 import {defaultReasoningEffort,reasoningEfforts} from './model-catalog-options.js';
 import {modelBaseCandidates,normalizeModelBaseUrl} from './model-url.js';
@@ -32,6 +33,27 @@ async function discoverOne(baseUrl:string,key:string,bounded:AbortSignal,transpo
   return{ok:true,baseUrl,models,message:models.length?`发现 ${models.length} 个模型；列表不代表所有能力均已验证。`:'此 Key 的模型列表为空，请检查 Key 的模型权限。',checkedAt,capabilitiesVerified:false};
  }catch{return failure(bounded.aborted?'模型列表请求已取消或超时，请检查接口后重试。':'无法连接模型列表接口，请检查 URL 后重新获取。')}
 }
+// Video may use a separate credential, a delegation model, or a selected
+// platform provider. Resolve only that exact endpoint, never probe completions.
+const videoEfforts=new Map<string,{expires:number;effort?:Effort}>();
+export async function videoReasoningEffort(baseUrl:string,key:string,model:string,signal:AbortSignal,transport=modelHttp){
+ signal.throwIfAborted();
+ const base=baseUrl.replace(/\/+$/,'');
+ // Official OpenAI-compatible endpoint documents medium (mapped to high).
+ // This declaration does not apply to any third-party relay with the same ID.
+ if((base==='https://api.deepseek.com'||base==='https://api.deepseek.com/v1')&&model==='deepseek-flash')return 'medium';
+ const id=createHash('sha256').update(JSON.stringify([base,key,model])).digest('hex');
+ const cached=videoEfforts.get(id);
+ if(cached&&cached.expires>Date.now())return cached.effort;
+ const result=await discoverOne(base,key,AbortSignal.any([signal,AbortSignal.timeout(3000)]),transport);
+ signal.throwIfAborted();
+ const effort=defaultReasoningEffort(result.models.find(row=>row.id===model),'video');
+ // Cache no secrets or model list. A new credential cannot inherit a prior choice.
+ if(videoEfforts.size>=256)videoEfforts.delete(videoEfforts.keys().next().value!);
+ videoEfforts.set(id,{expires:Date.now()+(result.ok?300000:15000),effort});
+ return effort;
+}
+
 // A single bounded discovery operation: candidates run concurrently and only
 // issue models GETs. Input order decides ties, rather than response speed.
 export async function discoverModels(baseUrl:string,key:string,signal?:AbortSignal,transport=modelHttp){

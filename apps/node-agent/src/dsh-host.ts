@@ -6,6 +6,7 @@ import {createHmac,timingSafeEqual,randomUUID} from 'node:crypto';
 import {readFile,rm} from 'node:fs/promises';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
+import {videoReasoningEffort} from '../../../packages/shared/model-catalog.js';
 import {modelHttp} from '../../../packages/shared/model-http.js';
 import {DEFAULT_MODEL_OUTPUT_TOKENS} from '../../../packages/shared/model-defaults.js';
 import {redact} from '../../../packages/shared/security.js';
@@ -106,7 +107,7 @@ export class DshHost{
  private running=new Map<string,{abort:AbortController;done:Promise<void>}>();
  private snapshots=new Map<string,string>();
  private publishing:Promise<void>=Promise.resolve();
- private modelRoutes=new Map<string,{baseUrl:string;apiKey:string;token:string;signal:AbortSignal;assertCurrent:()=>Promise<void>}>();
+ private modelRoutes=new Map<string,{video?:{model:string;platform:boolean};baseUrl:string;apiKey:string;token:string;signal:AbortSignal;assertCurrent:()=>Promise<void>}>();
  // Per-connection RPC waiters only; original tools/Work remain the authority.
  private callbacks=new Map<string,{task:string;token:string;operation:string;resolve:(value:any)=>void;reject:(error:Error)=>void}>();
  private port:number;
@@ -334,7 +335,8 @@ export class DshHost{
    if(!Array.isArray(selection.sources)||!selection.sources.length||selection.sources.length>32)throw Error('invalid_video_sources');
    const ctx=await this.agent.context(bot);await assertCurrent();
    const keyEnv='FISHBOT_DSH_KEY_'+randomUUID().replaceAll('-',''),token=randomUUID();process.env[keyEnv]=token;
-   this.modelRoutes.set(task,{baseUrl:ctx.config.baseUrl,apiKey:ctx.apiKey,token,signal,assertCurrent});
+   const video={model:ctx.config.delegationModel||ctx.config.model,platform:ctx.config.platformModel===true};
+   this.modelRoutes.set(task,{baseUrl:ctx.config.baseUrl,apiKey:ctx.apiKey,token,signal,assertCurrent,video});
    try{
     const descriptions=[];
     for(let i=0;i<selection.sources.length;i++){
@@ -344,7 +346,7 @@ export class DshHost{
       descriptions.push(await this.videoEvidence(this.agent.root,selection.sources[i],signal,async(evidence,mediaSignal)=>{
        await assertCurrent();let adapter:any,kernel:any;
        try{
-        adapter=await nativeModel({baseURL:`http://127.0.0.1:${this.port}/model/${task}/v1`,model:ctx.config.delegationModel||ctx.config.model,keyEnv,maxTokens:DEFAULT_MODEL_OUTPUT_TOKENS,images:evidence.images});
+        adapter=await nativeModel({baseURL:`http://127.0.0.1:${this.port}/model/${task}/v1`,model:video.model,keyEnv,maxTokens:DEFAULT_MODEL_OUTPUT_TOKENS,images:evidence.images});
         kernel=await createKernel({storageRoot:path.join(ctx.root,'dsh-sessions'),adapter});
         const host={identity:{...identity,delegationId:identity.delegationId+':'+i},assertCurrent,reserveModel:async()=>({settle:async(v:any)=>console.info('dsh video model',JSON.stringify({botId:bot.id,state:v.state,usage:v.usage}))})};
         const text=await delegateVideo(kernel,host,evidence.text,adapter.images,mediaSignal);await assertCurrent();
@@ -366,7 +368,7 @@ export class DshHost{
   const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(chunk);
   const value=JSON.parse(Buffer.concat(chunks).toString('utf8')),pending=this.callbacks.get(value.id);
   if(!pending||!bearerEqual(req.headers.authorization,pending.token)||(vision&&value.id!==callbackId)||(pending.operation==='vision_images'&&pending!==vision)){res.writeHead(403);res.end('{}');return}
-  this.callbacks.delete(value.id);value.ok===true?pending.resolve(value.value):pending.reject(Error('original_tool_rejected'));
+  this.callbacks.delete(value.id);value.ok===true?pending.resolve(value.value):pending.reject(Error(pending.operation==='model_budget'?'model_budget_rejected':'original_tool_rejected'));
   res.end('{}');
  }
  private async modelRequest(req:http.IncomingMessage,res:http.ServerResponse){
@@ -376,10 +378,21 @@ export class DshHost{
   const canceled=new AbortController();req.once('aborted',()=>canceled.abort());res.once('close',()=>{if(!res.writableEnded)canceled.abort()});
   const signal=AbortSignal.any([route.signal,canceled.signal]);signal.throwIfAborted();
   const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(chunk);
-  const body=Buffer.concat(chunks).toString('utf8');
+  let body=Buffer.concat(chunks).toString('utf8');
   await route.assertCurrent();signal.throwIfAborted();
+  const headers:Record<string,string>={Authorization:'Bearer '+route.apiKey,'Content-Type':'application/json'};
+  if(route.video){
+   const payload=JSON.parse(body);
+   if(payload.model!==route.video.model)throw Error('video_model_changed');
+   if(route.video.platform)headers['x-fishbot-model-purpose']='video';
+   else{
+    payload.reasoning_effort=await videoReasoningEffort(route.baseUrl,route.apiKey,route.video.model,signal);
+    await route.assertCurrent();signal.throwIfAborted();
+    body=JSON.stringify(payload);
+   }
+  }
   // Preserve the existing DNS pinning, redirect rejection and private-origin policy.
-  const response=await modelHttp(route.baseUrl.replace(/\/+$/,'')+'/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+route.apiKey,'Content-Type':'application/json'},body,signal});
+  const response=await modelHttp(route.baseUrl.replace(/\/+$/,'')+'/chat/completions',{method:'POST',headers,body,signal});
   res.writeHead(response.status,{'Content-Type':response.headers.get('Content-Type')||'application/json'});
   if(response.body)await pipeline(Readable.fromWeb(response.body as any),res);else res.end();
  }

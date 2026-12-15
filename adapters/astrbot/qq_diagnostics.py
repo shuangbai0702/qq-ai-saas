@@ -12,6 +12,7 @@ def failure_notice(error_type=None, *, stage='model', reference='', partial=Fals
     phase=phases.get(stage,'本次处理')
     if error_type in ('TimeoutError','APITimeoutError','ReadTimeout','ConnectTimeout','ServerTimeoutError'):
         detail='等待响应超时，未取得完整结果。'
+    elif error_type=='IncompleteStream':detail='模型响应中断，未取得完整结果。'
     elif error_type=='RateLimitError':detail='模型服务暂时限流，未取得完整回复。'
     elif error_type in ('AuthenticationError','PermissionDeniedError'):detail='模型服务拒绝了当前认证或权限，需要管理员检查配置。'
     elif stage=='context':detail='现有上下文尚未能安全接续，已保留历史，需要管理员检查恢复状态。'

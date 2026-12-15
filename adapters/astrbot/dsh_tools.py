@@ -135,7 +135,7 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
                 if record['authority']!='autonomous':raise ValueError('dsh_autonomous_completion_required')
                 payload.pop('input')
                 payload['completion']={'id':_completion['id'],'owner':_completion['owner']}
-            final=None
+            final=None;reservation_error=None
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None),trust_env=False) as client,budget_scope(control) as budget:
                 async with client.post(bridge['url'],json=payload,headers={'Authorization':'Bearer '+bridge['token']},allow_redirects=False) as response:
                     if response.status!=200:raise ValueError('dsh_delegation_failed')
@@ -154,12 +154,15 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
                             if _completion is not None:return None
                             continue
                         if frame.get('type')=='final':
+                            if reservation_error is not None:raise reservation_error
                             if final is not None or not isinstance(frame.get('text'),str) or not frame['text'].strip():raise ValueError('dsh_final_contract_invalid')
                             final=frame['text'];continue
                         if frame.get('type')!='tool' or final is not None:raise ValueError('dsh_delegation_failed')
                         ack={'id':frame['id'],'ok':False}
                         try:
-                            if frame['operation']=='model_budget' and budget is not None:value=await budget.transition(frame)
+                            if frame['operation']=='model_budget' and budget is not None:
+                                value=await budget.transition(frame)
+                                if frame.get('phase')=='reserve':reservation_error=None
                             elif frame['operation']=='tool_budget' and control is not None:
                                 from native_internal import WorkBudgetExceeded
                                 control.check()
@@ -191,7 +194,14 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
                             from model_cache import record_diagnostic
                             from dsh_work import error_code
                             code=error_code(error)
-                            record_diagnostic(settings,{'kind':'dsh_callback_error','workId':record.get('work_id'),'reason':code,'diagnosticDetail':frame.get('operation')})
+                            # A refused reservation ends this attempt before dispatch.
+                            # ACK first, then preserve the original reason across the host's generic final.
+                            if frame.get('operation')=='model_budget' and frame.get('phase')=='reserve':
+                                reservation_error=error
+                            detail=frame.get('operation')
+                            if detail=='model_budget' and frame.get('phase') in ('reserve','released','unknown','settled'):
+                                detail+='.'+frame['phase']
+                            record_diagnostic(settings,{'kind':'dsh_callback_error','workId':record.get('work_id'),'reason':code,'diagnosticDetail':detail})
                             ack['error']={'dsh_group_target_denied':'群不在本次获授权的查询范围内。',
                                 'dsh_group_arguments_invalid':'群历史查询参数不符合工具定义。',
                                 'dsh_group_tool_unavailable':'当前委托没有该群查询工具，请按本次目录选择。',

@@ -5,11 +5,11 @@ import httpx,httpcore
 
 MAX_RESPONSE_BYTES=1024*1024
 # Repeated SSE envelopes count against the wire budget too. Keep the higher
-# ceiling local to streaming checkpoints, never ordinary chat or JSON bodies.
+# ceiling local to checkpoint and controlled main streams, never JSON bodies.
 SUMMARY_SSE_BYTES=16*MAX_RESPONSE_BYTES
 
 def response_byte_limit(wire,response):
-    if (wire and wire['attempt']['phase'] in ('small_summary','big_merge') and response.is_success
+    if (wire and (wire['attempt']['phase'] in ('small_summary','big_merge') or wire['attempt'].get('mainRead')) and response.is_success
             and response.headers.get('content-type','').partition(';')[0].strip().lower()=='text/event-stream'):
         return SUMMARY_SSE_BYTES
     return MAX_RESPONSE_BYTES
@@ -62,7 +62,16 @@ class GuardedTransport(httpx.AsyncHTTPTransport):
         # not turn a tiny compressed reply into a shared-process memory bomb.
         request.headers['Accept-Encoding']='identity'
         wire=transport_started()
-        if wire and wire['attempt']['phase'] in ('small_summary','big_merge'):
+        read=wire['attempt'].get('mainRead') if wire else None
+        if read:
+            from main_model import FIRST_SECONDS,CONNECT_SECONDS
+            limits=dict(request.extensions.get('timeout') or {})
+            limits.update(connect=CONNECT_SECONDS,read=FIRST_SECONDS)
+            request.extensions['timeout']=limits
+            from model_cache import record_diagnostic
+            record_diagnostic(wire['attempt'].get('lease'),{'kind':'main_timeout_budget','phase':wire['attempt']['phase'],'attemptId':wire['attempt']['attemptId'],
+                'connectTimeoutSeconds':CONNECT_SECONDS,'readTimeoutSeconds':FIRST_SECONDS})
+        elif wire and wire['attempt']['phase'] in ('small_summary','big_merge'):
             from model_cache import SUMMARY_READ_IDLE_SECONDS
             # Per-request extension only; never mutate a shared provider/client
             # while foreground and other bots are using it.
@@ -76,6 +85,9 @@ class GuardedTransport(httpx.AsyncHTTPTransport):
                 **{name+'TimeoutSeconds':limits.get(name) for name in ('read','pool','write','connect')}})
         try:response=await super().handle_async_request(request)
         except BaseException as error:
+            if read and isinstance(error,httpx.TimeoutException):
+                wire['attempt']['timeoutPhase']={httpx.ConnectTimeout:'connect',httpx.PoolTimeout:'pool',
+                    httpx.WriteTimeout:'write',httpx.ReadTimeout:'first_output'}.get(type(error),'transport')
             transport_result(wire,'canceled' if isinstance(error,asyncio.CancelledError) else 'unknown',type(error).__name__)
             raise
         if wire:wire['attempt']['headersReceived']=True
@@ -89,6 +101,11 @@ class GuardedTransport(httpx.AsyncHTTPTransport):
         if capture:
             capture.status=response.status_code
             response.stream=CaptureStream(response.stream,capture)
+        if read and response.is_success and response.headers.get('content-type','').partition(';')[0].strip().lower()=='application/json':
+            # Some endpoints ignore streaming. Keep only the already bounded
+            # body, owned by this attempt, so the SDK can parse it as JSON.
+            if wire['attempt'].get('streamRequested'):
+                read.json_reply=await response.aread()
         return response
 
 def public_ip(value):
@@ -102,7 +119,12 @@ class GuardedBackend:
     def __init__(self,backend,trusted=False):self.backend,self.trusted=backend,trusted
     async def connect_tcp(self,host,port,timeout=None,local_address=None,socket_options=None):
         host=host.decode() if isinstance(host,bytes) else host
-        answers=await asyncio.wait_for(asyncio.get_running_loop().getaddrinfo(host,port,type=socket.SOCK_STREAM),timeout=min(timeout or 10,10))
+        loop=asyncio.get_running_loop()
+        deadline=loop.time()+timeout if timeout is not None else None
+        try:
+            answers=await asyncio.wait_for(loop.getaddrinfo(host,port,type=socket.SOCK_STREAM),timeout=min(timeout or 10,10))
+        except TimeoutError as error:
+            raise httpcore.ConnectTimeout('Model DNS lookup timed out') from error
         addresses=list(dict.fromkeys(a[4][0] for a in answers))
         if not addresses or (self.trusted!=(host,port) and any(not public_ip(a) for a in addresses)):
             raise httpx.ConnectError('Model endpoint cannot access local, private or reserved addresses')
@@ -110,8 +132,11 @@ class GuardedBackend:
         # this stream. Connecting to a checked numeric address prevents rebinding.
         error=None
         for address in addresses[:4]:
-            try:return await self.backend.connect_tcp(address,port,timeout=min(timeout or 10,10),local_address=local_address,socket_options=socket_options)
+            remaining=deadline-loop.time() if deadline is not None else 10
+            if remaining<=0:raise httpcore.ConnectTimeout('Model connection timed out') from error
+            try:return await self.backend.connect_tcp(address,port,timeout=min(remaining,10),local_address=local_address,socket_options=socket_options)
             except (OSError,httpcore.ConnectError,httpcore.ConnectTimeout) as caught:error=caught
+        if isinstance(error,httpcore.ConnectTimeout):raise error
         raise httpx.ConnectError('Model connection failed') from error
     async def connect_unix_socket(self,*args,**kwargs):raise httpx.ConnectError('Unix model sockets are disabled')
     async def sleep(self,seconds):await self.backend.sleep(seconds)

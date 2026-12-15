@@ -3,10 +3,10 @@ import {openDatabase} from '../../packages/database/index.js';
 import {AutonomyCoordinator} from '../../apps/node-agent/src/autonomous.js';
 
 const [root,phase]=process.argv.slice(2),db=await openDatabase(root);let calls=0;
-const coordinator=new AutonomyCoordinator(db,async(_bot,op)=>{
+const coordinator=new AutonomyCoordinator(db,async(_bot,op,body:any)=>{
  if(op==='snapshot')return{foregroundBusy:phase==='queue',proactiveEnabled:true};
  if(op==='policy')return{};
- if(op==='tool')return{pending:[],effects:[]};
+ if(op==='tool')return body.operation==='completion'?null:{pending:[],effects:[]};
  assert.equal(op,'execute');calls++;
  return{status:'completed',continuationAccepted:true,effects:[],usage:{tokens:10,modelCalls:1,toolCalls:0}};
 });

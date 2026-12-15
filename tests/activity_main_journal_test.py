@@ -30,7 +30,7 @@ class Activity(unittest.IsolatedAsyncioTestCase):
         from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
         from astrbot.core.pipeline.process_stage.method.agent_sub_stages.internal import InternalAgentSubStage
         from aiocqhttp import CQHttp
-        targets={ProviderOpenAIOfficial:['text_chat','text_chat_stream','_prepare_chat_payload','_resolve_image_part','_apply_provider_specific_request_overrides','_handle_api_error'],
+        targets={ProviderOpenAIOfficial:['_query','text_chat','text_chat_stream','_prepare_chat_payload','_resolve_image_part','_apply_provider_specific_request_overrides','_handle_api_error'],
                  PipelineScheduler:['execute'],WakingCheckStage:['process'],AiocqhttpAdapter:['commit_event','send_by_session'],
                  AiocqhttpMessageEvent:['_dispatch_send','send'],ToolLoopAgentRunner:['reset'],InternalAgentSubStage:['_save_to_history'],CQHttp:['call_action']}
         self.sdk_hooks=[(owner,name,owner.__dict__.get(name)) for owner,names in targets.items() for name in names]
@@ -49,7 +49,16 @@ class Activity(unittest.IsolatedAsyncioTestCase):
             if self.tool_step:
                 self.tool_step=False;finish='tool_calls'
                 msg={'role':'assistant','content':None,'tool_calls':[{'id':'read-context','type':'function','function':{'name':'inspect_context','arguments':'{}'}}]}
-            return httpx.Response(200,json={'id':'fixture','model':'fixture','usage':{'prompt_tokens':100,'completion_tokens':10,'total_tokens':110},'choices':[{'index':0,'message':msg,'finish_reason':finish}]})
+            usage={'prompt_tokens':100,'completion_tokens':10,'total_tokens':110}
+            base={'id':'fixture','model':'fixture','created':1}
+            if body.get('stream'):
+                for index,call in enumerate(msg.get('tool_calls',[])):call['index']=index
+                rows=[{'choices':[{'index':0,'delta':msg,'finish_reason':None}]},
+                      {'choices':[{'index':0,'delta':{},'finish_reason':finish}]},
+                      {'choices':[],'usage':usage}]
+                chunks=['data: '+json.dumps(dict(base,object='chat.completion.chunk',**row)) for row in rows]
+                return httpx.Response(200,headers={'content-type':'text/event-stream'},text='\n\n'.join([*chunks,'data: [DONE]','']))
+            return httpx.Response(200,json={**base,'usage':usage,'choices':[{'index':0,'message':msg,'finish_reason':finish}]})
         with patch.object(ProviderOpenAIOfficial,'_create_http_client',lambda p,c:httpx.AsyncClient(transport=httpx.MockTransport(handler))):
             self.provider=ProviderOpenAIOfficial({'id':'activity-fixture','type':'openai_chat_completion','model':'fixture','key':['fixture'],'api_base':'https://fixture.invalid/v1'}, {})
         self.settings={'qq':{'tenantId':'tenant','botId':'bot','generation':1,'revision':1,'expectedUin':'90000000','root':str(Path(TEMP.name)/uuid.uuid4().hex),'config':{'systemPrompt':'Synthetic stable persona','proactive':True,'behavior':{'memory':True,'enabled':True,'memeEnabled':False,'groupParticipationGroups':[],'naturalConversation':False,'memorySummary':False}}}}
@@ -105,6 +114,12 @@ class Activity(unittest.IsolatedAsyncioTestCase):
             await self.activate(action_patch={'activationTrigger':'handoff-due','dueGoal':due})
         self.assertEqual(len(self.requests),1)
         wire=json.dumps(self.requests[-1]['messages'],ensure_ascii=False)
+        tools=json.dumps(self.requests[-1]['tools'],ensure_ascii=False)
+        self.assertIn('reviewAfterSeconds',tools)
+        self.assertIn('DSH会回传',tools)
+        self.assertIn('平台激活',wire)
+        self.assertEqual(wire.count('到期目标按进展结算或改期。'),1)
+        self.assertNotIn('reviewAfterSeconds',wire)
         self.assertEqual(wire.count(due['id']),1);self.assertIn('NO_REPLY或激活完成不等于履约',json.dumps(self.requests[-1]['tools'],ensure_ascii=False))
         self.assertNotIn('EXACT_CURRENT_GOAL',wire)
         first=copy.deepcopy(self.requests[-1]['messages'])
@@ -113,6 +128,7 @@ class Activity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.requests),2)
         self.assertEqual(self.requests[-1]['messages'][:len(first)],first)
         self.assertEqual(json.dumps(self.requests[-1]['messages']).count(due['id']),1,'unchanged Goal reference must not replay')
+        self.assertNotIn('DSH会回传',model_json(self.requests[-1]['messages']))
     async def test_checkpoint_callback_supplies_authoritative_persona_for_licensed_normalization(self):
         with patch('semantic_async.finish',new_callable=AsyncMock,return_value={'retired':1,'pending':0}) as finish:
             await self.st.reflection.checkpoint_callback('bot_shared')
@@ -140,6 +156,8 @@ class Activity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['status'],'blocked',result)
         row=self.st.db.execute('SELECT status,reason FROM pipeline_events WHERE event=?',(request['work']['id'],)).fetchone()
         self.assertEqual(row[0],'blocked');self.assertNotEqual(row[1],'no_output')
+        from main_model import retry_seconds
+        self.assertGreater(retry_seconds(self.provider),0)
         self.assertEqual(len(self.requests),1)
         self.assertFalse(any(action.startswith('send_') for action,_ in self.native_calls))
     async def test_scheduled_private_reply_passes_native_guard_only_with_exact_reservation(self):
@@ -195,7 +213,8 @@ class Activity(unittest.IsolatedAsyncioTestCase):
         before=self.st.db.execute('SELECT count(*) FROM pipeline_events').fetchone()[0]
         with patch.object(self.brain,'candidates',side_effect=AssertionError('scheduler must not project social history')),patch('companion_state.context',side_effect=AssertionError('scheduler must not repeat personality/memory')):
             view=await self.brain.handle('qq','snapshot',{})
-        self.assertEqual(set(view),{'pendingHandoffs','agreementStates','canceledHandoffs','foregroundFeedback','event','feedbackVersion','foregroundBusy','nextEventCheckSeconds','proactiveEnabled'})
+        self.assertEqual(view['modelRetrySeconds'],0)
+        self.assertEqual(set(view),{'modelRetrySeconds','pendingHandoffs','agreementStates','canceledHandoffs','foregroundFeedback','event','feedbackVersion','foregroundBusy','nextEventCheckSeconds','proactiveEnabled'})
         self.assertIs(view['proactiveEnabled'],True)
         self.assertIs(view['foregroundFeedback'],feedback)
         self.assertEqual(view['feedbackVersion'],123)

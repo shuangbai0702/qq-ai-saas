@@ -363,6 +363,19 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
             extra_body['max_completion_tokens' if completion_limit else 'max_tokens']=limit
 
     ProviderOpenAIOfficial._apply_provider_specific_request_overrides=request_overrides
+    # Keep AstrBot's ordinary tool runner and response settlement. Switch the
+    # HTTP read only after the one authorized journal candidate was prepared.
+    if hasattr(ProviderOpenAIOfficial,'_query'):
+        original_query=ProviderOpenAIOfficial._query
+        async def query(self,payloads,tools,**options):
+            from model_cache import main_attempt
+            from main_model import query as main_query
+            attempt=main_attempt(self)
+            if attempt is None:return await original_query(self,payloads,tools,**options)
+            event=current_message_event.get()
+            return await main_query(self,original_query,payloads,tools,options,attempt,lambda:delivery_current(event))
+        ProviderOpenAIOfficial._query=query
+
     chat=ProviderOpenAIOfficial.text_chat;stream=ProviderOpenAIOfficial.text_chat_stream
 
     async def writer_enter(st,event,foreground):

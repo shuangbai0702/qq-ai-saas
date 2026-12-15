@@ -1,5 +1,5 @@
 """Trusted auxiliary routes at the SDK boundary; offline, no paid calls."""
-import ast,asyncio,contextvars,inspect,json,sys,unittest
+import asyncio,contextvars,json,sys,unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch
@@ -84,29 +84,31 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_payload_boundary_and_final_custom_body_merge(self):
         # Execute the actual installed wrapper functions, isolating unrelated
         # Journal machinery by stopping at the original SDK preparation call.
-        source=Path(__file__).resolve().parents[1]/'adapters/astrbot/provider_wire_hooks.py'
-        tree=ast.parse(source.read_text(encoding='utf-8'))
-        functions={n.name:n for n in ast.walk(tree) if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef))}
+        from provider_wire_hooks import install_provider_hooks
+        received=[]
+        class Prepared(Exception):pass
+        class Provider:
+            async def _prepare_chat_payload(self,prompt,model=None):
+                received.append((prompt,model))
+                raise Prepared()
+            def _apply_provider_specific_request_overrides(self,payload,extra):
+                extra.update(self.provider_config['custom_extra_body'])
+            text_chat=text_chat_stream=_resolve_image_part=None
         cv=contextvars.ContextVar('route-event',default=event(lease()))
-        provider=NS(provider_config={'model':'main-model','custom_extra_body':{'model':'custom-main'}})
+        install_provider_hooks(Provider,cv,{},{},{},setting=lambda e:None,current=lambda e:True,
+                               delivery_current=lambda e:True,provider_for=lambda _:None,inject=None)
+        provider=Provider()
+        provider.provider_config={'model':'main-model','custom_extra_body':{'model':'custom-main'}}
         m.bind_system_contract(provider,object(),cv.get().get_extra('_hosted_lease'))
         self.addCleanup(m.unbind_system_contract,provider)
-        before=json.loads(json.dumps(provider.provider_config));received=[]
-        class Prepared(Exception):pass
-        async def prepare(self,prompt,model=None):received.append((prompt,model));raise Prepared()
-        def overrides(self,payload,extra):extra.update(self.provider_config['custom_extra_body'])
-        namespace={'inspect':inspect,'prepare':prepare,'current_message_event':cv,'provider_overrides':overrides,
-                   'delivery_current':lambda event:True,'stores':{},
-                   'autonomy':NS(decision_token_limit=contextvars.ContextVar('route-limit',default=None))}
-        module=ast.Module(body=[functions['prepare_chat_payload'],functions['decision_output_override']],type_ignores=[])
-        exec(compile(module,str(source),'exec'),namespace)
+        before=json.loads(json.dumps(provider.provider_config))
         for phase in (None,*PHASES,'summary'):
             with m.auxiliary_scope(provider,phase):
-                with self.assertRaises(Prepared):await namespace['prepare_chat_payload'](provider,'body','caller-main')
+                with self.assertRaises(Prepared):await provider._prepare_chat_payload('body','caller-main')
                 expected='aux-model' if phase in PHASES else 'caller-main'
                 self.assertEqual(received[-1],('body',expected))
                 payload={'model':expected};extra={}
-                namespace['decision_output_override'](provider,payload,extra)
+                provider._apply_provider_specific_request_overrides(payload,extra)
                 actual={**payload,**extra}
                 self.assertEqual(actual['model'],'aux-model' if phase in PHASES else 'custom-main')
                 token=m.begin_attempt(cv.get(),provider);rows=[]

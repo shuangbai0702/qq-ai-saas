@@ -5,6 +5,8 @@ import {once} from 'node:events';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import type {Sql} from '../../../packages/database/index.js';
+import {videoReasoningEffort} from '../../../packages/shared/model-catalog.js';
+import {VIDEO_COMPLETION_TIMEOUT_MS} from '../../../packages/shared/model-defaults.js';
 import {modelHttp,modelCredentialDestination} from '../../../packages/shared/model-http.js';
 import {decrypt} from '../../../packages/shared/security.js';
 import {platformModelId,platformModelPath,verifyPlatformModelCredential} from '../../../packages/shared/platform-model.js';
@@ -193,14 +195,19 @@ export function registerPlatformModel(app:FastifyInstance,db:Sql,key:Buffer,mode
    if(used>hold)app.log.error({reservation:id,used,hold},'platform-model provider exceeded reservation');
   };
   // An HTTP client leaving does not revoke the provider call. Keep reading for its usage receipt.
-  const signal=AbortSignal.timeout(110000);
+  const video=media&&req.headers['x-fishbot-model-purpose']==='video';
+  const signal=AbortSignal.timeout(video?VIDEO_COMPLETION_TIMEOUT_MS-5000:110000);
   try{
-   const send=async(baseUrl:string,credential:string,body:string)=>{
+   const send=async(baseUrl:string,credential:string,model:string)=>{
+    // Select after routing, including a fallback provider with different capabilities.
+    const effort=video?await videoReasoningEffort(baseUrl,credential,model,signal,transport):personal?.reasoningEffort;
+    const body=bodyFor(model,effort);
+    signal.throwIfAborted();
     if(id)await dispatchCredits(db,id,provider.id);
     return transport(baseUrl+'/chat/completions',{
     method:'POST',headers:{Authorization:'Bearer '+credential,'Content-Type':'application/json'},body,signal,
    })};
-   let upstream=await send(personal?.baseUrl??provider.base_url,personal?.credential??models.credential(provider),personal?bodyFor(personal.model,personal.reasoningEffort):initialBody);
+   let upstream=await send(personal?.baseUrl??provider.base_url,personal?.credential??models.credential(provider),personal?.model??provider.model);
    let rejected=personal?{quota:false,retry:false,rejected:false}:await rejection(upstream);
    const retryable=()=>!personal&&rejected.retry;
    for(let next=1;retryable()&&next<providers.length;next++){
@@ -209,13 +216,14 @@ export function registerPlatformModel(app:FastifyInstance,db:Sql,key:Buffer,mode
     app.log.info({reservation:id,providerId:provider.id},'platform-model rejected; using next priority');
     if(id)await rejectedCredits(db,id);
     provider=providers[next];
-    upstream=await send(provider.base_url,models.credential(provider),bodyFor(provider.model));
+    upstream=await send(provider.base_url,models.credential(provider),provider.model);
     rejected=await rejection(upstream);
    }
    if(!upstream.ok){
     if(!personal)await models.observe(provider,rejected.quota?'limited':'failed',upstream.status).catch(()=>{});
     await upstream.body?.cancel().catch(()=>{});
     if(id&&rejected.rejected){await receiptCredits(db,id,0);await settle(db,id,0);settled=true;}
+    if(video&&(upstream.status===408||upstream.status===504))return error(reply,504,'视频模型网关超时，用量尚未确认');
     if(rejected.quota)return error(reply,503,'平台模型供应商额度暂不可用');
     return error(reply,upstream.status===429?429:502,personal?'自备模型服务暂时无法完成请求':'平台模型服务暂时无法完成请求');
    }
@@ -237,6 +245,7 @@ export function registerPlatformModel(app:FastifyInstance,db:Sql,key:Buffer,mode
   }catch(cause){
    app.log.warn({reservation:id,providerId:personal?undefined:provider.id,error:cause instanceof Error?cause.name:'UnknownError'},'platform-model completion unconfirmed');
    if(!personal)await models.observe(provider,'unconfirmed').catch(()=>{});
+   if(video&&signal.aborted&&!reply.sent&&!reply.raw.destroyed)return error(reply,504,'视频模型等待超时，用量尚未确认');
    if(!reply.sent&&!reply.raw.destroyed)return error(reply,502,personal?'自备模型未完成请求，请检查个人接口配置或稍后重试':'平台模型未完成请求，本次用量暂无法确认');
   }finally{
    if(id&&!settled){

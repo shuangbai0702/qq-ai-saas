@@ -20,6 +20,13 @@ class DshBridge(unittest.IsolatedAsyncioTestCase):
         self.hold_eof=False;self.final_written=asyncio.Event()
         async def submit(request):
             payload=await request.json();self.payloads.append(payload);self.ready.set()
+            if payload['input']['goal']=='budget-denied':
+                response=web.StreamResponse(headers={'Content-Type':'application/x-ndjson'})
+                await response.prepare(request)
+                await response.write(b'{"type":"tool","operation":"model_budget","phase":"reserve","id":"budget","requestId":"request-1","inputTokens":1000,"outputTokens":1024}\n')
+                await self.release.wait()
+                await response.write(b'{"type":"final","text":"generic failure"}\n')
+                return response
             if payload.get('imageAnalysis'):
                 response=web.StreamResponse(headers={'Content-Type':'application/x-ndjson'})
                 await response.prepare(request)
@@ -68,6 +75,28 @@ class DshBridge(unittest.IsolatedAsyncioTestCase):
             self.file.write_text(json.dumps({**self.bridge,'revision':3,'token':'c'*64,'authorityHash':'2'*64}),encoding='utf8')
             self.assertFalse(dsh_tools.bridge_current(self.settings,self.bridge))
         finally:tool_action_id.reset(token)
+    async def test_budget_refusal_survives_the_generic_host_final(self):
+        from model_request_budget import ModelBudgetRejected
+        from native_internal import RunControl
+        from dsh_work import failure,error_code
+        async def reject(*args):
+            raise ModelBudgetRejected('reserve',409,{'error':'model_token_budget_exhausted','detail':'private'})
+        control=RunControl(8,16,1000000,90,lambda:True)
+        control.model_budget=reject
+        self.context.context.hosted_run_control=control
+        token=tool_action_id.set('budget-call')
+        try:
+            with patch('dsh_tools.parent_record',return_value={'authority':'autonomous','work_id':'work'}):
+                with self.assertRaises(ModelBudgetRejected) as denied:
+                    await self.tool().run(self.context,goal='budget-denied')
+        finally:tool_action_id.reset(token)
+        self.assertFalse(self.acks[0][1]['ok'])
+        result=failure(error_code(denied.exception))
+        self.assertEqual(result['execution'],'failed')
+        self.assertIn('执行预算',result['text'])
+        self.assertNotIn('private',str(result))
+        self.assertEqual(control.used_tokens,0)
+
     async def test_exact_work_and_final_only(self):
         tool=self.tool();self.assertEqual(tool.name,'dsh_delegate');self.assertEqual(set(tool.parameters['properties']),{'goal','background','constraints','continue_task'})
         token=tool_action_id.set('real-call')

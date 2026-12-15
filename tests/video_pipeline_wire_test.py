@@ -31,9 +31,15 @@ class VideoWire(Activity):
         async def model(request):
             body=await request.json()
             if request.path.startswith('/main/'):
+                self.assertNotIn('reasoning_effort',body)
                 main_requests.append(body)
-                return web.json_response({'id':'main-fixture','model':'fixture','usage':{'prompt_tokens':100,'completion_tokens':10},'choices':[{'index':0,'message':{'role':'assistant','content':'[NO_REPLY]'},'finish_reason':'stop'}]})
+                self.assertTrue(body['stream'])
+                frame={'id':'main-fixture','object':'chat.completion.chunk','created':1,'model':'fixture',
+                       'usage':{'prompt_tokens':100,'completion_tokens':10,'total_tokens':110},
+                       'choices':[{'index':0,'delta':{'role':'assistant','content':'[NO_REPLY]'},'finish_reason':'stop'}]}
+                return web.Response(text='data: '+json.dumps(frame)+'\n\ndata: [DONE]\n\n',content_type='text/event-stream')
             self.assertEqual(request.headers['Authorization'],'Bearer video-fixture-key');video_requests.append(body)
+            self.assertEqual(body.get('reasoning_effort'),'high')
             self.assertEqual(body['model'],'video-fixture');self.assertEqual(len(body['messages']),2)
             self.assertEqual(body.get('max_completion_tokens',body.get('max_tokens')),32768)
             self.assertIn('视频转成供主线阅读的精炼描述',body['messages'][0]['content'])
@@ -48,6 +54,11 @@ class VideoWire(Activity):
                     {'choices':[{'index':0,'delta':{},'finish_reason':'stop'}],'usage':{'prompt_tokens':100,'completion_tokens':20,'total_tokens':120}}]
             return web.Response(text=''.join('data: '+json.dumps(c)+'\n\n' for c in chunks)+'data: [DONE]\n\n',content_type='text/event-stream')
         app=web.Application(client_max_size=8*1024*1024);app.router.add_post('/autonomous/video_input',ipc)
+        async def models(request):
+            self.assertEqual(request.headers['Authorization'],'Bearer video-fixture-key')
+            return web.json_response({'data':[{'id':'fixture','reasoning_efforts':['low']},
+                                              {'id':'video-fixture','reasoning_efforts':['low','high']}]})
+        app.router.add_get('/v1/models',models)
         app.router.add_post('/v1/chat/completions',model);app.router.add_post('/main/v1/chat/completions',model)
         runner=web.AppRunner(app);await runner.setup();server=web.TCPSite(runner,'127.0.0.1',0);await server.start()
         port=server._server.sockets[0].getsockname()[1]

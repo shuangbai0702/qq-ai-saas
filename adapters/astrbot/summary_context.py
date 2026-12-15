@@ -70,6 +70,10 @@ def model_view(wire,scope):
     messages=copy.deepcopy([message for i,message in enumerate(wire) if i>=head or is_note(message)])
     images=[]
     for message in messages:
+        # Private provider reasoning is continuation metadata, never dialogue
+        # evidence. Strip it only on the compression copy, not the live wire.
+        if message.get('role')=='assistant':
+            message.pop('reasoning_content',None)
         if (o:=source(message)):
             message['event']=model_json([o['scope'],str(o['event_id'])]) if scope=='bot_shared' else str(o['event_id'])
         parts=message.get('content')
@@ -121,15 +125,19 @@ def cognition_view(wire,state,previous_products,core,commitments):
         elif message.get('role')=='user' and content.startswith(FOUNDATION_CURRENT+'\n'):
             data=expand(json.loads(content.split('\n',1)[1]))
             for summary in data.get('conversation_summaries',[]):
-                shown[summary.get('id')]=summary
-                claims.update((claim['id'],claim) for claim in summary.get('claims',[]) if 'id' in claim)
+                # Foundation summary_item and the persistent product use
+                # different names. Only compare fields actually in the wire.
+                prior={'text':summary.get('summary',summary.get('text')),
+                       'claims':summary.get('protected_claims',summary.get('claims',[]))}
+                if summary.get('id') is not None:shown[summary['id']]=prior
+                claims.update((claim['id'],claim) for claim in prior['claims'] if 'id' in claim)
             expressions.update(((row['source_scope'],row['expression']),row) for row in data.get('expression_hints',[]))
     products=copy.deepcopy(previous_products)
     for product in products:
         prior=shown.get(product['id'])
-        if prior and prior.get('text')==product.get('text'):
-            for field in ('text','claims'):
-                if field in prior and product.get(field)==prior[field]:product.pop(field,None)
+        if prior and prior['text'] is not None and prior['text']==product.get('text'):
+            product.pop('text')
+            if product.get('claims')==prior['claims']:product.pop('claims')
             product['in_context']=True
     for product in existing.get('products',{}).get('expression',[]):
         target=product['target'];prior=expressions.get((target['scope'],target['expression']))

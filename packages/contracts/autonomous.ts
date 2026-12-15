@@ -10,7 +10,7 @@ export const AutonomyConfigSchema=z.object({
   activityIntervalMinutes:z.number().int().min(5).max(1440).default(30),
   activityModelCalls:z.number().int().min(1).max(16).default(8),
   activityToolCalls:z.number().int().min(0).max(64).default(16),
-  activityTokenBudget:z.number().int().min(4000).max(2000000).default(500000),
+  activityTokenBudget:z.number().int().min(4000).max(2000000).default(1000000),
   activityExternalActions:z.number().int().min(0).max(4).default(1),
   fatigueEnabled:z.boolean().default(true),
   fatigueWindowMinutes:z.number().int().min(10).max(1440).default(60),
@@ -20,7 +20,7 @@ export const AutonomyConfigSchema=z.object({
   cycleModelCalls:z.number().int().min(2).max(64).default(24),
   cycleToolCalls:z.number().int().min(1).max(128).default(32),
   cycleExternalActions:z.number().int().min(0).max(4).describe('逻辑对外行动次数；同一聊天行动的1–4条投递共计一次，每条仍独立记录回执').default(2),
-  cycleTokenBudget:z.number().int().min(4000).max(2000000).default(500000),
+  cycleTokenBudget:z.number().int().min(4000).max(2000000).default(1000000),
   dailyTokenBudget:z.number().int().min(0).max(100000000).refine(v=>v===0||v>=4000,'每日上限为0表示不限制，否则至少4000').default(0),
   cycleSeconds:z.number().int().min(30).max(180).default(90),
   minSleepSeconds:z.number().int().min(60).max(86400).default(300),
@@ -69,5 +69,5 @@ export const AutonomousGoalAudienceSchema=z.object({
 }).strict();
 export type AutonomousGoalAudience=z.infer<typeof AutonomousGoalAudienceSchema>;
 export const AutonomousGoalUpdateSchema=z.object({goalId:z.string().uuid(),expectedRevision:z.number().int().positive(),
- changes:z.object({title:z.string().min(1).max(1000).optional(),reason:z.string().min(1).max(12000).optional(),successCondition:z.string().min(1).max(12000).optional(),nextIntention:z.string().max(12000).optional(),status:z.enum(['active','paused','completed','abandoned']).optional(),progress:z.string().max(12000).optional()}).strict().refine(v=>Object.keys(v).length>0,'需要实际修改字段'),
+ changes:z.object({reviewAfterSeconds:z.number().int().min(60).max(604800).optional(),title:z.string().min(1).max(1000).optional(),reason:z.string().min(1).max(12000).optional(),successCondition:z.string().min(1).max(12000).optional(),nextIntention:z.string().max(12000).optional(),status:z.enum(['active','paused','completed','abandoned']).optional(),progress:z.string().max(12000).optional()}).strict().refine(v=>Object.keys(v).length>0,'需要实际修改字段'),
 }).strict();

@@ -32,6 +32,11 @@ def admit(db,settings,parent,call_id,inputs,*,self_id,journal_scope,internal=Non
 
 def error_code(error):
     # Do not expose arbitrary provider bodies, arguments or credentials.
+    from model_request_budget import ModelBudgetRejected
+    from tool_outcome import WorkBudgetExceeded
+    if isinstance(error,ModelBudgetRejected):return error.code
+    if isinstance(error,WorkBudgetExceeded) and str(error) in ('request_token_budget','token_budget','model_call_budget','tool_call_budget'):
+        return str(error)
     if isinstance(error,ValueError) and str(error) in {
         'dsh_group_target_denied','dsh_group_tool_unavailable','dsh_group_work_mismatch',
         'dsh_group_scope_mismatch','dsh_group_arguments_invalid','dsh_task_lease_stale',
@@ -45,8 +50,11 @@ def error_code(error):
 def failure(code):
     # This is a computation outcome, not a claim about an external operation.
     # QQ/Bilibili dispatch receipts remain with their original executor.
+    if code in ('model_budget_exhausted','model_token_budget_exhausted','model_daily_budget_exhausted','request_token_budget','token_budget','model_call_budget','tool_call_budget'):
+        detail='委托达到'+('当日' if code=='model_daily_budget_exhausted' else '本次')+'执行预算，未取得完整结论。沿用已有依据，仅在必要时缩小范围补查。'
+    else:detail='委托未能完整结束（'+code+'）。'
     return {'execution':'failed','receipt':{'status':'not_applicable'},'error':{'code':code,'retry':'never'},
-            'text':'委托未能完整结束（'+code+'）；已确认操作以原回执为准，未确认操作不能认定未执行，也不会自动重放。'}
+            'text':detail+'已确认操作以原回执为准，未确认操作不能认定未执行，也不会自动重放。'}
 
 
 def finish(db,id,owner,result):

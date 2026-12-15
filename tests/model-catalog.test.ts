@@ -1,6 +1,7 @@
 import {permitModelFixture} from './helpers/model-fixture.js';
 import test from 'node:test';import assert from 'node:assert/strict';import http from 'node:http';import {mkdtemp} from 'node:fs/promises';import path from 'node:path';
-import {discoverModels} from '../packages/shared/model-catalog.js';import {createApp} from '../apps/control-api/src/app.js';import {issueTestInvite} from './helpers/invitations.js';
+import {defaultReasoningEffort} from '../packages/shared/model-catalog-options.js';
+import {discoverModels,videoReasoningEffort} from '../packages/shared/model-catalog.js';import {createApp} from '../apps/control-api/src/app.js';import {issueTestInvite} from './helpers/invitations.js';
 import {defaultConfig} from '../packages/contracts/index.js';
 test('model discovery makes only a bounded models GET, filters duplicates and never returns credentials',async()=>{
  const key='synthetic-catalog-private-key';const seen:any[]=[];const server=http.createServer((req,res)=>{seen.push({url:req.url,auth:req.headers.authorization,method:req.method});res.setHeader('Content-Type','application/json');res.end(JSON.stringify({data:[{id:'gpt-5.6-luna'},{id:'gpt-5.6-luna'},{id:key},{id:'another-model'},{id:''},{}],secret:key}))});await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));permitModelFixture(server);
@@ -42,4 +43,23 @@ test('reasoning metadata exposes only declared supported values and never guesse
   {id:'gpt-reasoning-max-no-declaration'},
  ]}))});await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));permitModelFixture(server);
  try{const result=await discoverModels(`http://127.0.0.1:${(server.address()as any).port}/v1`,key);assert.deepEqual(result.models,[{id:'declared',reasoningEfforts:['low','medium','high'],reasoningSupported:true},{id:'nested',reasoningEfforts:['medium','max'],reasoningSupported:true},{id:'unsupported',reasoningSupported:false},{id:'boolean-only',reasoningSupported:true},{id:'gpt-reasoning-max-no-declaration'}]);assert.equal(result.capabilitiesVerified,false);assert.ok(!JSON.stringify(result).includes(key))}finally{await new Promise<void>(r=>server.close(()=>r()))}
+});
+
+test('video selects only declared efforts for the resolved model and credential',async()=>{
+ const order=['medium','high','xhigh','low','max'];
+ for(let i=0;i<order.length;i++)assert.equal(defaultReasoningEffort({reasoningEfforts:order.slice(i).reverse()},'video'),order[i]);
+ assert.equal(defaultReasoningEffort({reasoningSupported:true},'video'),undefined);
+ const signal=new AbortController().signal,base='https://fixture.invalid/custom/v1';
+ let calls=0;
+ const transport=async(url:string|URL,init?:RequestInit)=>{
+  calls++;assert.equal(url,base+'/models');assert.equal(init?.body,undefined);
+  const declared=new Headers(init?.headers).get('Authorization')==='Bearer credential-A';
+  return Response.json({data:[{id:'other',reasoning_efforts:['medium']},{id:'deepseek-flash',reasoning_efforts:declared?['low','xhigh']:[]}]});
+ };
+ for(const key of ['credential-A','credential-A','credential-B']){
+  assert.equal(await videoReasoningEffort(base,key,'deepseek-flash',signal,transport),key==='credential-A'?'xhigh':undefined);
+ }
+ assert.equal(await videoReasoningEffort('https://api.deepseek.com/v1','credential-A','deepseek-flash',signal,transport),'medium');
+ await assert.rejects(videoReasoningEffort(base,'credential-A','deepseek-flash',AbortSignal.abort(),transport));
+ assert.equal(calls,2);
 });

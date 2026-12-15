@@ -27,7 +27,8 @@ class Planner:
         if quiet(cfg,now) or self.task and not self.task.done():return
         if b.get('dailyProactiveLimit',10)<=0 or b.get('hourlyInterjectionLimit',20)<=0:return
         owner=autonomy.owner_check_candidate(self.db,cfg,now)
-        if owner and not autonomy.auth_paused(lease,'owner_contact'):
+        from main_model import retry_seconds
+        if owner and not retry_seconds(provider) and not autonomy.auth_paused(lease,'owner_contact'):
             self.start_owner(cfg,provider,current,event_var,metrics,owner,now,lease=lease)
             return
         # Genuine autonomous activation is owned by the main AI runtime.
@@ -44,6 +45,9 @@ class Planner:
             with auxiliary_scope(provider,'owner_contact',None,scope):
                 token=event_var.set(None);limit_token=autonomy.decision_token_limit.set(autonomy.OWNER_DECISION_OUTPUT_TOKENS)
                 started=time.monotonic()
+                from main_model import availability,service_failure
+                state_model=availability(provider) if cfg.get('auxiliaryModel') in (None,'',cfg.get('model')) else None
+                ticket=state_model.begin() if state_model else None
                 def result_record(status):
                     if self.closed or not current():return
                     self.db.execute('UPDATE autonomy_owner_checks SET status=?,elapsed_ms=? WHERE owner=? AND checked=?',(status,round((time.monotonic()-started)*1000),owner,now));self.db.commit()
@@ -94,6 +98,8 @@ class Planner:
                 except asyncio.CancelledError:raise
                 except Exception as error:
                     discarded(type(error).__name__)
+                    if self.closed or not current():return
+                    if state_model and service_failure(error):state_model.settle(ticket,False)
                     if autonomy.failure_class(error)=='auth':autonomy.note_auth_failure(lease,'owner_contact')
                     if not self.closed and current():
                         metrics['ownerDecisionFailures']=metrics.get('ownerDecisionFailures',0)+1

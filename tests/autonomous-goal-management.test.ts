@@ -1,4 +1,7 @@
+import {scheduleCompletion} from '../packages/database/autonomy-wakes.js';
 import test from 'node:test';
+import Fastify from 'fastify';
+import {registerAutonomousGoals} from '../apps/control-api/src/autonomous-goals.js';
 import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';
 import path from 'node:path';
@@ -76,7 +79,8 @@ for(const {terminal,accepted} of [{terminal:'finished',accepted:true},{terminal:
  await db.query("INSERT INTO autonomy_cycles(id,bot_id,tenant_id,epoch,generation,config_revision,owner,state,budget,decision,finished_at) VALUES($1,'bot','tenant',2,1,1,'old','completed','{}','{\"reason\":\"autonomous_moment\"}',now())",[cycleId]);
  await seed({state:terminal==='finished'?'completed':terminal,request:{completion:{state:'pending'}},result:terminal==='finished'?{execution:'completed',receipt:{status:'not_applicable'},data:{analysis:'real result'}}:{execution:terminal==='canceled'?'canceled':'failed',receipt:{status:terminal==='unknown'?'unknown':'rejected'}}});
  await db.query("UPDATE autonomy_cycles SET generation=(SELECT generation FROM bots WHERE id='bot') WHERE id=$1",[cycleId]);
- await db.query("DELETE FROM autonomy_wakes WHERE bot_id='bot'");await repo.wake('tenant','bot',2,'tool-completed');
+ await db.query("DELETE FROM autonomy_wakes WHERE bot_id='bot'");
+ const scan=()=>scheduleCompletion(db,{tenantId:'tenant',botId:'bot',epoch:2,jobId:effectId});await scan();
  let calls=0;
  const coordinator=new AutonomyCoordinator(db,async(_bot,operation,body:any)=>{
   if(operation==='tool')return native.transport(_bot,operation,body);
@@ -91,7 +95,7 @@ for(const {terminal,accepted} of [{terminal:'finished',accepted:true},{terminal:
  assert.equal((await native.repo.get('tenant','bot',effectId)).completion_state,accepted===true?'done':accepted===false?'pending':'unknown');
  assert.equal((await db.query('SELECT state FROM autonomy_cycles WHERE id=$1',[cycleId]))[0].state,'completed','original cycle is not dispatched again');
  if(accepted===true)await repo.wake('tenant','bot',2,'tool-completed');
- if(accepted===false){const wakes=await db.query("SELECT scope,due_at>now() AS delayed FROM autonomy_wakes WHERE bot_id='bot' AND reason='tool-completed'");assert.deepEqual(wakes,[{scope:effectId,delayed:true}]);}
+ if(accepted===false){await scan();const wakes=await db.query("SELECT scope,due_at>now() AS delayed FROM autonomy_wakes WHERE bot_id='bot' AND reason='tool-completed'");assert.deepEqual(wakes,[{scope:effectId,delayed:true}]);}
  // Advance past the existing receipt sampling interval without sleeping.
  const realNow=Date.now,clock=accepted===undefined?t.mock.method(Date,'now',()=>realNow()+31000):undefined;
  await coordinator.tick();await coordinator.active?.task;assert.equal(calls,1);
@@ -143,7 +147,7 @@ for(const entry of ['activity','handoff','continuation'])test(entry+' permit pre
   await db.query("INSERT INTO autonomy_cycles(id,bot_id,tenant_id,epoch,generation,config_revision,owner,state,budget,decision,finished_at) VALUES($1,'bot','tenant',2,$2,$3,'old','completed','{}','{\"reason\":\"autonomous_moment\"}',now())",[cycleId,bot.generation,bot.revision]);
   await seed({state:'completed',request:{completion:{state:'pending'}},result:{execution:'completed'}});
  }
- await repo.wake('tenant','bot',2,entry==='activity'?'activity':entry==='handoff'?'handoff-due':'tool-completed');
+ await repo.wake('tenant','bot',2,entry==='activity'?'activity':entry==='handoff'?'handoff-due':'tool-completed',0,entry==='handoff'?goalId:'');
  let calls=0,fail=true;
  const coordinator=new AutonomyCoordinator(db,async(_b,op,body:any)=>{if(op==='tool')return native.transport(_b,op,body);if(op==='policy'){if(body.actionId&&fail)throw Error('injected permit transport failure');return{}}if(op==='snapshot')return{};assert.equal(op,'execute','preparation failure must not cancel or query a runtime never dispatched');calls++;return{status:'completed',continuationAccepted:true,summary:'real model result',effects:[],unfinished:[],evidence:[],usage:{tokens:10,modelCalls:1,toolCalls:0}}});t.after(()=>coordinator.stop());
  for(let i=0;i<(entry==='handoff'?5:1);i++){
@@ -179,4 +183,38 @@ test('legitimate main activity may update visible user goals while isolated rese
  assert.equal((await repo.updateGoal(bot,audience,update)).status,'rejected');
  await db.query("UPDATE autonomy_cycles SET decision='{\"reason\":\"autonomous_moment\"}' WHERE id=$1",[cycleId]);
  const changed=await repo.updateGoal(bot,audience,update);assert.equal(changed.status,'updated');assert.equal(changed.goal.source.owner,true);assert.equal(changed.goal.source.originalGoal.successCondition,'original constraints');
+});
+
+test('progress preserves a scheduled review, explicit CAS replaces it and only the affected timer retires',async t=>{
+ const {db,repo,bot}=await fixture(t);
+ const app=Fastify();registerAutonomousGoals(app,db,async()=>bot);t.after(()=>app.close());
+ const trusted={scope:'private:12345678',senderId:'12345678'};
+ const update=async(expectedRevision:number,changes:Record<string,unknown>)=>{
+  const response=await app.inject({method:'POST',url:'/internal/v1/bots/bot/autonomous-goals/update',payload:{trusted,update:{goalId,expectedRevision,changes}}});
+  assert.equal(response.statusCode,200,response.body);return response.json();
+ };
+ await repo.rearmHandoffs('tenant','bot',2);
+ const due=async()=>(await repo.readGoals(bot,trusted)).goals[0]?.nextReviewAt;
+ const first=await due();assert.ok(first>Date.now()+500000);
+ assert.deepEqual(await update(1,{progress:'checked'}),{status:'updated',goalId,goalStatus:'active',revision:2});
+ assert.equal(await due(),first);
+ assert.equal((await update(2,{reviewAfterSeconds:100})).reason,'review_interval_out_of_range');
+ const later=await update(2,{reviewAfterSeconds:7200});
+ assert.ok(later.nextReviewAt>Date.now()+7100000);
+ assert.equal((await update(2,{reviewAfterSeconds:300})).status,'conflict');
+ await repo.rearmHandoffs('tenant','bot',2);
+ assert.equal(await due(),later.nextReviewAt);
+ await repo.configure('tenant','bot',2,{mode:'active'});
+ assert.equal(await due(),later.nextReviewAt);
+ const sooner=await update(3,{reviewAfterSeconds:300});
+ assert.equal(sooner.nextReviewAt,first,'a review never precedes the original commitment');
+ await repo.wake('tenant','bot',3,'operator-wake',100,'manual');
+ assert.equal((await update(4,{status:'paused'})).status,'updated');
+ assert.equal(await due(),null);
+ assert.equal((await db.query("SELECT scope FROM autonomy_wakes WHERE scope='manual'")).length,1);
+ const [settings]=await repo.policies();
+ await repo.scheduleActivity(settings,7200);
+ await repo.controlGoal('tenant','bot','actor',{id:goalId,expectedEpoch:3,expectedRevision:5,operation:'abandon'});
+ const [rest]=await db.query("SELECT epoch,extract(epoch FROM due_at-now()) AS remaining FROM autonomy_wakes WHERE reason='activity'");
+ assert.equal(rest.epoch,4);assert.ok(Number(rest.remaining)>7100);
 });

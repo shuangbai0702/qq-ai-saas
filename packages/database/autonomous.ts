@@ -1,3 +1,4 @@
+import {refreshNextWake,scheduleWake} from './autonomy-wakes.js';
 import {BilibiliTools} from './bilibili-tools.js';
 import type {RuntimeCall} from '../shared/runtime-client.js';
 import {externalCount,biliWorkEffects} from './external-action-budget.js';
@@ -12,6 +13,13 @@ const daySql="to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD')";
 // Match the existing 90-second health lifetime at every durable work boundary.
 // A missing timestamp or a far-future report is not evidence of an online QQ.
 const onlineSql=runtimeOnlineSql();
+// Keep due_at authoritative. Provider recovery can immediately admit a due
+// wake. An accepted handoff gets its first attempt even during an outage.
+const waitsForModel=`(w.reason='activity' OR (w.reason='handoff-due' AND
+ (w.scope='' OR EXISTS (SELECT 1 FROM autonomy_cycles prior
+  WHERE prior.bot_id=w.bot_id AND prior.tenant_id=w.tenant_id AND prior.started_at>=w.created_at
+    AND prior.budget->>'activationWake'=w.dedupe_key AND prior.finished_at IS NOT NULL
+    AND jsonb_typeof(prior.usage->'modelCalls')='number' AND prior.usage->'modelCalls'>'0'::jsonb))))`;
 export class AutonomyConflict extends Error {}
 /** No chat, tool bodies or model prose: those belong to the main Journal. */
 export function observationMetadata(value:any){
@@ -43,14 +51,18 @@ export class AutonomyRepository {
   const audience=await this.goalAudience(bot,value,tx);
   // Goal cognition has one owner. Execution recovery and effect receipts keep
   // their existing lifecycle; reading goals must not replay those histories.
-  const current=await tx.query("SELECT g.* FROM autonomy_goals g WHERE g.bot_id=$1 AND g.tenant_id=$2 AND g.status NOT IN ('completed','abandoned','canceled') ORDER BY g.created_at,g.id",[bot.id,bot.tenant_id]);
+  const current=await tx.query(`SELECT g.*,ceil(extract(epoch FROM w.due_at)*1000)::float8 AS "nextReviewAt"
+   FROM autonomy_goals g LEFT JOIN autonomy_wakes w ON w.bot_id=g.bot_id AND w.tenant_id=g.tenant_id
+    AND w.dedupe_key='handoff-due:'||g.id AND g.status='active'
+   WHERE g.bot_id=$1 AND g.tenant_id=$2 AND g.status NOT IN ('completed','abandoned','canceled')
+   ORDER BY g.created_at,g.id`,[bot.id,bot.tenant_id]);
   return{goals:current.filter(g=>this.goalVisible(g,audience)),complete:true};
  }
  async updateGoal(bot:any,value:unknown,change:unknown){
   const update=AutonomousGoalUpdateSchema.parse(change);
   return this.db.transaction(async tx=>{
    // Same lock order as handoff/configure; all permission and CAS checks use fresh rows.
-   const [settings]=await tx.query('SELECT bot_id,epoch FROM autonomy_settings WHERE bot_id=$1 AND tenant_id=$2 FOR UPDATE',[bot.id,bot.tenant_id]);
+   const [settings]=await tx.query('SELECT bot_id,epoch,config FROM autonomy_settings WHERE bot_id=$1 AND tenant_id=$2 FOR UPDATE',[bot.id,bot.tenant_id]);
    const audience=await this.goalAudience(bot,value,tx);
    const [goal]=await tx.query('SELECT * FROM autonomy_goals WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 FOR UPDATE',[update.goalId,bot.id,bot.tenant_id]);
    if(!goal||!this.goalVisible(goal,audience))return{status:'rejected',reason:'goal_not_authorized'};
@@ -58,6 +70,15 @@ export class AutonomyRepository {
    if(goal.revision!==update.expectedRevision)return{status:'conflict',reason:'goal_revision_changed',goal};
    if(['completed','abandoned','canceled'].includes(goal.status))return{status:'rejected',reason:'goal_terminal',goal};
    if(update.changes.status&&['paused_user','paused_mode'].includes(goal.status))return{status:'rejected',reason:'goal_control_pause_requires_existing_control',goal};
+   const delay=update.changes.reviewAfterSeconds;
+   if(delay!==undefined){
+    if(!settings)return{status:'rejected',reason:'active_handoff_required'};
+    const config=AutonomyConfigSchema.parse(settings.config);
+    if(config.mode!=='active'||(update.changes.status??goal.status)!=='active'||goal.source?.handoffId!==goal.id)
+     return{status:'rejected',reason:'active_handoff_required'};
+    if(delay<config.minSleepSeconds||delay>config.maxSleepSeconds)
+     return{status:'rejected',reason:'review_interval_out_of_range',minimum:config.minSleepSeconds,maximum:config.maxSleepSeconds};
+   }
    // Goal is the model's current intent, not a second execution ledger.
    // Closing a Goal never deletes or confirms the original Work/receipts.
    const originalGoal=goal.source?.originalGoal||{title:goal.title,reason:goal.reason,successCondition:goal.success_condition,source:goal.source};
@@ -66,8 +87,15 @@ export class AutonomyRepository {
    if(!updated)return{status:'conflict',reason:'goal_revision_changed'};
    await tx.query('UPDATE autonomy_settings SET goal_revision=goal_revision+1 WHERE bot_id=$1 AND tenant_id=$2',[bot.id,bot.tenant_id]);
    await tx.query("INSERT INTO audit_events(tenant_id,event,bot_id,detail) VALUES($1,'autonomous.goal.updated',$2,$3)",[bot.tenant_id,bot.id,JSON.stringify({goalId:goal.id,previousRevision:goal.revision,revision:updated.revision,fields:Object.keys(update.changes),scope:audience.scope,senderId:audience.senderId,workId:audience.action?.id})]);
-   if(settings&&updated.status==='active'&&updated.source?.handoffId)await this.wake(bot.tenant_id,bot.id,settings.epoch,'handoff-due',Math.max(0,(Number(updated.source.notBefore||0)-Date.now())/1000),updated.id,tx);
-   return{status:'updated',goal:updated,meaning:'目标状态只表示认知目标结算；原Work、未知投递及未消费工具结果独立保留，不代表外部操作成功。'};
+   // A progress edit is not a new trigger. Only an explicit review or
+   // resumption may replace a live schedule, never the original commitment.
+   let nextReviewAt:number|undefined;
+   if(settings&&updated.source?.handoffId===updated.id){
+    if(updated.status!=='active')await this.dropGoalWake(tx,bot.tenant_id,bot.id,updated.id);
+    else if(delay!==undefined||goal.status!=='active')
+     nextReviewAt=await this.scheduleGoal(tx,bot.tenant_id,bot.id,settings.epoch,updated,delay);
+   }
+   return{status:'updated',goal:updated,nextReviewAt};
   });
  }
  async controlGoal(tenantId:string,botId:string,actorId:string,body:{id:string;expectedEpoch:number;expectedRevision:number;operation:'pause'|'resume'|'abandon'}){
@@ -86,7 +114,7 @@ export class AutonomyRepository {
    if(!rows.length)throw new AutonomyConflict('目标已更新，请刷新');
    const nextState=s.config.mode==='active'?'ready':'disabled';
    await tx.query('UPDATE autonomy_settings SET epoch=epoch+1,goal_revision=goal_revision+1,state=$3,next_wake_at=CASE WHEN $3=\'disabled\' THEN NULL ELSE next_wake_at END,lease_owner=NULL,lease_until=NULL,updated_at=now() WHERE bot_id=$1 AND tenant_id=$2',[botId,tenantId,nextState]);
-   await tx.query('DELETE FROM autonomy_wakes WHERE bot_id=$1 AND tenant_id=$2',[botId,tenantId]);
+   await this.resetWakes(tx,tenantId,botId,s.epoch+1,s.config,'goal');
    await tx.query("INSERT INTO audit_events(tenant_id,event,bot_id,detail) VALUES($1,'autonomous.goal.controlled',$2,$3)",[tenantId,botId,JSON.stringify({actorId,goalId:body.id,operation:body.operation,previousStatus:existing.status,status,previousRevision:existing.revision,revision:rows[0].revision})]);
    if(s.config.mode==='active'){
     await this.rearmHandoffs(tenantId,botId,s.epoch+1,tx);
@@ -122,7 +150,7 @@ export class AutonomyRepository {
    if(s.epoch!==expectedEpoch)throw new AutonomyConflict('自主配置已更新，请刷新');
    const epoch=s.epoch+1;
    await tx.query("UPDATE autonomy_settings SET epoch=$3,config=$4,state=$5,lease_owner=NULL,lease_until=NULL,next_wake_at=NULL,last_error=NULL,updated_at=now() WHERE bot_id=$1 AND tenant_id=$2",[botId,tenantId,epoch,JSON.stringify(config),config.mode==='active'?'ready':'disabled']);
-   await tx.query('DELETE FROM autonomy_wakes WHERE bot_id=$1 AND tenant_id=$2',[botId,tenantId]);
+   await this.resetWakes(tx,tenantId,botId,epoch,config,'settings');
    await tx.query("UPDATE autonomy_goals SET status=$3,revision=revision+1,updated_at=now() WHERE bot_id=$1 AND tenant_id=$2 AND status=$4",[botId,tenantId,config.mode==='active'?'active':'paused_mode',config.mode==='active'?'paused_mode':'active']);
    if(config.mode==='active'){
     await this.rearmHandoffs(tenantId,botId,epoch,tx);
@@ -132,15 +160,36 @@ export class AutonomyRepository {
    return{epoch,config,state:config.mode==='active'?'ready':'disabled',pendingRuntime:true};
   });
  }
- async wake(tenantId:string,botId:string,epoch:number,reason:string,seconds=0,scope='',tx=this.db){
-  // One row per source/scope merges events instead of retaining message text.
-  const dedupe=reason+':'+scope;
-  await tx.query("INSERT INTO autonomy_wakes(bot_id,tenant_id,dedupe_key,epoch,due_at,reason,scope) SELECT bot_id,tenant_id,$4,epoch,now()+($5*interval '1 second'),$6,$7 FROM autonomy_settings WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND config->>'mode'='active' AND NOT EXISTS(SELECT 1 FROM autonomy_cycles c WHERE $6='operator-wake' AND c.bot_id=$1 AND c.tenant_id=$2 AND c.epoch=$3 AND c.decision->>'activationWakeConsumed'=$4) ON CONFLICT(bot_id,dedupe_key) DO UPDATE SET epoch=excluded.epoch,due_at=LEAST(autonomy_wakes.due_at,excluded.due_at),reason=excluded.reason",[botId,tenantId,epoch,dedupe,Math.max(0,seconds),reason,scope]);
-  await tx.query('UPDATE autonomy_settings SET next_wake_at=(SELECT min(due_at) FROM autonomy_wakes WHERE bot_id=$1),updated_at=now() WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3',[botId,tenantId,epoch]);
+ async wake(tenantId:string,botId:string,epoch:number,reason:string,seconds=0,scope='',tx?:Sql){
+  const request={tenantId,botId,epoch,reason,seconds,scope};
+  return tx?scheduleWake(tx,request):this.db.transaction(t=>scheduleWake(t,request));
  }
- async rearmHandoffs(tenantId:string,botId:string,epoch:number,tx=this.db){
-  const goals=await tx.query("SELECT id,source FROM autonomy_goals g WHERE bot_id=$1 AND tenant_id=$2 AND status='active' AND source->>'handoffId'=id::text",[botId,tenantId]);
-  for(const goal of goals)await this.wake(tenantId,botId,epoch,'handoff-due',Math.max(0,(Number(goal.source?.notBefore||0)-Date.now())/1000),goal.id,tx);
+ private async dropGoalWake(tx:Sql,tenant:string,bot:string,id:string){
+  await tx.query("DELETE FROM autonomy_wakes WHERE bot_id=$1 AND tenant_id=$2 AND reason='handoff-due' AND scope=$3",[bot,tenant,id]);
+  await refreshNextWake(tx,tenant,bot);
+ }
+ private async resetWakes(tx:Sql,tenant:string,bot:string,epoch:number,config:typeof defaultAutonomyConfig,change:'goal'|'settings'){
+  // Carry only live timers. Editing one Goal cannot reset the model's
+  // independent rest choice. Changing activity settings starts a new cadence.
+  if(config.mode==='active')await tx.query(`UPDATE autonomy_wakes w SET epoch=$3
+   WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3-1 AND (
+    ($4 AND reason='activity') OR (reason='handoff-due' AND EXISTS(SELECT 1 FROM autonomy_goals g
+     WHERE g.bot_id=w.bot_id AND g.tenant_id=w.tenant_id AND g.id=w.scope AND g.status='active' AND g.source->>'handoffId'=g.id)))`,
+   [bot,tenant,epoch,change==='goal'&&config.activityEnabled]);
+  await tx.query('DELETE FROM autonomy_wakes WHERE bot_id=$1 AND tenant_id=$2 AND epoch<>$3',[bot,tenant,epoch]);
+ }
+ private async scheduleGoal(tx:Sql,tenant:string,bot:string,epoch:number,goal:{id:string;source:{notBefore?:number}},delay?:number){
+  const due=await scheduleWake(tx,{tenantId:tenant,botId:bot,epoch,reason:'handoff-due',scope:goal.id,
+   notBefore:Number(goal.source.notBefore)||0,seconds:delay,replace:delay!==undefined});
+  if(due===undefined)throw new AutonomyConflict('goal_schedule_changed');
+  return due;
+ }
+ async rearmHandoffs(tenantId:string,botId:string,epoch:number,tx?:Sql):Promise<void>{
+  if(!tx)return this.db.transaction(t=>this.rearmHandoffs(tenantId,botId,epoch,t));
+  const [current]=await tx.query("SELECT epoch FROM autonomy_settings WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND config->>'mode'='active' FOR UPDATE",[botId,tenantId,epoch]);
+  if(!current)return;
+  const goals=await tx.query("SELECT id,source FROM autonomy_goals WHERE bot_id=$1 AND tenant_id=$2 AND status='active' AND source->>'handoffId'=id",[botId,tenantId]);
+  for(const goal of goals)await this.scheduleGoal(tx,tenantId,botId,epoch,goal);
  }
  async policies(){return this.db.query("SELECT s.*,b.generation,b.revision,b.desired_state,b.health,b.runtime_mode,b.group_id FROM autonomy_settings s JOIN bots b ON b.id=s.bot_id AND b.tenant_id=s.tenant_id WHERE b.deleted_at IS NULL AND (s.config->>'mode'='active' OR s.runtime_epoch<>s.epoch OR EXISTS(SELECT 1 FROM autonomy_cycles c WHERE c.bot_id=s.bot_id AND c.tenant_id=s.tenant_id AND (c.work_expires_at IS NOT NULL AND (c.reason='lease_expired' OR c.decision->>'receiptPending'='true')))) ORDER BY s.bot_id")}
  async acceptHandoff(bot:any,value:unknown){
@@ -176,7 +225,7 @@ export class AutonomyRepository {
    await tx.query("INSERT INTO autonomy_goals(id,bot_id,tenant_id,origin,status,title,reason,progress,success_condition,source) VALUES($1,$2,$3,$4,'active',$5,$6,'',$7,$8)",[r.id,r.botId,r.tenantId,r.origin==='model'?'model':owner?'owner_request':'contact_request',r.objective.slice(0,160),'内层通过授权工具登记，由现有任务账本到期执行',r.objective,JSON.stringify(source)]);
    await tx.query('UPDATE autonomy_settings SET goal_revision=goal_revision+1,updated_at=now() WHERE bot_id=$1 AND tenant_id=$2',[r.botId,r.tenantId]);
    await this.wake(r.tenantId,r.botId,r.epoch,'handoff-received',0,'',tx);
-   await this.wake(r.tenantId,r.botId,r.epoch,'handoff-due',Math.max(0,(notBefore-Date.now())/1000),r.id,tx);
+   await this.scheduleGoal(tx,r.tenantId,r.botId,r.epoch,{id:r.id,source});
    return{status:'accepted',goalId:r.id,notBefore};
   });
  }
@@ -189,12 +238,26 @@ export class AutonomyRepository {
    await tx.query("UPDATE autonomy_settings SET last_event_at=$4,observation=$5::jsonb||jsonb_build_object('latestFeedback',observation->'latestFeedback') WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND (last_event_at IS NULL OR last_event_at<$4)",[bot.bot_id,bot.tenant_id,bot.epoch,new Date(at),JSON.stringify(observation)]);
   });
  }
+ private async invalidateHandoff(bot:any,id:string,match:{agreementId:string}|{scope:string;senderId:string;eventId:string}){
+  await this.db.transaction(async tx=>{
+   const [current]=await tx.query('SELECT epoch FROM autonomy_settings WHERE bot_id=$1 AND tenant_id=$2 FOR UPDATE',[bot.bot_id,bot.tenant_id]);
+   if(!current||bot.epoch!==undefined&&bot.epoch!==current.epoch)return;
+   const binding='agreementId' in match?{agreement:{id:match.agreementId}}:{scope:match.scope,senderId:match.senderId,eventId:match.eventId};
+   const changed=await tx.query(`UPDATE autonomy_goals SET status='abandoned',revision=revision+1,updated_at=now()
+    WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 AND status IN ('active','paused_mode','paused','paused_user')
+    AND source->>'handoffId'=$1 AND source @> $4::jsonb RETURNING id`,[id,bot.bot_id,bot.tenant_id,JSON.stringify(binding)]);
+   if(changed.length){
+    await tx.query('UPDATE autonomy_settings SET goal_revision=goal_revision+1 WHERE bot_id=$1 AND tenant_id=$2',[bot.bot_id,bot.tenant_id]);
+    await this.dropGoalWake(tx,bot.tenant_id,bot.bot_id,id);
+   }
+  });
+ }
  async reconcileCancellations(bot:any,requests:any[]){
   for(const r of requests.slice(0,128)){
    if(typeof r?.id!=='string'||r.botId!==bot.bot_id||r.tenantId!==bot.tenant_id||typeof r.scope!=='string'||typeof r.senderId!=='string'||typeof r.eventId!=='string')continue;
    // Authenticated worker projection, bound to the original request source.
    // Do not alter action results or erase unknown external-effect evidence.
-   await this.db.query("UPDATE autonomy_goals SET status='abandoned',revision=revision+1,updated_at=now() WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 AND status IN ('active','paused_mode') AND source->>'handoffId'=$1 AND source->>'scope'=$4 AND source->>'senderId'=$5 AND source->>'eventId'=$6",[r.id,bot.bot_id,bot.tenant_id,r.scope,r.senderId,r.eventId]);
+   await this.invalidateHandoff(bot,r.id,{scope:r.scope,senderId:r.senderId,eventId:r.eventId});
   }
  }
  async reconcileAgreements(bot:any,states:any[]){
@@ -204,7 +267,7 @@ export class AutonomyRepository {
    // business completion from a state projection alone.
    if(state.status==='accepted'&&state.revision===state.taskRevision)continue;
    if(state.status==='fulfilled')continue;
-   await this.db.query("UPDATE autonomy_goals SET status='abandoned',revision=revision+1,updated_at=now() WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 AND status IN ('active','paused_mode') AND source->'agreement'->>'id'=$4 AND source->>'handoffId'=$1",[state.handoffId,bot.bot_id,bot.tenant_id,state.id]);
+   await this.invalidateHandoff(bot,state.handoffId,{agreementId:state.id});
   }
   // Query only this member's open bound slots, never a growing Goal history.
   // These are terminal evidence for later semantic review, not fulfillment.
@@ -235,9 +298,9 @@ export class AutonomyRepository {
    for(const s of resumed)await this.wake(s.tenant_id,s.bot_id,s.epoch,'online-resumed',0,'',tx);
   });
  }
- async claim(owner:string){
+ async claim(owner:string,cooling:string[]=[]){
   return this.db.transaction(async tx=>{
-   const [s]=await tx.query(`SELECT s.*,b.generation,b.revision,b.runtime_mode FROM autonomy_settings s JOIN bots b ON b.id=s.bot_id AND b.tenant_id=s.tenant_id JOIN (SELECT member.tenant_id,max((SELECT c.started_at FROM autonomy_cycles c WHERE c.bot_id=member.bot_id AND c.tenant_id=member.tenant_id ORDER BY c.started_at DESC LIMIT 1)) AS last_turn FROM autonomy_settings member WHERE member.config->>'mode'='active' GROUP BY member.tenant_id) fair ON fair.tenant_id=s.tenant_id WHERE s.config->>'mode'='active' AND s.runtime_epoch=s.epoch AND ${onlineSql} AND (s.lease_until IS NULL OR s.lease_until<now()) AND (EXISTS(SELECT 1 FROM autonomy_wakes w WHERE w.bot_id=s.bot_id AND w.tenant_id=s.tenant_id AND w.epoch=s.epoch AND w.due_at<=now()) OR EXISTS(SELECT 1 FROM autonomy_cycles c WHERE c.bot_id=s.bot_id AND c.tenant_id=s.tenant_id AND c.finished_at IS NULL)) ORDER BY fair.last_turn NULLS FIRST,s.next_wake_at NULLS FIRST,s.bot_id LIMIT 1 FOR UPDATE OF s SKIP LOCKED`);
+   const [s]=await tx.query(`SELECT s.*,b.generation,b.revision,b.runtime_mode FROM autonomy_settings s JOIN bots b ON b.id=s.bot_id AND b.tenant_id=s.tenant_id JOIN (SELECT member.tenant_id,max((SELECT c.started_at FROM autonomy_cycles c WHERE c.bot_id=member.bot_id AND c.tenant_id=member.tenant_id ORDER BY c.started_at DESC LIMIT 1)) AS last_turn FROM autonomy_settings member WHERE member.config->>'mode'='active' GROUP BY member.tenant_id) fair ON fair.tenant_id=s.tenant_id WHERE s.config->>'mode'='active' AND s.runtime_epoch=s.epoch AND ${onlineSql} AND (s.lease_until IS NULL OR s.lease_until<now()) AND (EXISTS(SELECT 1 FROM autonomy_wakes w WHERE w.bot_id=s.bot_id AND w.tenant_id=s.tenant_id AND w.epoch=s.epoch AND w.due_at<=now() AND (NOT (w.bot_id=ANY($1::text[])) OR NOT ${waitsForModel})) OR EXISTS(SELECT 1 FROM autonomy_cycles c WHERE c.bot_id=s.bot_id AND c.tenant_id=s.tenant_id AND c.finished_at IS NULL)) ORDER BY fair.last_turn NULLS FIRST,s.next_wake_at NULLS FIRST,s.bot_id LIMIT 1 FOR UPDATE OF s SKIP LOCKED`,[cooling]);
    if(!s)return null;
    const config=AutonomyConfigSchema.parse(s.config);
    await this.recover(s,tx);
@@ -252,7 +315,7 @@ export class AutonomyRepository {
     await this.waitForDailyBudget(tx,s,'今日自主模型预算已预留或用完');return null;
    }
    const id=randomUUID();
-   const wakes=await tx.query('SELECT dedupe_key,reason,scope FROM autonomy_wakes WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND due_at<=now() ORDER BY created_at,due_at,dedupe_key',[s.bot_id,s.tenant_id,s.epoch]);
+   const wakes=await tx.query(`SELECT dedupe_key,reason,scope,due_at::text AS scheduled,${waitsForModel} AS waits_for_model FROM autonomy_wakes w WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND due_at<=now() ORDER BY created_at,due_at,dedupe_key`,[s.bot_id,s.tenant_id,s.epoch]);
    // Claim the existing cycle lease, not the activation itself. A busy DSH,
    // crash before execution or duplicate delivery must retain the same wake.
    await tx.query("INSERT INTO autonomy_cycles(id,bot_id,tenant_id,epoch,generation,config_revision,owner,state,budget) VALUES($1,$2,$3,$4,$5,$6,$7,'thinking',$8)",[id,s.bot_id,s.tenant_id,s.epoch,s.generation,s.revision,owner,JSON.stringify({...config,cycleTokenBudget:tokenLimit,configuredCycleTokenBudget:config.cycleTokenBudget,day:usage.day})]);
@@ -264,7 +327,7 @@ export class AutonomyRepository {
   const lost=await tx.query("SELECT * FROM autonomy_cycles WHERE bot_id=$1 AND tenant_id=$2 AND finished_at IS NULL FOR UPDATE",[s.bot_id,s.tenant_id]);
   for(const cycle of lost){
    if(cycle.state==='acting'&&cycle.budget.activationWake){
-    const [wake]=await tx.query('SELECT dedupe_key,reason,scope FROM autonomy_wakes WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND dedupe_key=$4',[s.bot_id,s.tenant_id,cycle.epoch,cycle.budget.activationWake]);
+    const [wake]=await tx.query('SELECT dedupe_key,reason,scope,due_at::text AS scheduled FROM autonomy_wakes WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND dedupe_key=$4 AND due_at<=now() AND ($5::timestamptz IS NULL OR due_at=$5)',[s.bot_id,s.tenant_id,cycle.epoch,cycle.budget.activationWake,cycle.budget.activationDue??null]);
     if(wake)await this.settleActivationWake({...s,cycleId:cycle.id,epoch:cycle.epoch},wake,300,tx);
    }
    const reserved=cycle.budget.cycleTokenBudget,externalActions=await externalCount(tx,cycle.id),requests=modelRequestTotals(cycle.budget),toolCalls=toolRequestTotals(cycle.budget);
@@ -277,25 +340,33 @@ export class AutonomyRepository {
   const rows=await this.db.query(`UPDATE autonomy_settings s SET lease_until=now()+interval '30 seconds' WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND lease_owner=$4 AND lease_until>now() AND config->>'mode'='active' AND EXISTS(SELECT 1 FROM bots b WHERE b.id=s.bot_id AND b.tenant_id=s.tenant_id AND b.generation=$5 AND b.revision=$6 AND ${onlineSql}) RETURNING epoch`,[claim.bot_id,claim.tenant_id,claim.epoch,claim.owner,claim.generation,claim.revision]);
   return rows.length===1;
  }
- async scheduleActivity(bot:any,seconds?:number,replace=false){
+ async scheduleActivity(bot:any,seconds?:number,tx?:Sql):Promise<void>{
   const config=AutonomyConfigSchema.parse(bot.config);
   if(config.mode!=='active'||!config.activityEnabled)return;
-  const delay=Math.max(300,Math.min(config.maxSleepSeconds,seconds??config.activityIntervalMinutes*60));
-  await this.db.transaction(async tx=>{
-   await tx.query("INSERT INTO autonomy_wakes(bot_id,tenant_id,dedupe_key,epoch,due_at,reason,scope) SELECT $1,$2,'activity:',$3,now()+($4*interval '1 second'),'activity','' WHERE EXISTS(SELECT 1 FROM autonomy_settings WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND config->>'mode'='active') ON CONFLICT(bot_id,dedupe_key) DO UPDATE SET epoch=excluded.epoch,due_at=CASE WHEN $5 OR autonomy_wakes.epoch<>excluded.epoch THEN excluded.due_at ELSE autonomy_wakes.due_at END",[bot.bot_id,bot.tenant_id,bot.epoch,delay,replace]);
-   await tx.query('UPDATE autonomy_settings SET next_wake_at=(SELECT min(due_at) FROM autonomy_wakes WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3) WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3',[bot.bot_id,bot.tenant_id,bot.epoch]);
-  });
+  const delay=Math.max(config.minSleepSeconds,Math.min(config.maxSleepSeconds,seconds??config.activityIntervalMinutes*60));
+  if(!tx)return this.db.transaction(t=>this.scheduleActivity(bot,seconds,t));
+  await scheduleWake(tx,{tenantId:bot.tenant_id,botId:bot.bot_id,epoch:bot.epoch,
+   reason:'activity',seconds:delay,replace:seconds!==undefined});
  }
  async planActivity(claim:any,usage:any){
   return this.db.transaction(async tx=>{
    const [s]=await tx.query("SELECT * FROM autonomy_settings WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND lease_owner=$4 AND lease_until>now() FOR UPDATE",[claim.bot_id,claim.tenant_id,claim.epoch,claim.owner]);
    if(!s||!AutonomyConfigSchema.parse(s.config).activityEnabled&&!claim.wakes?.some((w:any)=>['handoff-due','operator-wake'].includes(w.reason)))throw new AutonomyConflict();
    let dueGoal:any;
-   if(claim.activationWake?.reason==='handoff-due'&&claim.activationWake.scope){
-    const [goal]=await tx.query("SELECT id,revision,status,source FROM autonomy_goals WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 AND status='active' AND source->>'handoffId'=id",[claim.activationWake.scope,claim.bot_id,claim.tenant_id]);
-    if(goal&&Number(goal.source?.notBefore||0)<=Date.now())dueGoal={id:goal.id,revision:goal.revision,status:goal.status,notBefore:Number(goal.source?.notBefore||0)};
+   const wake=claim.activationWake;
+   if(wake?.reason==='handoff-due'){
+    const [goal]=await tx.query("SELECT id,revision,status,source FROM autonomy_goals WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 AND status='active' AND source->>'handoffId'=id",[wake.scope,claim.bot_id,claim.tenant_id]);
+    if(!goal){
+     await this.dropGoalWake(tx,claim.tenant_id,claim.bot_id,wake.scope);
+     return null;
+    }
+    if(Number(goal.source.notBefore)>Date.now()){
+     await this.scheduleGoal(tx,claim.tenant_id,claim.bot_id,claim.epoch,goal);
+     return null;
+    }
+    dueGoal={id:goal.id,revision:goal.revision,status:goal.status,notBefore:Number(goal.source.notBefore||0)};
    }
-   if(claim.activationWake)await tx.query("UPDATE autonomy_cycles SET budget=jsonb_set(budget,'{activationWake}',$2::jsonb) WHERE id=$1",[claim.cycleId,JSON.stringify(claim.activationWake.dedupe_key)]);
+   if(wake)await tx.query("UPDATE autonomy_cycles SET budget=budget||$2::jsonb WHERE id=$1",[claim.cycleId,JSON.stringify({activationWake:wake.dedupe_key,activationDue:wake.scheduled})]);
    const [cycle]=await tx.query("UPDATE autonomy_cycles SET decision=jsonb_build_object('reason','autonomous_moment'),usage=$4,state='planned',work_expires_at=now()+($5*interval '1 second') WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 AND state='thinking' AND finished_at IS NULL RETURNING id",[claim.cycleId,claim.bot_id,claim.tenant_id,JSON.stringify(usage),claim.config.cycleSeconds]);
    if(!cycle)throw new AutonomyConflict();
    return{id:cycle.id,kind:'research',target:'',objective:'根据当前真实状态自主选择行动或休息',...(dueGoal?{dueGoal}:{})};
@@ -324,7 +395,15 @@ export class AutonomyRepository {
  }
  async markExecuting(claim:any,id:string,expiresAt=Date.now()+claim.config.cycleSeconds*1000){
   if(id!==claim.cycleId||!Number.isSafeInteger(expiresAt)||expiresAt<=Date.now())return false;
-  return(await this.db.query("UPDATE autonomy_cycles c SET state='acting',work_expires_at=$6 WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 AND epoch=$4 AND state='planned' AND finished_at IS NULL AND work_expires_at>now() AND EXISTS(SELECT 1 FROM autonomy_settings s WHERE s.bot_id=c.bot_id AND s.tenant_id=c.tenant_id AND s.epoch=c.epoch AND s.lease_owner=$5 AND s.lease_until>now() AND s.config->>'mode'='active') RETURNING id",[id,claim.bot_id,claim.tenant_id,claim.epoch,claim.owner,new Date(expiresAt)])).length===1;
+  const wake=claim.activationWake;
+  const changed=await this.db.query(`UPDATE autonomy_cycles c SET state='acting',work_expires_at=$6
+   WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 AND epoch=$4 AND state='planned' AND finished_at IS NULL AND work_expires_at>now()
+   AND EXISTS(SELECT 1 FROM autonomy_settings s WHERE s.bot_id=c.bot_id AND s.tenant_id=c.tenant_id
+    AND s.epoch=c.epoch AND s.lease_owner=$5 AND s.lease_until>now() AND s.config->>'mode'='active')
+   AND ($7::text IS NULL OR EXISTS(SELECT 1 FROM autonomy_wakes w WHERE w.tenant_id=c.tenant_id AND w.bot_id=c.bot_id
+    AND w.epoch=c.epoch AND w.dedupe_key=$7 AND w.due_at=$8::timestamptz AND w.due_at<=now())) RETURNING id`,
+   [id,claim.bot_id,claim.tenant_id,claim.epoch,claim.owner,new Date(expiresAt),wake?.dedupe_key??null,wake?.scheduled??null]);
+  return changed.length===1;
  }
  async cancelPlanned(claim:any,id:string,reason:string){
   if(id!==claim.cycleId)return;
@@ -355,10 +434,11 @@ export class AutonomyRepository {
   await this.db.query("UPDATE autonomy_cycles SET decision=jsonb_set(coalesce(decision,'{}'),'{receiptCheck}',$4::jsonb,true) WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 AND finished_at IS NOT NULL AND work_expires_at IS NOT NULL AND (reason='lease_expired' OR decision->>'receiptPending'='true')",[pending.id,bot.bot_id,bot.tenant_id,JSON.stringify({attempts,nextAt:Date.now()/1000+Math.min(300,30*2**Math.min(4,attempts-1))})]);
  }
  private async waitForDailyBudget(tx:Sql,bot:any,message:string){
-  await tx.query("UPDATE autonomy_wakes SET due_at=(date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai')+interval '1 day') AT TIME ZONE 'Asia/Shanghai' WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND due_at<=now()",[bot.bot_id,bot.tenant_id,bot.epoch]);
+  const [reset]=await tx.query("SELECT ((date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai')+interval '1 day') AT TIME ZONE 'Asia/Shanghai') AS deadline");
+  await tx.query("UPDATE autonomy_wakes SET due_at=$4 WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND due_at<=now()",[bot.bot_id,bot.tenant_id,bot.epoch,reset.deadline]);
   // A crash or a request rejected before dispatch may have consumed its wake.
-  await tx.query("INSERT INTO autonomy_wakes(bot_id,tenant_id,dedupe_key,epoch,due_at,reason,scope) VALUES($1,$2,'budget-reset:',$3,(date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai')+interval '1 day') AT TIME ZONE 'Asia/Shanghai','budget-reset','') ON CONFLICT(bot_id,dedupe_key) DO UPDATE SET epoch=excluded.epoch,due_at=excluded.due_at",[bot.bot_id,bot.tenant_id,bot.epoch]);
-  await tx.query("UPDATE autonomy_settings SET state='budget_wait',last_error=$4,next_wake_at=(SELECT min(due_at) FROM autonomy_wakes WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3) WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3",[bot.bot_id,bot.tenant_id,bot.epoch,message]);
+  await scheduleWake(tx,{tenantId:bot.tenant_id,botId:bot.bot_id,epoch:bot.epoch,reason:'budget-reset',notBefore:+new Date(reset.deadline),replace:true});
+  await tx.query("UPDATE autonomy_settings SET state='budget_wait',last_error=$4 WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3",[bot.bot_id,bot.tenant_id,bot.epoch,message]);
  }
  private async settleActivationWake(claim:any,wake:any,seconds:number,tx:Sql){
   // The model owns Goal disposition. Completing an activation is not proof
@@ -367,8 +447,11 @@ export class AutonomyRepository {
   if(wake.reason==='handoff-due'&&wake.scope){
    const [goal]=await tx.query("SELECT source FROM autonomy_goals WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 AND status='active' AND source->>'handoffId'=id FOR UPDATE",[wake.scope,claim.bot_id,claim.tenant_id]);
    if(goal){
-    const due=Math.max(Number(goal.source?.notBefore)||0,Date.now()+Math.max(300,Math.min(900,seconds))*1000);
-    await tx.query('UPDATE autonomy_wakes SET due_at=to_timestamp($5/1000.0) WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND dedupe_key=$4',[claim.bot_id,claim.tenant_id,claim.epoch,wake.dedupe_key,due]);
+    // Only the no-decision fallback uses a short backoff. A model-selected
+    // review has a different due_at, so this CAS cannot shorten it.
+    const config=AutonomyConfigSchema.parse(claim.config);
+    const due=Math.max(Number(goal.source?.notBefore)||0,Date.now()+Math.max(config.minSleepSeconds,Math.min(900,config.maxSleepSeconds,seconds))*1000);
+    await tx.query('UPDATE autonomy_wakes SET due_at=to_timestamp($5/1000.0) WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND dedupe_key=$4 AND due_at=$6::timestamptz',[claim.bot_id,claim.tenant_id,claim.epoch,wake.dedupe_key,due,wake.scheduled]);
     return;
    }
   }
@@ -388,15 +471,18 @@ export class AutonomyRepository {
    usage={...usage,modelCalls:Math.max(usage.modelCalls,mainRequests.modelCalls),tokens:Math.max(usage.tokens,mainRequests.tokens)};
    usage={...usage,modelCalls:usage.modelCalls+mediaRequests.modelCalls+dshRequests.modelCalls,tokens:usage.tokens+mediaRequests.tokens+dshRequests.tokens,toolCalls:Math.max(usage.toolCalls,toolRequestTotals(lockedCycle.budget,'main'))+toolRequestTotals(lockedCycle.budget,'dsh'),externalActions:await externalCount(tx,claim.cycleId),...{mediaModelCalls:mediaRequests.modelCalls,mediaTokens:mediaRequests.tokens,mediaTokenStatus:Object.values(lockedCycle.budget.modelRequests||{}).some((r:any)=>r.source==='media'&&!['settled','released'].includes(r.status))?'unknown':'actual'}};
    const faultJson=JSON.stringify(fault?{fault:{...fault}}:{});
-   const settled=['no_due_work','handoff_executed','activity_completed','goal_awaits_model_decision'].includes(reason);
+   const settled=['no_due_work','goal_wake_obsolete','handoff_executed','activity_completed','goal_awaits_model_decision'].includes(reason);
    const done=await tx.query("UPDATE autonomy_cycles SET state=$2,usage=$3,reason=$4,finished_at=now(),decision=COALESCE(decision,'{}'::jsonb)||CASE WHEN work_expires_at IS NOT NULL AND NOT (COALESCE(decision,'{}'::jsonb) ? 'receiptPending') THEN '{\"receiptPending\":true}'::jsonb ELSE '{}'::jsonb END||$5::jsonb WHERE id=$1 AND bot_id=$6 AND tenant_id=$7 AND finished_at IS NULL RETURNING id",[claim.cycleId,settled?'completed':'ended',JSON.stringify(usage),reason,faultJson,claim.bot_id,claim.tenant_id]);
    if(!done.length)return;
    for(const wake of claim.wakes||[]){
     const activation=['activity','handoff-due','operator-wake'].includes(wake.reason);
     if(activation&&claim.consumeWake===wake.dedupe_key)await this.settleActivationWake(claim,wake,claim.retrySeconds??300,tx);
-    else if(!activation)await tx.query('DELETE FROM autonomy_wakes WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND dedupe_key=$4',[claim.bot_id,claim.tenant_id,claim.epoch,wake.dedupe_key]);
-    else if(!claim.consumeWake)await tx.query("UPDATE autonomy_wakes SET due_at=GREATEST(due_at,now()+($5*interval '1 second')) WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND dedupe_key=$4",[claim.bot_id,claim.tenant_id,claim.epoch,wake.dedupe_key,claim.retrySeconds??15]);
+    else if(!activation)await tx.query('DELETE FROM autonomy_wakes WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND dedupe_key=$4 AND due_at=$5::timestamptz',[claim.bot_id,claim.tenant_id,claim.epoch,wake.dedupe_key,wake.scheduled]);
+    else if(!claim.consumeWake&&reason!=='model_backoff')await tx.query("UPDATE autonomy_wakes SET due_at=GREATEST(due_at,now()+($5*interval '1 second')) WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$3 AND dedupe_key=$4 AND due_at=$6::timestamptz",[claim.bot_id,claim.tenant_id,claim.epoch,wake.dedupe_key,claim.retrySeconds??15,wake.scheduled]);
    }
+   // Commit the model's rest choice with the cycle, independently of Goal reviews.
+   if(claim.consumeWake&&claim.nextActivitySeconds!==undefined)
+    await this.scheduleActivity(claim,claim.nextActivitySeconds,tx);
    await tx.query('UPDATE autonomy_daily_usage SET reserved_tokens=GREATEST(0,reserved_tokens-$3),used_tokens=used_tokens+$4,model_calls=model_calls+$5,tool_calls=tool_calls+$6,external_actions=external_actions+$7 WHERE bot_id=$1 AND tenant_id=$2 AND day=$8',[claim.bot_id,claim.tenant_id,claim.tokenLimit??claim.config.cycleTokenBudget,Math.max(0,usage.tokens),usage.modelCalls,usage.toolCalls,usage.externalActions,claim.day]);
    // Unresolved accepted work retains its original wake. Model changes to a
    // terminal/paused state stop it; ordinary activity keeps its own interval.

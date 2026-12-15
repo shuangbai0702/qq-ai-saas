@@ -10,6 +10,7 @@ import {AutonomyCoordinator as RuntimeCoordinator,taskResultFacts} from '../apps
 class AutonomyCoordinator extends RuntimeCoordinator {
  constructor(db:ConstructorParameters<typeof RuntimeCoordinator>[0],call:ConstructorParameters<typeof RuntimeCoordinator>[1]){
   super(db,async(bot,op,body:any,timeout)=>{
+   if(op==='tool'&&body.operation==='completion')return null;
    if(op==='tool'&&body.operation==='effects')return {effects:[]};
    if(op==='tool'&&body.operation==='pending')return {pending:[]};
    return call(bot,op,body,timeout);
@@ -549,7 +550,7 @@ test('unlimited daily policy keeps actual accounting and bounded cycles after pr
  const db=await fixture();const goalId='adc9a1bd-2a4b-4a35-9f7b-1c2d3e4f5a6c';let requests=0;
  const coordinator=new AutonomyCoordinator(db,async(_bot,op,body:any)=>{
   if(op==='policy'||op==='snapshot')return{};
-  if(op==='execute'){requests++;assert.equal(body.work.budget.tokens,500000);return{status:'completed',summary:'actual result',effects:[],evidence:[],unfinished:[],usage}}
+  if(op==='execute'){requests++;assert.equal(body.work.budget.tokens,1000000);return{status:'completed',summary:'actual result',effects:[],evidence:[],unfinished:[],usage}}
   throw Error(op);
  });
  try{
@@ -557,7 +558,7 @@ test('unlimited daily policy keeps actual accounting and bounded cycles after pr
   await db.query("INSERT INTO autonomy_daily_usage(bot_id,tenant_id,day,used_tokens) VALUES('bot-0','tenant',(now() AT TIME ZONE 'Asia/Shanghai')::date,250000)");
   await handoffGoal(db,goalId);await coordinator.repo.wake('tenant','bot-0',2,'handoff-due',0,goalId);
   await coordinator.tick();await coordinator.active?.task;
-  const v=await coordinator.repo.view('tenant','bot-0');assert.equal(requests,1);assert.equal(v.settings.state,'sleeping');assert.equal(v.usage.used_tokens,250400);assert.equal(v.usage.reserved_tokens,0);assert.equal(v.settings.config.cycleTokenBudget,500000);
+  const v=await coordinator.repo.view('tenant','bot-0');assert.equal(requests,1);assert.equal(v.settings.state,'sleeping');assert.equal(v.usage.used_tokens,250400);assert.equal(v.usage.reserved_tokens,0);assert.equal(v.settings.config.cycleTokenBudget,1000000);
  }finally{await coordinator.stop();await db.close()}
 });
 

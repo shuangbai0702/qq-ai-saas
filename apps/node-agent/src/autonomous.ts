@@ -1,3 +1,4 @@
+import {scheduleCompletion} from '../../../packages/database/autonomy-wakes.js';
 import {BilibiliTools} from '../../../packages/database/bilibili-tools.js';
 import type {RuntimeCall} from '../../../packages/shared/runtime-client.js';
 import {externalCount} from '../../../packages/database/external-action-budget.js';
@@ -55,7 +56,7 @@ export class AutonomyCoordinator {
  timer?:NodeJS.Timeout;heartbeatTimer?:NodeJS.Timeout;heartbeatTask?:Promise<void>;closed=false;busy=false;active?:{claim:any;actionId?:string;feedbackVersion?:number;task:Promise<void>};
  private policyCursor=0;
  private policySerial=0;
- private events=new Map<string,number>();private sampled=new Map<string,{at:number;revision:number}>();
+ private events=new Map<string,number>();private sampled=new Map<string,{at:number;revision:number;generation:number;retryAt:number}>();
  constructor(public db:Sql,private call:RuntimeCall){this.repo=new AutonomyRepository(db,call);this.tools=new BilibiliTools(db,call)}
  start(){if(this.timer||this.closed)return;this.timer=setInterval(()=>void this.tick().catch(()=>{}),5000);this.timer.unref();this.heartbeatTimer=setInterval(()=>void this.heartbeat(),4000);this.heartbeatTimer.unref();void this.tick().catch(()=>{})}
  async heartbeat(){
@@ -106,12 +107,13 @@ export class AutonomyCoordinator {
     try{
      const installed=await this.call(bot,'policy',await this.policy(bot,current?owned.claim.cycleId:'',current?owned.actionId:''),2000);
      await this.repo.applied(bot.tenant_id,bot.bot_id,bot.epoch);
-     const sampled=this.sampled.get(bot.bot_id),revisionChanged=sampled?.revision!==bot.revision;
-     if(!revisionChanged&&!installed?.pendingHandoffs&&Date.now()-(sampled?.at||0)<30000)return;
+     const sampled=this.sampled.get(bot.bot_id),revisionChanged=sampled?.revision!==bot.revision||sampled?.generation!==bot.generation;
+     const retryAt=installed?.modelRetrySeconds>0?Date.now()+installed.modelRetrySeconds*1000:0;
+     if(sampled&&!revisionChanged&&!installed?.pendingHandoffs&&Date.now()-sampled.at<30000){sampled.retryAt=retryAt;return}
      // A config revision may re-enable model-origin work whose disabled wake
      // was already consumed. Reuse discovery sampling, not a new polling loop.
      if(revisionChanged&&bot.config.mode==='active')await this.repo.rearmHandoffs(bot.tenant_id,bot.bot_id,bot.epoch);
-     this.sampled.set(bot.bot_id,{at:Date.now(),revision:bot.revision});
+     this.sampled.set(bot.bot_id,{at:Date.now(),revision:bot.revision,generation:bot.generation,retryAt});
      for(const pending of await this.repo.unconfirmed(bot.tenant_id,bot.bot_id)){
       const receipt=await this.call(bot,'receipt',{id:pending.id},4000).catch(()=>null);
       if(receipt?.result&&receipt.result.status!=='unknown'){
@@ -136,18 +138,26 @@ export class AutonomyCoordinator {
     }
    }));
    if(this.active||this.closed)return;
-   const claim=await this.repo.claim(this.owner);if(!claim)return;
+   // A tick samples at most eight other members. Keep the last heartbeat
+   // hint for members outside this batch; a new generation never inherits it.
+   const cooling=all.filter(bot=>{
+    const sample=this.sampled.get(bot.bot_id);
+    return sample&&sample.generation===bot.generation&&sample.revision===bot.revision&&sample.retryAt>Date.now();
+   }).map(bot=>bot.bot_id);
+   const claim=await this.repo.claim(this.owner,cooling);if(!claim)return;
    const active={claim,actionId:undefined as string|undefined,task:Promise.resolve()};this.active=active;
    active.task=this.cycle(active).catch(async()=>{
     // Unreturned model usage is deliberately charged at the reserved ceiling.
     // Due handoff work keeps a wake so a later cycle can rediscover it.
-    await this.repo.wake(claim.tenant_id,claim.bot_id,claim.epoch,'handoff-due',30,'').catch(()=>{});
+    claim.retrySeconds=30;
     await this.repo.finish(claim,{tokens:cycleTokens(claim),modelCalls:claim.config.cycleModelCalls,toolCalls:0,externalActions:0},'runtime_unavailable').catch(()=>{});
    }).finally(()=>{if(this.active===active)this.active=undefined});
   }finally{this.busy=false}
  }
  private async settleToolContinuation(claim:any,action:any,status:'done'|'unknown'|'pending'){
-  return this.tools.acknowledgeCompletion(claim,action.continuation.id,action.continuation.owner,status,claim.cycleId);
+  const {id,owner}=action.continuation;
+  await this.tools.acknowledgeCompletion(claim,id,owner,status,claim.cycleId);
+  if(status==='pending')await scheduleCompletion(this.db,{tenantId:claim.tenant_id,botId:claim.bot_id,epoch:claim.epoch,jobId:id},true);
  }
  private deadline(claim:any,usage:Usage){
   // A finite identity horizon covers all remaining bounded steps. Runtime
@@ -210,12 +220,10 @@ export class AutonomyCoordinator {
       executeStarted=true;result=await this.call(c,'execute',{work,action:{...continuation}},Math.max(1000,deadline-Date.now()+2000));
       if(typeof result.continuationAccepted!=='boolean')result={...result,status:'unknown',summary:'续接缺少主Journal接收确认；保留原回执供核对，不重复派发'};
       await this.settleToolContinuation(c,continuation,result.continuationAccepted===true?'done':result.continuationAccepted===false?'pending':'unknown');
-      if(result.continuationAccepted===false)await this.repo.wake(c.tenant_id,c.bot_id,c.epoch,'tool-completed',30,continuation.continuation.id);
      }catch{
       if(!executeStarted){
        result=notStarted(continuation.objective);
        await this.settleToolContinuation(c,continuation,'pending');
-       await this.repo.wake(c.tenant_id,c.bot_id,c.epoch,'tool-completed',30,continuation.continuation.id);
       }else{
       await this.call(c,'cancel',{},2000).catch(()=>{});
       const receipt=await this.call(c,'receipt',{id:continuation.id},2000).catch(()=>null);
@@ -224,7 +232,6 @@ export class AutonomyCoordinator {
       result=receipt?.result||{status:'unknown',summary:'异步结果续接回执未知；保留原结果和责任，不重复派发',effects:receipt?.effects||[],evidence:[],unfinished:[continuation.objective],usage:{tokens:work.budget.tokens,modelCalls:work.budget.modelCalls,toolCalls:work.budget.toolCalls,estimated:true}};
       if(typeof result.continuationAccepted!=='boolean')result={...result,status:'unknown'};
       await this.settleToolContinuation(c,continuation,receipt?.result&&result.continuationAccepted===true?'done':receipt?.result&&result.continuationAccepted===false?'pending':'unknown');
-      if(receipt?.result&&result.continuationAccepted===false)await this.repo.wake(c.tenant_id,c.bot_id,c.epoch,'tool-completed',30,continuation.continuation.id);
       }
      }
      if(!result.usage||['tokens','modelCalls','toolCalls'].some(name=>!Number.isSafeInteger(result.usage[name])||result.usage[name]<0))result={...result,usage:{tokens:work.budget.tokens,modelCalls:work.budget.modelCalls,toolCalls:work.budget.toolCalls,estimated:true}};
@@ -232,12 +239,15 @@ export class AutonomyCoordinator {
      reason='tool_continuation_'+result.status;break step;
     }
     if(fresh.proactiveEnabled===false){reason='autonomy_disabled';sleep=300;break step}
-    const trigger=c.wakes.find((w:any)=>(w.reason==='activity'&&config.activityEnabled)||w.reason==='handoff-due'||w.reason==='operator-wake');
+    // Recheck after claiming. A real chat may have failed since the policy
+    // heartbeat. Tool receipts, operator wakes and first reminders stay live.
+    const triggers=c.wakes.filter((w:any)=>(w.reason==='activity'&&config.activityEnabled)||w.reason==='handoff-due'||w.reason==='operator-wake');
+    const trigger=triggers.find((w:any)=>!(fresh.modelRetrySeconds>0&&w.waits_for_model));
+    if(!trigger&&triggers.length){reason='model_backoff';sleep=15;break step}
     if(trigger&&usage.modelCalls===0){
       c.activationWake=trigger;
       const action=await this.repo.planActivity(c,usage);
-      if(!await this.repo.markExecuting(c,action.id,deadline)){await this.repo.cancelPlanned(c,action.id,'自主时刻身份变化');reason='action_invalidated';break step}
-      active.actionId=action.id;
+      if(!action){reason='goal_wake_obsolete';c.consumeWake=trigger.dedupe_key;break step}
       const work=this.work(active,usage,action.id,deadline);
       work.budget.modelCalls=Math.min(work.budget.modelCalls,config.activityModelCalls);
       work.budget.toolCalls=Math.min(work.budget.toolCalls,config.activityToolCalls);
@@ -246,6 +256,13 @@ export class AutonomyCoordinator {
       let executeStarted=false;
       try{
        await this.call(c,'policy',await this.policy(c,c.cycleId,action.id),2000);
+       // A cancellation or reschedule may have committed while policy was in flight.
+       // Claim the exact timer immediately before dispatch, with no intervening await.
+       if(!await this.repo.markExecuting(c,action.id,deadline)){
+        await this.repo.cancelPlanned(c,action.id,'自主时刻身份或排期变化');
+        reason='action_invalidated';break step;
+       }
+       active.actionId=action.id;
        executeStarted=true;feedback=await this.call(c,'execute',{work,action:{...action,activationTrigger:trigger.reason,autonomousMoment:true,outerDecision:{at:new Date().toISOString(),reason:'autonomous_moment',cycleId:c.cycleId}}},Math.max(1000,deadline-Date.now()+2000))}
       catch(error){
        const fault=classifyFault(error);
@@ -268,7 +285,7 @@ export class AutonomyCoordinator {
       catch(error){feedback={...feedback,status:'unknown',stopReason:'effect_reconciliation_pending'};faultContext??={...classifyFault(error),phase:'effect_reconciliation',operation:(error as any)?.runtimeOperation,at:Date.now()}}
       usage.externalActions=await externalCount(this.db,c.cycleId);await this.repo.feedback(c,action.id,feedback);
       reason=faultContext?.reason||(feedback.status==='completed'?'activity_completed':feedback.status==='canceled'?'activity_canceled':'activity_'+feedback.status);
-      sleep=feedback.stopReason==='not_started'||feedback.continuationAccepted===false?30:Number.isSafeInteger(feedback.restSeconds)?Math.max(300,Math.min(config.maxSleepSeconds,feedback.restSeconds)):config.activityIntervalMinutes*60;
+      sleep=feedback.stopReason==='not_started'||feedback.continuationAccepted===false?30:config.activityIntervalMinutes*60;
     }
    }
    // An unknown execution may reserve the full ceiling. That accounting is
@@ -287,8 +304,11 @@ export class AutonomyCoordinator {
    // one separate wake, never a backlog or a fast retry/model polling loop.
    if(c.activationWake&&active.actionId&&feedback?.continuationAccepted!==false&&feedback?.stopReason!=='not_started')c.consumeWake=c.activationWake.dedupe_key;
    c.retrySeconds=Math.max(15,sleep||15);
+   if(c.consumeWake){
+    if(Number.isSafeInteger(feedback?.restSeconds))c.nextActivitySeconds=feedback.restSeconds;
+    else if(c.activationWake?.reason==='activity')c.nextActivitySeconds=sleep||config.activityIntervalMinutes*60;
+   }
    await this.repo.finish(c,usage,reason,faultContext);
-   if(c.activationWake?.reason==='activity'&&c.consumeWake)await this.repo.scheduleActivity(c,Math.max(300,sleep||config.activityIntervalMinutes*60),true).catch(()=>{});
    // Withdraw the short effect permit before releasing the global slot. A
    // failed withdrawal still expires after at most fourteen seconds.
    const [latest]=await this.db.query('SELECT s.*,b.generation,b.revision FROM autonomy_settings s JOIN bots b ON b.id=s.bot_id WHERE s.bot_id=$1 AND s.tenant_id=$2',[c.bot_id,c.tenant_id]);

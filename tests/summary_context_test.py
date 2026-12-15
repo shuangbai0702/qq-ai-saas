@@ -125,6 +125,29 @@ class SummaryContext(unittest.TestCase):
         self.assertEqual(existing['products']['expression'][0]['value'],{'weight':2})
         self.assertIn('UNSHOWN_INTEREST',model_json(existing))
 
+    def test_real_foundation_names_and_private_reasoning_in_compression_only(self):
+        from memory_scope import summary_item
+        basis=summary_item((7,'EXISTING_TEXT',[],100,GROUP),'checkpoint_foundation')
+        claim={'id':'one','text':'OLD_PROMISE'}
+        basis['protected_claims']=[claim]
+        data={'region':'small_summaries','conversation_summaries':[basis]}
+        wire=[{'role':'user','content':FOUNDATION_CURRENT+'\n'+model_json(data)},
+              {'role':'assistant','content':'ANSWER','reasoning_content':'PRIVATE_REASONING'},
+              {'role':'tool','tool_call_id':'one','content':'RECEIPT'}]
+        before=copy.deepcopy(wire)
+        current={'id':7,'text':basis['summary'],'claims':[claim],'source_scopes':[GROUP]}
+        unseen={'id':8,'text':basis['summary'],'claims':[]}
+        _,products,_,commitments=cognition_view(wire,{},[current,unseen],{},[claim])
+        self.assertEqual(products,[{'id':7,'source_scopes':[GROUP],'in_context':True},unseen])
+        self.assertEqual(commitments,[{'id':'one','in_context':True}])
+        changed={**current,'text':'UPDATED'}
+        extra={**current,'claims':[dict(claim,delivery='confirmed')]}
+        self.assertEqual(cognition_view(wire,{},[changed],{},[])[1],[changed])
+        self.assertEqual(cognition_view(wire,{},[extra],{},[])[1][0]['claims'],extra['claims'])
+        view,_=model_view(wire,SCOPE)
+        self.assertEqual(view,[wire[0],{'role':'assistant','content':'ANSWER'},wire[2]])
+        self.assertEqual(wire,before)
+
     def test_cleanup_keeps_new_pending_owned_custody_and_unknown_receipt(self):
         self.raw_inputs(4)
         for index,status in enumerate(('pending','owned','blocked_unknown')):

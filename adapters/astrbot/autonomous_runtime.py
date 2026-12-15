@@ -75,7 +75,9 @@ class AutonomousRuntime:
         st=self.store(id,s)
         compressing=bool(getattr(st,'compression_active',False) or getattr(st,'compression_boundary',None) is not None)
         pending=bool(st.db.execute("SELECT 1 FROM pipeline_handoffs WHERE epoch=? AND state='pending' LIMIT 1",(value['epoch'],)).fetchone()) if cfg['mode']=='active' and not compressing else False
-        return {'epoch':value['epoch'],'mode':cfg['mode'],'rollout':cfg['rollout'],'pendingHandoffs':pending}
+        from main_model import retry_seconds
+        return {'epoch':value['epoch'],'mode':cfg['mode'],'rollout':cfg['rollout'],'pendingHandoffs':pending,
+                'modelRetrySeconds':retry_seconds(self.provider(id))}
 
     def permit_current(self,p):
         return p['until']>time.time()*1000 and time.monotonic()<p['_permit_deadline']
@@ -307,7 +309,9 @@ class AutonomousRuntime:
             # neither reads a product being retired nor starts model work.
             return {'foregroundBusy':True,'compressionBusy':True,'feedbackVersion':self.feedbacks.get(id,{}).get('at',0)}
         import agreement_state
-        return {'pendingHandoffs':st.pipeline.pending_handoffs(self.policies[id]['epoch']),
+        from main_model import retry_seconds
+        return {'modelRetrySeconds':retry_seconds(self.provider(id)),
+                'pendingHandoffs':st.pipeline.pending_handoffs(self.policies[id]['epoch']),
                 'agreementStates':agreement_state.task_states(st.db),'canceledHandoffs':st.pipeline.canceled_handoffs(),
                 'foregroundFeedback':self.feedbacks.get(id),'event':self.events.get(id),
                 'feedbackVersion':self.feedbacks.get(id,{}).get('at',0),
@@ -343,6 +347,7 @@ class AutonomousRuntime:
             import agreement_state
             return self.valid(id,identity) and st.reflection.epoch()==epoch and st.pipeline.handoff_current((event.get_extra('_hosted_autonomous_action') or {}).get('goalId') if event else None) and agreement_state.task_current(st.db,binding)
         control.current=current_work
+        if event and event.get_extra('_hosted_main_activation'):event.set_extra('_hosted_run_control',control)
         from model_request_budget import bind
         control.model_budget=bind(s,identity,current_work)
         from tool_request_budget import bind as bind_tools
@@ -383,6 +388,7 @@ class AutonomousRuntime:
             self.metrics.setdefault(id,{})['lastAutonomousRun']={'status':result['status'],'usage':result['usage'],'seconds':result['seconds'],'at':time.time()}
             return result
         finally:
+            if event and event.get_extra('_hosted_main_activation'):event.set_extra('_hosted_run_control',None)
             current_message_event.reset(token)
             autonomy.decision_token_limit.reset(token_limit)
             # Internal continuity belongs to this Work only. Do not retain its
@@ -459,11 +465,12 @@ class AutonomousRuntime:
                 try:value=st.pipeline.propose_handoff(event.get_extra('_hosted_pipeline'),binding,{'kind':kind,'scope':target or 'self','objective':objective.strip(),'delaySeconds':delay_seconds,'parentActionId':identity['id']})
                 except ValueError as error:return json.dumps({'status':'rejected','reason':str(error)})
                 return json.dumps({**value,'meaning':'后续步骤已持久化交接，pending仍须平台接受；不证明已执行或完成。'},ensure_ascii=False)
+        minimum=self.policies[id]['config'].get('minSleepSeconds',300)
         class Rest(FunctionTool):
             async def call(self,context,seconds):
                 check(context)
                 maximum=runtime.policies[id]['config']['maxSleepSeconds']
-                if type(seconds) is not int or not 300<=seconds<=maximum:return json.dumps({'status':'rejected','reason':'rest_out_of_range','minimum':300,'maximum':maximum})
+                if type(seconds) is not int or not minimum<=seconds<=maximum:return json.dumps({'status':'rejected','reason':'rest_out_of_range','minimum':minimum,'maximum':maximum})
                 event.set_extra('_hosted_activity_rest',seconds)
                 return json.dumps({'status':'accepted','nextActivityAfterSeconds':seconds,'meaning':'仅调整下一次通用自主活动；已有任务及真实入站不受影响。'},ensure_ascii=False)
         class Manage(FunctionTool):
@@ -472,9 +479,9 @@ class AutonomousRuntime:
                 if not request_id:return json.dumps({'tasks':st.pipeline.handoff_catalog(work)},ensure_ascii=False)
                 try:return json.dumps(st.pipeline.cancel_handoff(work,request_id),ensure_ascii=False)
                 except ValueError:return json.dumps({'status':'rejected','reason':'task_not_owned_or_not_available'})
-        tools=[Continue(name='continue_background_task',description='根据当前目标的动机、真实成果和阻塞，自主决定是否登记一个可继续或修订的后续步骤，至少5分钟后执行。research用于当前授权内的内部工具任务，最终文字不自动发QQ；message仅选当前允许联系人。每个父动作最多一个，同项重试不重复创建。pending仍须平台确认。可以结束或放下目标；无需继续时不调用，不把放下伪称完成。',parameters={'type':'object','properties':{'objective':{'type':'string','minLength':1,'maxLength':1000},'delay_seconds':{'type':'integer','minimum':300,'maximum':604800},'kind':{'type':'string','enum':['research','message']},'target':{'type':'string','description':'message须选当前allowedContacts完整scope；research留空'}},'required':['objective'],'additionalProperties':False}),Manage(name='manage_autonomous_tasks',description='查看或取消本机器人服务身份创建的后续目标，不能管理人类委托。省略request_id查看；提供真实ID取消。修改先取消旧目标再创建后续步骤，已发生和未知动作不能撤销。',parameters={'type':'object','properties':{'request_id':{'type':'string','maxLength':36}},'additionalProperties':False})]
-        if (event.get_extra('_hosted_autonomous_action') or {}).get('autonomousMoment'):
-            tools.append(Rest(name='rest_until_next_activity',description='自主决定休息及下一次通用活动间隔。不会取消已有目标，不阻止正常聊天或到期任务。至少300秒，最多当前平台maxSleepSeconds。',parameters={'type':'object','properties':{'seconds':{'type':'integer','minimum':300,'maximum':self.policies[id]['config']['maxSleepSeconds']}},'required':['seconds'],'additionalProperties':False}))
+        tools=[Continue(name='continue_background_task',description='另立后续步骤，至少5分钟后执行。原目标改期用update_autonomous_goal。DSH会回传，通常无需另建核对任务。research用于当前授权内的内部工具任务，最终文字不自动发QQ；message仅选当前允许联系人。每个父动作最多一个，同项重试不重复创建。pending仍须平台确认。可以结束或放下目标；无需继续时不调用，不把放下伪称完成。',parameters={'type':'object','properties':{'objective':{'type':'string','minLength':1,'maxLength':1000},'delay_seconds':{'type':'integer','minimum':300,'maximum':604800},'kind':{'type':'string','enum':['research','message']},'target':{'type':'string','description':'message须选当前allowedContacts完整scope；research留空'}},'required':['objective'],'additionalProperties':False}),Manage(name='manage_autonomous_tasks',description='查看或取消本机器人服务身份创建的后续目标，不能管理人类委托。省略request_id查看；提供真实ID取消。改期更新原目标即可，已发生和未知动作不能撤销。',parameters={'type':'object','properties':{'request_id':{'type':'string','maxLength':36}},'additionalProperties':False})]
+        if (event.get_extra('_hosted_autonomous_action') or {}).get('autonomousMoment') and self.policies[id]['config'].get('activityEnabled',True):
+            tools.append(Rest(name='rest_until_next_activity',description='自主决定休息及下一次通用活动间隔。不会取消已有目标，不阻止正常聊天或到期任务。',parameters={'type':'object','properties':{'seconds':{'type':'integer','minimum':minimum,'maximum':self.policies[id]['config']['maxSleepSeconds']}},'required':['seconds'],'additionalProperties':False}))
         return tools
 
     def make_event(self,id,identity,scope,objective,self_id):
@@ -567,7 +574,7 @@ class AutonomousRuntime:
             system='' if main_activation else s['config'].get('systemPrompt','')
             prompt=json.dumps({'kind':'autonomous_activation' if moment else 'autonomous_tool_continuation','activationId':identity['id'],
                 **({'continuation':action['continuation']} if action.get('continuation') and not action['continuation'].get('dsh') else {}),
-                'meaning':'平台激活，不是用户消息。结合原主对话、人格、目标和真实回执自主行动、修订目标或休息，不必制造任务；最终文字仅记录当前思考，不代表已发QQ。'},ensure_ascii=False,separators=(',',':'))
+                'meaning':'平台激活，不是用户消息。结合原主对话、人格、目标和真实回执自主行动、修订目标或休息，不必制造任务；最终文字仅记录当前思考，不代表已发QQ。'+('到期目标按进展结算或改期。' if action.get('dueGoal') else '')},ensure_ascii=False,separators=(',',':'))
             completed=action.get('continuation') or {}
             if completed.get('dshResult'):
                 from tool_completion import dsh_prompt

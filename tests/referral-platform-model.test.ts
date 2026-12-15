@@ -24,11 +24,17 @@ test('referral registration, scoped credentials, concurrency, usage and unknown'
  const {app,db,agent}=await createApp({root,databaseUrl:'',agent:false,platformModelTransport:async(url,init)=>{
   const isPrimary=new URL(String(url)).hostname==='crab-ai.net';
   assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer '+(isPrimary?primary:secret));
+  if(String(url).endsWith('/models'))return Response.json({data:[{id:isPrimary?'gpt-6.1-sol':'gpt-5.6-luna',reasoning_efforts:isPrimary?['high','low']:['xhigh','low']}]});
   requests++;
   if(requests===1){started();await barrier;}
   const body=JSON.parse(init!.body as string);
   assert.equal(body.model,isPrimary?'gpt-6.1-sol':'gpt-5.6-luna');
   routes.push(body.model);
+  if(Array.isArray(body.messages[0].content)){
+   assert.equal(body.reasoning_effort,isPrimary?'high':'xhigh');
+   assert.equal(new Headers(init?.headers).has('x-fishbot-model-purpose'),false);
+   if(isPrimary)return new Response(null,{status:402});
+  }else assert.equal(body.reasoning_effort,undefined);
   if(body.messages[0].content==='quota'&&isPrimary)return Response.json({error:{code:'insufficient_user_quota'}},{status:403});
   if(body.messages[0].content==='quota_both')return new Response(null,{status:402});
   if(body.messages[0].content==='unknown_after_quota'&&isPrimary)return Response.json({error:{type:'insufficient_quota'}},{status:429});
@@ -148,6 +154,13 @@ test('referral registration, scoped credentials, concurrency, usage and unknown'
   await db.query("UPDATE bot_config_revisions SET config=jsonb_set(config,'{platformModel}','false'::jsonb) WHERE bot_id=$1 AND revision=(SELECT revision FROM bots WHERE id=$1)",[bot.id]);
   assert.equal((await call()).statusCode,401,'disabling platform access revokes a generation-stable credential');
   await db.query("UPDATE bot_config_revisions SET config=jsonb_set(config,'{platformModel}','true'::jsonb) WHERE bot_id=$1 AND revision=(SELECT revision FROM bots WHERE id=$1)",[bot.id]);
+  await db.query('UPDATE platform_model_credits SET granted=granted+1100000 WHERE tenant_id=$1',[bot.tenant_id]);
+  const beforeVideo=await balance();
+  const video=await app.inject({method:'POST',url:'/v1/platform-model/chat/completions',headers:{authorization:'Bearer '+context.apiKey,'x-fishbot-model-purpose':'video'},
+   payload:{model:'platform',max_tokens:50,messages:[{role:'user',content:[{type:'image_url',image_url:{url:'data:image/jpeg;base64,AA=='}}]}]}});
+  assert.equal(video.statusCode,200,video.body);
+  assert.deepEqual(routes.slice(-2),['gpt-6.1-sol','gpt-5.6-luna']);
+  assert.equal(await balance(),beforeVideo-15);
   await db.query('UPDATE bots SET generation=generation+1 WHERE id=$1',[bot.id]);
   assert.equal((await call()).statusCode,401);
  }finally{release();await app.close();await rm(root,{recursive:true,force:true});}

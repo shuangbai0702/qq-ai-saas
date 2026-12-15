@@ -46,7 +46,9 @@ export async function nativeModel({baseURL,model,keyEnv='FISHBOT_DSH_TEST_API_KE
    requestImagePixelBudget:16777216,requestImageMaxBytes:VISION_MAX_BYTES,maxRequestImageBytes:6*1024*1024,
    // The pinned SDK requires a positive integer and also uses it to infer
    // overflow from usage. Disable that guess; provider errors own capacity.
-   models:[{id:model,contextWindow:Number.MAX_SAFE_INTEGER,maxTokens,input:['text','image'],reasoningEfforts:false}],timeoutMs:45000,streamIdleTimeoutMs:45000}}}).await();
+   // The host signal remains authoritative (including QQ ingress FIFO).
+   // Allow a slow model to start, but abandon a stalled stream earlier.
+   models:[{id:model,contextWindow:Number.MAX_SAFE_INTEGER,maxTokens,input:['text','image'],reasoningEfforts:false}],timeoutMs:180000,streamIdleTimeoutMs:90000}}}).await();
   return {images:references,registerImages,stream:options=>ctx.llm.stream({...options,provider:'local-wire',model,maxTokens:Math.min(maxTokens,options.maxTokens??maxTokens)}),close:async()=>{attachments.clear();await ctx.fiber.dispose()}};
  }catch(error){await ctx.fiber.dispose();throw error;}
 }

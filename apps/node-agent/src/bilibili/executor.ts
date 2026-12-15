@@ -1,3 +1,4 @@
+import {scheduleCompletion} from '../../../../packages/database/autonomy-wakes.js';
 import {SingleFlight} from '../../../../packages/shared/single-flight.js';
 import {runtimeStatus} from '../../../../packages/shared/runtime-status.js';
 import {randomUUID} from 'node:crypto';
@@ -97,7 +98,7 @@ export class BilibiliExecutor {
       if(this.stopped||signal?.aborted)return;
       stage='completion_wake';
       for(const job of pending.filter(j=>j.authority==='autonomous'&&['analyze','dsh_delegate'].includes(j.operation)&&j.completion_state==='pending'&&j.generation===b.generation&&j.config_revision===b.revision&&(j.operation==='dsh_delegate'||j.settings_revision===b.settings_revision))){
-       await this.db.query("INSERT INTO autonomy_wakes(bot_id,tenant_id,dedupe_key,epoch,due_at,reason) SELECT bot_id,tenant_id,$3,epoch,now(),'tool-completed' FROM autonomy_settings WHERE bot_id=$1 AND tenant_id=$2 AND epoch=$4 AND config->>'mode'='active' ON CONFLICT(bot_id,dedupe_key) DO NOTHING",[b.id,b.tenant_id,(job.operation==='dsh_delegate'?'dsh:':'bilibili:')+job.id,job.mode_epoch]);
+       await scheduleCompletion(this.db,{tenantId:b.tenant_id,botId:b.id,epoch:job.mode_epoch,jobId:job.id});
        if(this.stopped||signal?.aborted)return;
       }
      }catch(error){if(this.stopped||signal?.aborted)return;this.failure(stage,error,b.id)}

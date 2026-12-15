@@ -11,6 +11,11 @@ export function registerAutonomousGoals(app:FastifyInstance,db:Sql,runtime:(req:
  });
  app.post<{Params:{id:string}}>('/internal/v1/bots/:id/autonomous-goals/update',async req=>{
   const bot=await runtime(req),v=z.object({trusted:AutonomousGoalAudienceSchema,update:AutonomousGoalUpdateSchema}).strict().parse(req.body);
-  return repo.updateGoal(bot,v.trusted,v.update);
+  const result=await repo.updateGoal(bot,v.trusted,v.update);
+  // The model has the edit in its tool call. Keep authoritative reads and
+  // revision conflicts complete, but never echo the original Goal on success.
+  if(result.status!=='updated')return result;
+  const {id,revision,status}=result.goal;
+  return {status:'updated',goalId:id,revision,goalStatus:status,nextReviewAt:result.nextReviewAt};
  });
 }

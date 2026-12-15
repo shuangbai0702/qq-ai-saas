@@ -25,7 +25,7 @@ async function fixture(t:any){
 test('cycle owns one service permit; Goal CAS and late budgets do not need an Action history',async t=>{
  const f=await fixture(t),{db,repo,claim,bot}=f;
  assert.equal((await db.query("SELECT 1 FROM information_schema.tables WHERE table_name='autonomy_actions'")).length,0);
- const activation=await repo.planActivity(claim,{});assert.equal(activation.id,claim.cycleId);
+ const activation=await repo.planActivity(claim,{});assert.ok(activation);assert.equal(activation.id,claim.cycleId);
  await assert.rejects(()=>repo.planActivity(claim,{}));
  assert.equal(await repo.markExecuting({...claim,tenant_id:'other'},activation.id),false);
  assert.equal(await repo.markExecuting(claim,activation.id),true);assert.equal(await repo.markExecuting(claim,activation.id),false);
@@ -58,7 +58,7 @@ test('cycle owns one service permit; Goal CAS and late budgets do not need an Ac
 
 test('media completion binds the original cycle and resumes one Work without storing a second execution report',async t=>{
  const {db,repo,claim,bot}=await fixture(t);
- const activation=await repo.planActivity(claim,{});await repo.markExecuting(claim,activation.id);
+ const activation=await repo.planActivity(claim,{});assert.ok(activation);await repo.markExecuting(claim,activation.id);
  const id=randomUUID(),owner=randomUUID();
  await repo.finish(claim,{tokens:0,modelCalls:0,toolCalls:1,externalActions:0},'activity_completed');
  await repo.wake('tenant','bot',claim.epoch,'tool-completed',0,id);
@@ -75,7 +75,7 @@ test('media completion binds the original cycle and resumes one Work without sto
 });
 
 test('lost execution receipts retain original cycle recovery across a classified provider fault',async t=>{
- const {db,repo,claim,bot}=await fixture(t),work=await repo.planActivity(claim,{});
+ const {db,repo,claim,bot}=await fixture(t),work=await repo.planActivity(claim,{});assert.ok(work);
  await repo.markExecuting(claim,work.id);
  await repo.feedback(claim,work.id,{status:'partial',summary:'private execution detail',effects:[{status:'confirmed',receipt:'private receipt'},{status:'unknown'}]});
  await repo.finish(claim,{tokens:20,modelCalls:1,toolCalls:0,externalActions:0},'runtime_network_failed',{class:'network'});

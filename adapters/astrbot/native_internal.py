@@ -35,6 +35,7 @@ class RunControl:
     checkpoints:list=field(default_factory=list)
     failure:str=''
     last_progress:float=field(default_factory=time.monotonic)
+    main_read:asyncio.Timeout|None=field(default=None,init=False,repr=False)
     trace:dict=field(default_factory=dict)
     diagnostic_lease:dict=field(default_factory=dict,repr=False)
     model_budget:object=field(default=None,repr=False)
@@ -207,9 +208,14 @@ async def run(provider,control,prompt,system,tools=(),handlers=None,context=None
     try:
         control.progress()
         while True:
-            remaining=max(0,control.last_progress+control.seconds-time.monotonic())
+            # An active main read owns its first-output and idle timers. A
+            # shorter generic watchdog must not turn a provider outage into
+            # an unrelated work cancellation. Lease and stop still preempt.
+            remaining=control.seconds if control.main_read else max(0,control.last_progress+control.seconds-time.monotonic())
             done,_=await asyncio.wait((task,canceled),timeout=remaining,return_when=asyncio.FIRST_COMPLETED)
-            if done or time.monotonic()-control.last_progress>=control.seconds:break
+            if done:break
+            if control.main_read and not control.main_read.expired():continue
+            if time.monotonic()-control.last_progress>=control.seconds:break
         if task not in done:
             status='canceled' if canceled in done else 'budget_exhausted';reason='interrupted' if canceled in done else 'idle_timeout'
             runner.request_stop();task.cancel()

@@ -4,11 +4,20 @@ from pathlib import Path
 from unittest.mock import patch
 from aiohttp import web
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'adapters/astrbot'))
-from model_request_budget import bind
+from model_request_budget import bind,ModelBudgetRejected
 from tool_request_budget import bind as bind_tools
 
 
 class Bridge(unittest.IsolatedAsyncioTestCase):
+    async def test_budget_refusals_expose_only_known_codes(self):
+        for reason,expected in [('model_token_budget_exhausted','model_token_budget_exhausted'),
+                                ('unexpected provider body','model_budget_rejected')]:
+            with patch('model_request_budget.manifest',return_value={'botId':'bot'}),patch('bridge_http.post',return_value=(409,{'error':reason})):
+                with self.assertRaises(ModelBudgetRejected) as caught:
+                    await bind({}, {'cycleId':'cycle','id':'action','epoch':7},lambda:True)('request','reserve',12)
+            self.assertEqual(caught.exception.code,expected)
+            self.assertNotIn(reason,str(caught.exception))
+
     async def test_real_http_reserve_and_stale_owner_settlement(self):
         calls=[];live=True
         async def handler(request):

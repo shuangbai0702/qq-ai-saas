@@ -99,7 +99,7 @@ def _record_diagnostic(lease, record):
              # boundary; without these entries the fields were silently dropped
              # and "observed" coverage was overstated (E package audit).
              'layoutVersion','journalScopeKind','committedPrefixMessages','committedPrefixSha','permitKind','candidateAppendChars',
-             'logicalWorkId','activationId','userPrefixChars','userChars','referenceChars','referenceSha','userPrefixKnown','mediaStatus','imageId','endpointSha','readTimeoutSeconds','poolTimeoutSeconds','writeTimeoutSeconds','connectTimeoutSeconds')
+             'logicalWorkId','activationId','userPrefixChars','userChars','referenceChars','referenceSha','userPrefixKnown','mediaStatus','imageId','endpointSha','timeoutPhase','readTimeoutSeconds','poolTimeoutSeconds','writeTimeoutSeconds','connectTimeoutSeconds')
     row={key:value for key,value in record.items() if key in allowed and (value is None or type(value) in (str,int,float,bool))}
     # A long diagnostic must not erase the request's identity and outcome.
     # These fields contain only program metadata; never serialize exceptions.
@@ -319,6 +319,9 @@ def begin_attempt(event,provider,system_contract=None,system_permit_id=None):
     phase=auxiliary['phase'] if auxiliary else ('inner_execution' if event.get_extra('_hosted_internal_work') else 'foreground') if event else (decision[6] if len(decision)>6 and decision[6] else decision[3].split(':',1)[-1]) if decision else 'data_task'
     value={'lease':lease,'provider':provider,'started':time.monotonic(),'phase':phase,'attemptId':attempt_id,'workId':getattr(work,'event_id',None) or (decision[5] if decision and len(decision)>5 else None),'scope':getattr(work,'scope',phase),'ended':False,
            'systemContract':system_contract,'systemPermitId':system_permit_id,'systemReservation':None}
+    if foreground and not auxiliary:
+        value['mainDialogue']=True
+        value['runControl']=event.get_extra('_hosted_run_control')
     # Classifications only: no author ID, message text, credential or tool args.
     source=getattr(work,'source',None)
     config=lease.get('config') if isinstance(lease,dict) else None
@@ -426,6 +429,7 @@ def observe_wire_request(request):
             if expected is not None:_append_only_failure(value,lease,'append_only_wire_unreadable')
             return
         if isinstance(payload,dict):
+            value['streamRequested']=payload.get('stream') is True
             model=payload.get('model')
             value['model']=model if isinstance(model,str) and re.fullmatch(r'[\w.:/-]{1,128}',model) else None
             if value['phase']=='embedding':
@@ -537,6 +541,12 @@ def decision_prefix_fields(key,messages):
     return fields
 
 
+def main_attempt(provider):
+    value=_attempt.get()
+    if value and not value['ended'] and value.get('mainDialogue') and value['provider'] is provider:
+        return value
+
+
 def transport_started():
     value=_attempt.get()
     if not value:return None
@@ -568,7 +578,9 @@ def summary_stream_progress(provider,notify):
 def observe_stream_chunk(response):
     """Count SDK deltas before the provider wrapper consumes them."""
     value=_attempt.get()
-    if not value or value['ended'] or value['phase'] not in ('small_summary','big_merge') or not getattr(response,'is_chunk',False):return
+    if not value or value['ended'] or not getattr(response,'is_chunk',False):return
+    read=value.get('mainRead')
+    if not read and value['phase'] not in ('small_summary','big_merge'):return
     value.setdefault('streamContentChars',0)
     advanced=False
     for field,key in (('completion_text','streamContentChars'),('reasoning_content','streamReasoningChars')):
@@ -576,6 +588,9 @@ def observe_stream_chunk(response):
         if isinstance(text,str):
             value[key]=value.get(key,0)+len(text)
             if text:advanced=True
+    if read:
+        if advanced:read.progress()
+        return
     owner=_auxiliary.get()
     if advanced and owner and owner.get('streamProgress') and owner['attempts'] and owner['attempts'][-1] is value:
         owner['streamProgress']()
@@ -604,6 +619,7 @@ def finish_attempt(status,response=None,reason=None):
     record_diagnostic(value.get('lease'),{'kind':'request_result','attemptId':value['attemptId'],'phase':value['phase'],'workId':value['workId'],
         'status':status,'reason':reason,'durationMs':round((time.monotonic()-value['started'])*1000),'firstResponseMs':value.get('firstResponseMs'),'costStatus':'unknown',
         'diagnosticDetail':detail,'model':value.get('model'),'wireCount':value.get('wireIndex',0),
+        **({'timeoutPhase':value['timeoutPhase']} if value.get('timeoutPhase') else {}),
         **(usage_evidence(response) if response is not None else
            {'contentChars':value['streamContentChars'],'reasoningChars':value.get('streamReasoningChars'),
             'reasoningReported':'streamReasoningChars' in value,'partialOutputReported':True} if 'streamContentChars' in value else {})})

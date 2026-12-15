@@ -30,7 +30,7 @@ test('message intents require a complete scope instead of an ambiguous QQ number
 test('autonomy defaults remain passive; invalid budgets and permissions are rejected',()=>{
  assert.equal(defaultAutonomyConfig.mode,'passive');assert.equal(defaultAutonomyConfig.rollout,'live');
  assert.equal(defaultAutonomyConfig.minSleepSeconds,300);
- assert.equal(defaultAutonomyConfig.cycleModelCalls,24);assert.equal(defaultAutonomyConfig.cycleToolCalls,32);assert.equal(defaultAutonomyConfig.cycleTokenBudget,500000);
+ assert.equal(defaultAutonomyConfig.cycleModelCalls,24);assert.equal(defaultAutonomyConfig.cycleToolCalls,32);assert.equal(defaultAutonomyConfig.cycleTokenBudget,1000000);assert.equal(defaultAutonomyConfig.activityTokenBudget,1000000);
  assert.equal(defaultAutonomyConfig.fatigueEnabled,true);assert.equal(defaultAutonomyConfig.fatigueWindowMinutes,60);
  assert.throws(()=>AutonomyConfigSchema.parse({fatigueWindowMinutes:0}));
  assert.equal(AutonomyConfigSchema.safeParse({groupAllowlist:['12345']}).success,false,'a second group whitelist must not return');
@@ -152,7 +152,7 @@ test('proactive disables model-origin registration while user reminder provenanc
   const claim=await repo.claim('proactive-switch');assert.ok(claim);
   const goals=(await repo.view('ta','a')).goals;
   assert.equal(goals.find(g=>g.id===request.id)!.status,'active');
-  const activity=await repo.planActivity(claim,{});
+  const activity=await repo.planActivity(claim,{});assert.ok(activity);
   assert.equal(activity.target,'');assert.equal(activity.kind,'research');
   assert.equal(goals.find(g=>g.id===reminder.id)!.source.origin,undefined,'user Goal provenance is preserved rather than becoming a fixed send target');
   assert.equal((await repo.view('tb','b')).goals.length,0);
@@ -231,7 +231,7 @@ test('expired lease recovers pending effects as unknown and conservatively settl
   const c=await repo.claim('old-node');
   c.activationWake=c.wakes.find((wake:any)=>wake.reason==='handoff-due');assert.ok(c.activationWake);
   c.consumeWake=c.activationWake.dedupe_key;
-  const out={action:await repo.planActivity(c,{})};await repo.markExecuting(c,out.action.id);
+  const out={action:await repo.planActivity(c,{})};assert.ok(out.action);await repo.markExecuting(c,out.action.id);
   // A pre-dispatch reservation survives the process crash as unknown cost.
   await qqExternalBudget(db,{id:'a',tenant_id:'ta'},{workId:out.action.id,epoch:c.epoch,logicalActionId:'fixture-effect',phase:'reserve'});
   await db.query("UPDATE autonomy_settings SET lease_until=now()-interval '1 second' WHERE bot_id='a'");
@@ -258,7 +258,7 @@ test('fresh self wakes do not replay partial or uncertain prior deliveries',asyn
   const goalOne=randomUUID(),goalTwo=randomUUID();
   await handoffGoal(db,'a','ta',goalOne);await handoffGoal(db,'a','ta',goalTwo,3600000);
   const view=await repo.view('ta','a');
-  const out={action:await repo.planActivity(first,{})};assert.equal(await repo.markExecuting(first,out.action.id),true);
+  const out={action:await repo.planActivity(first,{})};assert.ok(out.action);assert.equal(await repo.markExecuting(first,out.action.id),true);
   await repo.feedback(first,out.action.id,{status:'partial',summary:'one confirmed bubble; remaining output canceled before dispatch',effects:[{id:out.action.id+':0',status:'confirmed',receipt:'actual-first-receipt'}]});
   await repo.finish(first,{tokens:100,modelCalls:1,toolCalls:0,externalActions:1},'handoff_executed');
   // A settled partial no longer blocks the target; a distinct uncertain one does.
@@ -266,7 +266,7 @@ test('fresh self wakes do not replay partial or uncertain prior deliveries',asyn
   await repo.wake('ta','a',2,'fixture',0);
   const second=await repo.claim('delivery-owner-2');assert.ok(second);
   const view2=await repo.view('ta','a');
-  const next={action:await repo.planActivity(second,{})};
+  const next={action:await repo.planActivity(second,{})};assert.ok(next.action);
   assert.equal(await repo.markExecuting(second,next.action.id),true,'a settled partial was treated as a permanently unknown send');
   await repo.feedback(second,next.action.id,{status:'partial',summary:'one confirmed and one uncertain effect',effects:[{id:next.action.id+':0',status:'confirmed',receipt:'actual-next-receipt'},{id:next.action.id+':1',status:'unknown'}]});
   await repo.finish(second,{tokens:100,modelCalls:1,toolCalls:0,externalActions:2},'waiting_receipt');
@@ -274,7 +274,7 @@ test('fresh self wakes do not replay partial or uncertain prior deliveries',asyn
   await repo.wake('ta','a',2,'fixture',0);
   const third=await repo.claim('delivery-owner-3');assert.ok(third);
   const view3=await repo.view('ta','a');
-  const blocked={action:await repo.planActivity(third,{})};
+  const blocked={action:await repo.planActivity(third,{})};assert.ok(blocked.action);
   assert.equal(await repo.markExecuting(third,blocked.action.id),true,'a fresh self wake is not a replay of the uncertain send; step recovery keeps its original identity');
   assert.equal(await repo.markExecuting(first,out.action.id),false,'settled actions must never be replayed');
   assert.deepEqual((await repo.unconfirmed('ta','a')).map((a:any)=>a.id),[next.action.id]);
@@ -363,7 +363,7 @@ test('finalized-cycle executing orphan becomes receipt-only unknown, with tenant
   await repo.configure('ta','a',1,{mode:'active'});await repo.applied('ta','a',2);
   const id=randomUUID();await handoffGoal(db,'a','ta',id);
   const claim=await repo.claim('orphan-owner');assert.ok(claim);
-  const action=({action:await repo.planActivity(claim,{})}).action;
+  const action=({action:await repo.planActivity(claim,{})}).action;assert.ok(action);
   assert.equal(await repo.markExecuting(claim,action.id),true);
   assert.equal((await repo.unconfirmed('ta','a')).length,0,'a live execution is not an orphan');
   await repo.finish(claim,{tokens:0,modelCalls:0,toolCalls:0,externalActions:0},'fixture_feedback_lost');
@@ -381,7 +381,7 @@ test('chat cancellation projection abandons only its source-bound goal and prese
  const{db,repo}=await fixture();try{
   await repo.configure('ta','a',1,{mode:'active'});await repo.applied('ta','a',2);
   const id=randomUUID();await handoffGoal(db,'a','ta',id);
-  const c=await repo.claim('cancel-owner');const action=({action:await repo.planActivity(c,{})}).action;
+  const c=await repo.claim('cancel-owner');const action=({action:await repo.planActivity(c,{})}).action;assert.ok(action);
   await repo.markExecuting(c,action.id);
   await repo.feedback(c,action.id,{status:'unknown',summary:'external ACK unknown',effects:[{id:'original-effect',status:'unknown'}]});
   const request={id,botId:'a',tenantId:'ta',scope:'private:23456789',senderId:'23456789',eventId:'true-event'};
@@ -392,5 +392,22 @@ test('chat cancellation projection abandons only its source-bound goal and prese
   assert.equal((await repo.view('ta','a')).goals[0].status,'abandoned');
   const saved=(await db.query('SELECT decision FROM autonomy_cycles WHERE id=$1',[action.id]))[0];
   assert.equal(saved.decision.receiptPending,true);assert.equal(JSON.stringify(saved).includes('original-effect'),false,'receipt content remains with original Work');
+ }finally{await db.close()}
+});
+
+test('budget migration upgrades the default pair once without lifting daily or custom budgets',async()=>{
+ const {db,repo}=await fixture();
+ try{
+  const old={mode:'active',cycleTokenBudget:500000,activityTokenBudget:500000};
+  await repo.configure('ta','a',1,old);
+  await repo.configure('tb','b',1,{...old,dailyTokenBudget:600000});
+  const migrate=await readFile('packages/database/migrations/026_autonomy_default_budget.sql','utf8');
+  await db.query(migrate);
+  const settings=async()=>db.query('SELECT config FROM autonomy_settings ORDER BY bot_id');
+  const [a,b]=await settings();
+  assert.equal(a.config.cycleTokenBudget,1000000);assert.equal(a.config.activityTokenBudget,1000000);
+  assert.equal(b.config.cycleTokenBudget,500000);assert.equal(b.config.dailyTokenBudget,600000);
+  await repo.configure('tb','b',2,{...old,activityTokenBudget:40000});
+  const before=await settings();await db.query(migrate);assert.deepEqual(await settings(),before);
  }finally{await db.close()}
 });
