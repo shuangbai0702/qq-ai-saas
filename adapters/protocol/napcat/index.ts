@@ -1,4 +1,5 @@
-import {QQ_ONEBOT_CAPABILITIES} from '../../../packages/contracts/index.js';
+import {runtimeIpc} from '../../../packages/shared/runtime-ipc.js';
+import {protocolCapabilities} from '../../../packages/contracts/index.js';
 import {createHash,randomBytes} from 'node:crypto';import path from 'node:path';import {readFile,writeFile,mkdir,access} from 'node:fs/promises';
 import {atomicJson} from '../../../packages/shared/fs-atomic.js';
 import type {ProtocolAdapter,ProtocolContext,LoginSnapshot,Health,ProcessHostLike} from '../../../packages/contracts/index.js';
@@ -25,8 +26,30 @@ export class NapCatAdapter implements ProtocolAdapter{
   }
   const u=new URL(s.url);if(u.hostname!=='127.0.0.1'||u.protocol!=='http:')throw new Error('NapCat管理端点仅允许本机HTTP');return{settings:s,result:s}})
  }
- async request(ctx:ProtocolContext,action:string,body:unknown={},retry=true):Promise<any>{const s=await this.settings(ctx);let credential=this.credentials.get(ctx.botId);if(!credential||credential.until<Date.now()){const r=await fetch(s.url+'/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({hash:createHash('sha256').update(s.webuiToken+'.napcat').digest('hex')}),signal:AbortSignal.timeout(4000)});const data:any=await r.json();if(!data.data?.Credential)throw new Error('NapCat管理认证失败');credential={credential:data.data.Credential,until:Date.now()+3000000};this.credentials.set(ctx.botId,credential)}
- const r=await fetch(s.url+action,{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${credential.credential}`},body:JSON.stringify(body),signal:AbortSignal.timeout(4000)});const data:any=await r.json();if(data.code!==0){if(retry&&String(data.message).includes('Unauthorized')){this.credentials.delete(ctx.botId);return this.request(ctx,action,body,false)}throw new Error('NapCat管理请求失败：'+(data.message||'unknown'))}return data.data}
+ async request(ctx:ProtocolContext,action:string,body:unknown={},retry=true):Promise<any>{
+  const settings=await this.settings(ctx),url=new URL(settings.url);
+  const port=Number(url.port||80),base=url.pathname.replace(/\/$/,'');
+  let credential=this.credentials.get(ctx.botId);
+  if(!credential||credential.until<Date.now()){
+   const hash=createHash('sha256').update(settings.webuiToken+'.napcat').digest('hex');
+   const response=await runtimeIpc(port,base+'/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:{hash},timeoutMs:4000});
+   const data=await response.json();
+   if(!response.ok||!data.data?.Credential)throw new Error('NapCat管理认证失败');
+   credential={credential:data.data.Credential,until:Date.now()+3000000};
+   this.credentials.set(ctx.botId,credential);
+  }
+  const headers={'Content-Type':'application/json',Authorization:'Bearer '+credential.credential};
+  const response=await runtimeIpc(port,base+action,{method:'POST',headers,body,timeoutMs:4000});
+  const data=await response.json();
+  if(!response.ok||data.code!==0){
+   if(retry&&String(data.message).includes('Unauthorized')){
+    if(this.credentials.get(ctx.botId)===credential)this.credentials.delete(ctx.botId);
+    return this.request(ctx,action,body,false);
+   }
+   throw new Error('NapCat管理请求失败：'+(data.message||'unknown'));
+  }
+  return data.data;
+ }
  async provision(ctx:ProtocolContext){await this.writeManifest(ctx,await this.settings(ctx))}
  private async writeManifest(ctx:ProtocolContext,s:NapcatSettings){
   const port=proxyPort();
@@ -72,7 +95,7 @@ export class NapCatAdapter implements ProtocolAdapter{
  }
  async cancelLogin(ctx:ProtocolContext){const s=await this.settings(ctx);if(!s.launcher)throw new Error('外部NapCat实例不受进程管理；无法保证撤销二维码，请管理员配置launcher');await this.stop(ctx.botId)}
  async queryIdentity(ctx:ProtocolContext){const s=await this.getLoginState(ctx);return s.state==='online'?s.uin||null:null}
- getCapabilities(){return['qr','private-management-api',...QQ_ONEBOT_CAPABILITIES]}
+ getCapabilities(){return protocolCapabilities('napcat')}
  async getHealth(ctx:ProtocolContext):Promise<Health>{
   const p=await this.host.inspect(ctx.botId,'protocol');
   try{

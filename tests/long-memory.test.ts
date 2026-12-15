@@ -1,3 +1,4 @@
+import {assertPythonSuite} from './helpers/python-suite.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
@@ -27,6 +28,6 @@ test('independent embedding address is visible and changes preserve Bot behavior
 });
 
 test('bounded summary and personal fact semantics, independent SDK and late deletion fences',{timeout:30000},async()=>{
- const output=await new Promise<string>((resolve,reject)=>execFile(path.resolve(`references/astrbot/.venv/${process.platform==='win32'?'Scripts/python.exe':'bin/python'}`),['-B','tests/long_memory_test.py'],{windowsHide:true,timeout:25000},(error,stdout,stderr)=>error?reject(new Error(`${error}\n${stdout}\n${stderr}`)):resolve(stdout+stderr)));
- assert.match(output,/Ran 17 tests/);assert.match(output,/OK/);
+ const output=await new Promise<string>((resolve,reject)=>execFile(path.resolve(`references/astrbot/.venv/${process.platform==='win32'?'Scripts/python.exe':'bin/python'}`),['-B','tests/long_memory_test.py','-v'],{windowsHide:true,timeout:25000},(error,stdout,stderr)=>error?reject(new Error(`${error}\n${stdout}\n${stderr}`)):resolve(stdout+stderr)));
+ assertPythonSuite(output,11,'test_failed_debt_survives_restart_and_no_duplicate_partial_round');
 });

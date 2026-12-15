@@ -1,3 +1,4 @@
+import {present} from './helpers/tool-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -32,7 +33,7 @@ test('B站准入/幂等/完成仅使用原SQLite Work，不依赖PG ToolEffects�
  const request:any={operation:'analyze',args:{bvid:'BV1111111111',question:'观察公开片段'},workId:claim.cycleId,stepId:'one',authority:'autonomous',epoch:claim.epoch,deadlineAt:Date.now()+300000};
  const first=await tools.admit(bot,request),same=await tools.admit(bot,{...request,stepId:'two'});assert.equal(first.id,same.id);
  await assert.rejects(()=>tools.admit(bot,{...request,args:{...request.args,bvid:'BV2222222222'}}),/identity_conflict/);
- const running=await tools.claim('original-executor');assert.equal(running.id,first.id);
+ const running=present(await tools.claim('original-executor'));assert.equal(running.id,first.id);
  await tools.checkpoint(running,{modelRequests:1});
  const budget=(v:ModelRequestBudget)=>cycleModelBudget(db,bot,v,transport);
  await db.query("UPDATE autonomy_cycles SET budget=budget||'{\"cycleModelCalls\":1}'::jsonb WHERE id=$1",[claim.cycleId]);
@@ -47,10 +48,10 @@ test('B站准入/幂等/完成仅使用原SQLite Work，不依赖PG ToolEffects�
  assert.equal((await tools.rpc(running,'advance',{id:running.id,owner:running.lease_owner,phase:'check'})).accepted,true);
  await db.query("INSERT INTO autonomy_goals(id,bot_id,tenant_id,origin,status,title,reason,success_condition,source) VALUES('00000000-0000-4000-8000-000000000021','bot','tenant','model','active','current','intent','done','{\"scope\":\"self\"}')");
  const ended=await autonomy.updateGoal(bot,{scope:'self',senderId:'0',work:{id:claim.cycleId,epoch:claim.epoch}},{goalId:'00000000-0000-4000-8000-000000000021',expectedRevision:1,changes:{status:'completed'}});
- assert.equal(ended.status,'updated');assert.equal((await tools.get('tenant','bot',running.id)).state,'claimed','Goal completion does not consume an in-flight Work');
+ assert.equal(ended.status,'updated');assert.equal(present((await tools.get('tenant','bot',running.id))).state,'claimed','Goal completion does not consume an in-flight Work');
  const result:any={schemaVersion:'fishbot.tool-result.v1',actionId:running.id,execution:'completed',receipt:{status:'not_applicable'},data:{analysis:'真实隔离回执，无模型调用'},usage:{modelRequests:1,costStatus:'unknown',providerUsage:{total_tokens:40}},versions:{adapter:'fixture'}};
  await tools.finish(running,result);
- const completed=await tools.get('tenant','bot',running.id);assert.deepEqual(completed.result,result);assert.equal(completed.state,'finished');
+ const completed=present(await tools.get('tenant','bot',running.id));assert.deepEqual(completed.result,result);assert.equal(completed.state,'finished');
  await autonomy.finish(claim,{tokens:0,modelCalls:0,toolCalls:1,externalActions:0},'activity_completed');
  // Simulate process loss after the native receipt but before PG settlement.
  await tools.reconcileBudgets(bot);await tools.reconcileBudgets(bot);
@@ -58,11 +59,11 @@ test('B站准入/幂等/完成仅使用原SQLite Work，不依赖PG ToolEffects�
  assert.equal(settled.budget.modelRequests['actual-media'].status,'settled');assert.equal(Number(settled.usage.mediaTokens),40);
  await autonomy.wake('tenant','bot',claim.epoch,'tool-completed',0,running.id);
  const next=await autonomy.claim('next-owner');assert.ok(next);
- const item=await tools.completion(bot,'autonomous',claim.epoch,next.cycleId);assert.equal(item.id,running.id);assert.match(item.owner,/^[a-f0-9-]{36}$/);
+ const item=present(await tools.completion(bot,'autonomous',claim.epoch,next.cycleId));assert.equal(item.id,running.id);assert.match(item.owner,/^[a-f0-9-]{36}$/);
  assert.equal(await tools.completion(bot,'autonomous',claim.epoch,'duplicate'),null);
  const continuation=await autonomy.planToolContinuation(next,{},item);assert.equal(continuation?.continuation.result.data.analysis,result.data.analysis);
  assert.equal(JSON.stringify((await db.query('SELECT decision FROM autonomy_cycles WHERE id=$1',[next.cycleId]))[0]).includes(result.data.analysis),false);
  assert.equal((await tools.acknowledgeCompletion(bot,item.id,item.owner,'done',next.cycleId)).updated,true);
- assert.equal((await tools.get('tenant','bot',running.id)).completion_state,'done');
+ assert.equal(present((await tools.get('tenant','bot',running.id))).completion_state,'done');
  assert.equal((await db.query("SELECT 1 FROM information_schema.tables WHERE table_name IN ('tool_effects','autonomy_actions')")).length,0);
 });

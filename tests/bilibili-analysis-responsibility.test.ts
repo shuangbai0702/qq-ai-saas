@@ -1,3 +1,4 @@
+import {expectFields} from './helpers/tool-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -48,5 +49,5 @@ test('analysis responsibility deduplication preserves changed question and reque
  const changedQuestion=await repo.admit(bot,call('question',{workId:'next-work',args:{...call('unused').args,question:'inspect a new detail'}}));
  const changedRange=await repo.admit(bot,call('range',{workId:'next-work',args:{...call('unused').args,start:30,seconds:15}}));
  assert.notEqual(changedQuestion.id,original.id);assert.notEqual(changedRange.id,original.id);assert.notEqual(changedRange.id,changedQuestion.id);
- assert.equal(changedRange.args.start,30);assert.equal(changedRange.args.seconds,15);
+ assert.equal(expectFields(changedRange.args).start,30);assert.equal(expectFields(changedRange.args).seconds,15);
 });

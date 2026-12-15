@@ -15,7 +15,7 @@ test('one unreachable Worker does not starve other bridges or the executor queue
  let claimed=0,accountTicks=0;const reconciled:string[]=[],logs:string[]=[];
  executor.repo.pending=async(b:any)=>{if(b.id==='failed')throw new TypeError('fetch failed',{cause:Object.assign(new Error('SECRET_CREDENTIAL_DO_NOT_LOG'),{code:'ECONNREFUSED'})});return[]};
  executor.repo.reconcileBudgets=async(b:any)=>{reconciled.push(b.id)};
- executor.repo.claim=async()=>{claimed++;return undefined};executor.accounts.tick=async()=>{accountTicks++};
+ executor.repo.claim=async()=>{claimed++;return null};executor.accounts.tick=async()=>{accountTicks++};
  t.mock.method(console,'error',(...args:unknown[])=>{logs.push(args.join(' '))});
  await executor.run(new AbortController().signal);
  assert.deepEqual(reconciled,['healthy']);assert.equal(claimed,1);assert.equal(accountTicks,1);
@@ -49,11 +49,12 @@ test('stopping during a pending-queue read does not publish a late bridge',async
 });
 
 test('invalid runtime queue responses remain errors rather than empty queues',async()=>{
- const repo=new BilibiliTools({query:async()=>[]} as any);
+ let response:unknown;
+ const repo=new BilibiliTools({query:async()=>[{bot_id:'bot',tenant_id:'tenant',generation:1,revision:1}]} as any,async()=>response);
  repo.settings=async()=>({revision:1,config:{enabled:false}} as any);
  for(const value of [null,{}, {pending:null},{pending:[null]}]){
-  repo.rpc=async()=>value;
+  response=value;
   await assert.rejects(repo.pending({id:'bot',tenant_id:'tenant'}),{code:'runtime_invalid_response',statusCode:503});
  }
- repo.rpc=async()=>({pending:[]});assert.deepEqual(await repo.pending({id:'bot',tenant_id:'tenant'}),[]);
+ response={pending:[]};assert.deepEqual(await repo.pending({id:'bot',tenant_id:'tenant'}),[]);
 });

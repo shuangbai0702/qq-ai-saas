@@ -1,3 +1,4 @@
+import {protocolCapabilities} from '../../../packages/contracts/index.js';
 import path from 'node:path';import {mkdir,writeFile,readFile,rm} from 'node:fs/promises';import type {ProtocolAdapter,ProtocolContext,LoginSnapshot,ProcessHostLike} from '../../../packages/contracts/index.js';
 export class EulerAdapter implements ProtocolAdapter{
  constructor(private host:ProcessHostLike,private source:string,private python:string){}
@@ -7,7 +8,7 @@ export class EulerAdapter implements ProtocolAdapter{
  async getLoginState(ctx:ProtocolContext):Promise<LoginSnapshot>{try{const state=JSON.parse(await readFile(path.join(ctx.root,'qq/login-state.json'),'utf8'));if(!['failed','expired','canceled','verification_required'].includes(state.state)&&!(await this.host.inspect(ctx.botId,'protocol')))return{state:'failed',message:'Euler进程已退出，请检查签名服务与运行日志'};return state}catch{return{state:'starting'}}}
  async cancelLogin(ctx:ProtocolContext){await this.stop(ctx.botId)}
  async queryIdentity(ctx:ProtocolContext){const s=await this.getLoginState(ctx);return s.state==='online'?s.uin||null:null}
- getCapabilities(){return ['qr','cancel','requires-uin','requires-signer','onebot-reverse-ws','text','image','record']}
+ getCapabilities(){return protocolCapabilities('euler')}
  async getHealth(ctx:ProtocolContext){const p=await this.host.inspect(ctx.botId,'protocol');const s=await this.getLoginState(ctx);return{alive:!!p,ready:!!p,online:!!p&&s.state==='online',loginState:s.state,pid:p?.pid,rssBytes:p?.rssBytes,mode:'real'}}
  async stop(id:string){await this.host.stop(id,'protocol')}
 }

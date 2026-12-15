@@ -55,34 +55,41 @@ class Continuity(unittest.IsolatedAsyncioTestCase):
         for i in range(1050):self.store.reflection.incoming(self.scope,self.person,str(i),'x'*800,self.now+2)
         self.assertLessEqual(self.db.execute('SELECT count(*) FROM memory_pending').fetchone()[0],1000)
         recent=self.store.reflection.recent(self.private,self.person,now=self.now+3)
-        self.assertLessEqual(sum(len(json.dumps(r,ensure_ascii=False,separators=(',',':'))) for r in recent),3000)
+        from memory_reflection import GROUP_ROUND_MESSAGES
+        self.assertEqual([r['source_event'] for r in recent],[str(i) for i in range(1050-GROUP_ROUND_MESSAGES,1050)])
+        self.assertTrue(all(r['text']=='x'*800 for r in recent))
     async def test_successful_summary_atomically_replaces_only_covered_pending(self):
         self.pending();self.seed();calls=[]
         async def chat(**kw):calls.append(kw);return NS(completion_text=json.dumps({'summary':'真实群聊摘要'}))
         await self.summarize(chat)
-        payload=json.loads(calls[0]['prompt']);turns=payload['turns'] if isinstance(payload,dict) else payload
-        self.assertIn('unanswered',{r['event'] for r in turns+payload.get('incomplete_material',[])},'legacy missing captures must still be offered as honest available fragments')
+        wire=json.dumps(calls[0],ensure_ascii=False,default=str)
+        self.assertEqual(wire.count('刚在群里开头了'),1)
+        self.assertIn('unanswered',wire)
         self.assertEqual(self.store.reflection.recent(self.private,self.person),[])
-        self.assertEqual(self.store.reflection.recall(self.private,'真实群聊',subject=self.person),[],'a query cannot pull another scope summary into this foundation')
+        from memory_scope import summary_rows
+        self.assertEqual(summary_rows(self.db,'private:87654321','87654321'),[])
         foundation=self.store.reflection.foundation(self.scope)
         self.assertEqual(len(foundation),1)
         self.assertEqual(foundation[0]['summary'],'真实群聊摘要')
         self.assertEqual(foundation[0]['source_scope'],self.scope)
-        self.assertEqual(self.store.reflection.recall(self.scope,'完全无关查询',subject=self.person),foundation)
+        self.assertEqual(self.store.reflection.foundation(self.private),foundation)
         self.assertEqual(len(calls),1)
     async def test_new_messages_and_updated_answer_while_compressing_are_retained(self):
         self.pending();self.seed();entered=asyncio.Event();release=asyncio.Event()
         async def chat(**kw):entered.set();await release.wait();return NS(completion_text=json.dumps({'summary':'摘要只覆盖旧版本'}))
         task=asyncio.create_task(self.summarize(chat));await asyncio.wait_for(entered.wait(),3)
-        self.store.reflection.record(self.scope,self.person,'unanswered','刚在群里开头了','后来真实回复',self.now+6)
-        self.pending('newer');release.set();await task
-        records=self.store.reflection.recent(self.private,self.person,now=self.now+7)
+        self.store.reflection.record(self.scope,self.person,'unanswered','刚在群里开头了','后来真实回复',self.now+32)
+        self.store.reflection.incoming(self.scope,self.person,'newer','刚在群里开头了',self.now+33);release.set();await task
+        records=self.store.reflection.recent(self.private,self.person,now=self.now+34)
         # A concurrent change invalidates the summary CAS; earlier originals
         # also remain until a new valid summary and Journal handoff succeed.
-        self.assertTrue({'unanswered','newer'}<={r['source_event'] for r in records})
+        self.assertIn('newer',{r['source_event'] for r in records})
+        self.assertLessEqual(len(records),16)
+        pending=dict(self.db.execute('SELECT event,question FROM memory_pending WHERE scope=?',(self.scope,)))
+        self.assertTrue({'unanswered','newer'}<=pending.keys(),pending.keys())
         self.assertEqual(self.db.execute('SELECT count(*) FROM memory_summaries').fetchone()[0],0)
         self.assertEqual(self.db.execute("SELECT count(*) FROM memory_pending WHERE event LIKE 'answered%' ").fetchone()[0],30)
-        self.assertEqual(next(r for r in records if r['source_event']=='unanswered')['text'],'刚在群里开头了')
+        self.assertEqual(pending['unanswered'],'刚在群里开头了')
         self.assertEqual(self.db.execute('SELECT answer FROM memory_pending WHERE event=?',('unanswered',)).fetchone()[0],'后来真实回复')
     async def test_failure_and_stale_summary_do_not_erase_pending(self):
         self.pending();self.seed()

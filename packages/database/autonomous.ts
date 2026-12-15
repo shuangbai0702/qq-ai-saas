@@ -1,13 +1,11 @@
 import {refreshNextWake,scheduleWake} from './autonomy-wakes.js';
-import {BilibiliTools} from './bilibili-tools.js';
-import type {RuntimeCall} from '../shared/runtime-client.js';
-import {externalCount,biliWorkEffects} from './external-action-budget.js';
+import {externalCount} from './external-action-budget.js';
 import {modelRequestTotals} from './model-request-budget.js';
 import {toolRequestTotals} from './tool-request-budget.js';
 import {createHash,randomUUID} from 'node:crypto';
 import type {Sql} from './index.js';
 import {runtimeOnlineSql} from '../shared/runtime-status.js';
-import {MAX_CURRENT_GOALS,AutonomyConfigSchema,defaultAutonomyConfig,TaskHandoffSchema,AutonomousGoalAudienceSchema,AutonomousGoalUpdateSchema,type AutonomousGoalAudience} from '../contracts/autonomous.js';
+import {MAX_CURRENT_GOALS,AutonomyConfigSchema,defaultAutonomyConfig,TaskHandoffSchema,AutonomousGoalAudienceSchema,AutonomousGoalUpdateSchema,type AutonomousGoalAudience,type WorkReceiptKind} from '../contracts/autonomous.js';
 
 const daySql="to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD')";
 // Match the existing 90-second health lifetime at every durable work boundary.
@@ -20,6 +18,14 @@ const waitsForModel=`(w.reason='activity' OR (w.reason='handoff-due' AND
   WHERE prior.bot_id=w.bot_id AND prior.tenant_id=w.tenant_id AND prior.started_at>=w.created_at
     AND prior.budget->>'activationWake'=w.dedupe_key AND prior.finished_at IS NOT NULL
     AND jsonb_typeof(prior.usage->'modelCalls')='number' AND prior.usage->'modelCalls'>'0'::jsonb))))`;
+interface PendingReceipt {
+ id:string;
+ epoch:number;
+ started_at:Date;
+ kind:WorkReceiptKind;
+ continuation?:{id:string;owner:string}|null;
+ receipt_check?:{attempts:number;nextAt:number};
+}
 export class AutonomyConflict extends Error {}
 /** No chat, tool bodies or model prose: those belong to the main Journal. */
 export function observationMetadata(value:any){
@@ -28,7 +34,7 @@ export function observationMetadata(value:any){
   ...(value.result&&typeof value.result==='object'?{result:Object.fromEntries(['status','confirmedMessages','protocolAttempts','protocolConfirmed'].filter(key=>Object.hasOwn(result,key)).map(key=>[key,result[key]]))}:{})};
 }
 export class AutonomyRepository {
- constructor(public db:Sql,private call?:RuntimeCall){}
+ constructor(public db:Sql){}
  /** Complete current responsibility, with original intent and result evidence intact. */
  async goalAudience(bot:any,value:unknown,tx=this.db){
   const audience=AutonomousGoalAudienceSchema.parse(value);
@@ -190,6 +196,12 @@ export class AutonomyRepository {
   if(!current)return;
   const goals=await tx.query("SELECT id,source FROM autonomy_goals WHERE bot_id=$1 AND tenant_id=$2 AND status='active' AND source->>'handoffId'=id",[botId,tenantId]);
   for(const goal of goals)await this.scheduleGoal(tx,tenantId,botId,epoch,goal);
+ }
+ async idlePolicy(tenantId:string,botId:string){
+  const [policy]=await this.db.query(`SELECT s.*,b.generation,b.revision FROM autonomy_settings s
+   JOIN bots b ON b.id=s.bot_id AND b.tenant_id=s.tenant_id
+   WHERE s.bot_id=$1 AND s.tenant_id=$2 AND b.deleted_at IS NULL AND s.lease_owner IS NULL`,[botId,tenantId]);
+  return policy;
  }
  async policies(){return this.db.query("SELECT s.*,b.generation,b.revision,b.desired_state,b.health,b.runtime_mode,b.group_id FROM autonomy_settings s JOIN bots b ON b.id=s.bot_id AND b.tenant_id=s.tenant_id WHERE b.deleted_at IS NULL AND (s.config->>'mode'='active' OR s.runtime_epoch<>s.epoch OR EXISTS(SELECT 1 FROM autonomy_cycles c WHERE c.bot_id=s.bot_id AND c.tenant_id=s.tenant_id AND (c.work_expires_at IS NOT NULL AND (c.reason='lease_expired' OR c.decision->>'receiptPending'='true')))) ORDER BY s.bot_id")}
  async acceptHandoff(bot:any,value:unknown){
@@ -405,32 +417,41 @@ export class AutonomyRepository {
    [id,claim.bot_id,claim.tenant_id,claim.epoch,claim.owner,new Date(expiresAt),wake?.dedupe_key??null,wake?.scheduled??null]);
   return changed.length===1;
  }
- async cancelPlanned(claim:any,id:string,reason:string){
+ async cancelBeforeDispatch(claim:any,id:string){
   if(id!==claim.cycleId)return;
-  await this.db.query("UPDATE autonomy_cycles SET state='canceled',reason=$5 WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 AND epoch=$4 AND state='planned' AND finished_at IS NULL",[id,claim.bot_id,claim.tenant_id,claim.epoch,reason]);
+  // Only the claiming coordinator knows that it never called execute.
+  await this.db.query(`UPDATE autonomy_cycles SET state='canceled',work_expires_at=NULL
+   WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 AND epoch=$4 AND owner=$5
+   AND state IN ('planned','acting') AND finished_at IS NULL`,[id,claim.bot_id,claim.tenant_id,claim.epoch,claim.owner]);
  }
  async feedback(claim:any,id:string,result:any){
   // Execution content and protocol receipts stay in the original Work. Only
   // acknowledge the original completion lease and resolve recovery scheduling.
   if(id!==claim.cycleId)return;
   const uncertain=result.status==='unknown'||(result.effects||[]).some((e:any)=>e.status==='unknown');
-  await this.db.query("UPDATE autonomy_cycles SET decision=jsonb_set(COALESCE(decision,'{}'::jsonb),'{receiptPending}',$4::jsonb,true) WHERE id=$1 AND bot_id=$2 AND tenant_id=$3",[id,claim.bot_id,claim.tenant_id,JSON.stringify(uncertain)]);
-
-  if(!uncertain)await this.db.query("UPDATE autonomy_cycles SET reason='receipt_resolved',decision=COALESCE(decision,'{}'::jsonb)-'receiptCheck' WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 AND finished_at IS NOT NULL AND reason IN ('lease_expired','activity_unknown','tool_continuation_unknown')",[id,claim.bot_id,claim.tenant_id]);
+  // Publish the flag and terminal reason atomically. A delayed uncertain
+  // sample must not reopen an already resolved, finished Work.
+  await this.db.query(`UPDATE autonomy_cycles SET
+   decision=(coalesce(decision,'{}'::jsonb)||jsonb_build_object('receiptPending',$4::boolean))
+     - CASE WHEN $4 THEN ARRAY[]::text[] ELSE ARRAY['receiptCheck'] END,
+   reason=CASE WHEN NOT $4 AND finished_at IS NOT NULL AND reason IN ('lease_expired','activity_unknown','tool_continuation_unknown')
+     THEN 'receipt_resolved' ELSE reason END
+   WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 AND (finished_at IS NULL OR reason='lease_expired' OR decision->>'receiptPending'='true')`,
+   [id,claim.bot_id,claim.tenant_id,uncertain]);
+  return !uncertain;
  }
- async withExternalEffects(claim:any,id:string,result:any){
-  const bili=await biliWorkEffects(this.db,claim.bot_id,claim.tenant_id,id,this.call);
-  const effects=[...(result.effects||[]).filter((e:any)=>e.source!=='bilibili'),...bili];
-  const uncertain=effects.some((e:any)=>e.status==='unknown');
-  const pending=(await new BilibiliTools(this.db,this.call).pending(claim,id)).filter(e=>e.authority==='autonomous'&&e.operation==='analyze');
-  if(pending.length&&result.status==='completed')result={...result,status:'partial',unfinished:[...(result.unfinished||[]),'后台分析结果尚未交回原任务理解：'+pending.map(p=>p.id).join(',')]};
-  return{...result,effects,...(uncertain?{status:effects.some((e:any)=>e.status==='confirmed')?'partial':'unknown'}:{})};
+ async unconfirmed(tenantId:string,botId:string,view:'due'|'admin'='due'){
+  return this.db.query<PendingReceipt>(`SELECT id,epoch,started_at,decision->'receiptCheck' AS receipt_check,
+    CASE WHEN NOT $3 AND decision->'continuation' IS NOT NULL THEN decision->'continuation' END AS continuation,
+    CASE WHEN decision->'continuation' IS NOT NULL THEN 'tool_continuation'
+         WHEN decision->>'reason'='autonomous_moment' THEN 'activity' ELSE 'work' END AS kind
+   FROM autonomy_cycles WHERE bot_id=$1 AND tenant_id=$2 AND finished_at IS NOT NULL AND work_expires_at IS NOT NULL
+    AND (reason='lease_expired' OR decision->>'receiptPending'='true')
+    AND ($3 OR coalesce((decision->'receiptCheck'->>'nextAt')::double precision,0)<=extract(epoch FROM now()))
+   ORDER BY started_at,id LIMIT 2`,[botId,tenantId,view==='admin']);
  }
- async unconfirmed(tenantId:string,botId:string){
-  return this.db.query("SELECT id,id AS cycle_id,'research' AS kind,'核对原Work执行回执' AS objective,jsonb_build_object('receiptCheck',decision->'receiptCheck') AS result FROM autonomy_cycles WHERE bot_id=$1 AND tenant_id=$2 AND finished_at IS NOT NULL AND work_expires_at IS NOT NULL AND (reason='lease_expired' OR decision->>'receiptPending'='true') AND coalesce((decision->'receiptCheck'->>'nextAt')::double precision,0)<=extract(epoch FROM now()) ORDER BY started_at LIMIT 2",[botId,tenantId]);
- }
- async receiptChecked(bot:any,pending:any){
-  const attempts=Math.min(10,Number(pending.result?.receiptCheck?.attempts||0)+1);
+ async receiptChecked(bot:any,pending:PendingReceipt){
+  const attempts=Math.min(10,Number(pending.receipt_check?.attempts||0)+1);
   await this.db.query("UPDATE autonomy_cycles SET decision=jsonb_set(coalesce(decision,'{}'),'{receiptCheck}',$4::jsonb,true) WHERE id=$1 AND bot_id=$2 AND tenant_id=$3 AND finished_at IS NOT NULL AND work_expires_at IS NOT NULL AND (reason='lease_expired' OR decision->>'receiptPending'='true')",[pending.id,bot.bot_id,bot.tenant_id,JSON.stringify({attempts,nextAt:Date.now()/1000+Math.min(300,30*2**Math.min(4,attempts-1))})]);
  }
  private async waitForDailyBudget(tx:Sql,bot:any,message:string){

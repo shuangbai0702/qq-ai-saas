@@ -1,3 +1,4 @@
+import {present} from './helpers/tool-fixture.js';
 import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,readFile} from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import {createHash} from 'node:crypto';
 import {createApp} from '../apps/control-api/src/app.js';import {issueTestInvite} from './helpers/invitations.js';import {openToolWork,attachToolIpc} from './helpers/tool-work.js';
 import {BilibiliExecutor} from '../apps/node-agent/src/bilibili/executor.js';import {BiliWeb} from '../packages/bilibili/web-adapter.js';
@@ -26,7 +27,7 @@ test('DSH Bilibili uses actual catalog, original Work admission, SQLite receipt 
  const source=bilibiliSource({identity,async readManifest(){const settings=await native.repo.settings(bot.tenant_id,id);return{version:1,botId:id,generation:bot.generation,revision:bot.revision,settingsRevision:settings.revision,operations:executor.catalog({config:settings.config})};},async dispatch(request:any,exec:any){
   assert.equal(exec.identity.botId,id);assert(reads.some(r=>r.operation===request.operation));
   const row=await native.repo.admit(bot,{...request,workId,stepId:String(exec.callId),authority:'foreground',senderId:'768687099',origin:{scope,eventId:event,objective:'read public video metadata'},deadlineAt:Date.now()+90000});
-  await executor.execute(await native.repo.claim('isolated-dsh-worker'),exec.signal);receipt=(await native.repo.get(bot.tenant_id,id,row.id)).result;receipts.push({operation:request.operation,execution:receipt.execution,status:receipt.receipt.status,error:receipt.error?.code});return receipt;
+  await executor.execute(await native.repo.claim('isolated-dsh-worker'),exec.signal);receipt=present((await native.repo.get(bot.tenant_id,id,row.id))).result;receipts.push({operation:request.operation,execution:receipt.execution,status:receipt.receipt.status,error:receipt.error?.code});return receipt;
  }});
  const dsh=await installedDsh(),{LlmAdapter}=await dsh.load('dsh-llm');let calls=0;
  class Fixture extends LlmAdapter{async *stream(){

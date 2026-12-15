@@ -1,3 +1,4 @@
+import { protocolCapabilities } from '../../../packages/contracts/index.js';
 import path from 'node:path';
 import type { AiRuntimeContext, BotConfig, ProtocolAdapter, ProtocolContext, ProtocolKind } from '../../../packages/contracts/index.js';
 import { BotConfigSchema } from '../../../packages/contracts/index.js';
@@ -21,13 +22,6 @@ export interface EmbeddedAgentPort {
   applyUserPersona(botId: string, tenantId: string, expectedRevision: number): Promise<boolean>;
   applyUserTools(botId: string, tenantId: string, expectedRevision?:number): Promise<boolean>;
 }
-
-const PROTOCOL_CAPABILITIES: Record<ProtocolKind, string[]> = {
-  mock: ['mock', 'qr', 'cancel', 'text', 'onebot-reverse-ws'],
-  llbot: ['qr','cancel','text','image','record','onebot-reverse-ws','private-management-api','qq-profile','qq-favorites','qzone'],
-  napcat: ['qr', 'text', 'image', 'record', 'onebot-reverse-ws', 'private-management-api'],
-  euler: ['qr', 'cancel', 'requires-uin', 'requires-signer', 'onebot-reverse-ws', 'text', 'image', 'record'],
-};
 
 export interface AiIpcTarget {
   port: number;
@@ -159,9 +153,7 @@ export function createExternalRuntimeControl(db: Sql, _root: string, key: Buffer
 
   return {
     pythonExecutable,
-    protocolCapabilities(protocol) {
-      return [...(PROTOCOL_CAPABILITIES[protocol] || [])];
-    },
+    protocolCapabilities,
     personalModelConnection,
     modelProbeContext,
     logSecrets,
@@ -180,11 +172,11 @@ export function createExternalRuntimeControl(db: Sql, _root: string, key: Buffer
     async mockTransition(bot, body) {
       const [instance] = await db.query('SELECT protocol_port,token FROM instances WHERE bot_id=$1', [bot.id]);
       if (!instance) throw Object.assign(new Error('模拟协议尚未就绪'), { statusCode: 409 });
-      const res = await fetch(`http://127.0.0.1:${instance.protocol_port}/transition`, {
+      const res = await runtimeIpc(instance.protocol_port, '/transition', {
         method: 'POST',
         headers: { Authorization: `Bearer ${instance.token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(2000),
+        body,
+        timeoutMs: 2000,
       });
       if (!res.ok) throw Object.assign(new Error('模拟协议尚未就绪'), { statusCode: 409 });
       return res.json();

@@ -47,9 +47,10 @@ class ConfigurationTests(unittest.TestCase):
   for i in range(120):incoming(self.store.db,'private:'+str(50000000+i),str(50000000+i),'900001','你好',200+i)
   self.assertEqual(len(candidates(self.store.db,self.cfg,500,lambda:0)),1)
  def test_cooldown_does_not_consume_approved_interjection_quota(self):
-  cfg={'trigger':'mention','behavior':{'cooldownSeconds':60,'quietStart':0,'quietEnd':0,'randomReplyProbability':.2,'dailyProactiveLimit':3}}
+  cfg={'trigger':'mention','groups':['12345'],'behavior':{'cooldownSeconds':60,'quietStart':0,'quietEnd':0,'randomReplyProbability':.2,'dailyProactiveLimit':3}}
   self.store.last['group:12345']=200
-  self.assertFalse(self.store.eligible(cfg,'group:12345','12345',False,'聊天',205))
+  self.assertFalse(self.store.eligible(cfg,'group:12345','12345',True,'聊天',205))
+  self.assertFalse(self.store.eligible(cfg,'group:12345','12345',False,'聊天',260))
   self.assertEqual(self.store.db.execute('SELECT count(*) FROM deliveries').fetchone()[0],0)
   self.assertTrue(self.store.eligible(cfg,'group:12345','12345',True,'聊天',260))
   self.assertTrue(autonomy.reserve_send(self.store.db,'group:12345','configuration-test',cfg,260))

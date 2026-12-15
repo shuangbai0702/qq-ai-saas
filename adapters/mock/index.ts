@@ -1,3 +1,4 @@
+import {protocolCapabilities} from '../../packages/contracts/index.js';
 import path from 'node:path';import {mkdir,writeFile} from 'node:fs/promises';import type {ProtocolAdapter,ProtocolContext,LoginSnapshot,ProcessHostLike} from '../../packages/contracts/index.js';
 export class MockProtocolAdapter implements ProtocolAdapter{
  constructor(private host:ProcessHostLike){}
@@ -7,7 +8,7 @@ export class MockProtocolAdapter implements ProtocolAdapter{
  async getLoginState(ctx:ProtocolContext):Promise<LoginSnapshot>{return await this.call(ctx,'/state') as LoginSnapshot}
  async cancelLogin(ctx:ProtocolContext){await this.stop(ctx.botId)}
  async queryIdentity(ctx:ProtocolContext){const s=await this.getLoginState(ctx);return s.state==='online'?s.uin||null:null}
- getCapabilities(){return ['mock','qr','cancel','text','onebot-reverse-ws']}
+ getCapabilities(){return protocolCapabilities('mock')}
  async getHealth(ctx:ProtocolContext){const p=await this.host.inspect(ctx.botId,'protocol');if(!p)return{alive:false,ready:false,online:false,mode:'mock'};let online=false,ready=false;let loginState:LoginSnapshot['state']|undefined;try{loginState=(await this.getLoginState(ctx)).state;online=loginState==='online';ready=true}catch{}return{alive:!!p,ready,online,loginState,pid:p?.pid,rssBytes:p?.rssBytes,mode:'mock'}}
  async stop(id:string){await this.host.stop(id,'protocol')}
 }

@@ -30,7 +30,7 @@ for(const mode of ['passive','active'] as const)test(`native SDK ${mode}: privat
   // Exercise the actual active foreground without scheduling unrelated model work.
   await agent.autonomy.stop();
   const policy=await agent.autonomy.repo.configure(record.tenant_id,id,1,{mode:'active',rollout:'shadow'});
-  await runtimeClient(db)({...record,bot_id:id},'policy',{tenantId:record.tenant_id,botId:id,generation:record.generation,revision:record.revision,epoch:policy.epoch,config:policy.config,until:Date.now()+14000});
+  await runtimeClient(db)({...record,bot_id:id},'policy',{tenantId:record.tenant_id,botId:id,generation:record.generation,revision:record.revision,epoch:policy.epoch,config:policy.config,observedThrough:0,issuedAt:Date.now(),actionId:'',cycleId:'',until:Date.now()+14000});
  }
  await agent.bilibili.publishBridges();
  const actions=()=>mock.call(ctx,'/messages')as Promise<any[]>;
@@ -44,7 +44,7 @@ for(const mode of ['passive','active'] as const)test(`native SDK ${mode}: privat
  await mock.call(ctx,'/message',{sender:'11111111',text:'GROUP_READ_TEST 看看指定群的最近消息'});
  await wait(async()=>requests.some(r=>r.messages?.some((m:any)=>m.role==='tool'&&String(m.content).includes('recent_received'))),'actual group read consumed by native loop');
  if(mode==='active'){
-  await wait(async()=>{const [s]=await db.query('SELECT s.*,b.generation,b.revision FROM autonomy_settings s JOIN bots b ON b.id=s.bot_id WHERE s.bot_id=$1',[id]);const snapshot=await runtimeClient(db)(s,'snapshot',{});return snapshot.foregroundFeedback?.result?.evidence?.some((e:any)=>e.source==='qq_group_context')&&snapshot.foregroundFeedback.result.toolResults.some((r:any)=>r.tool==='hosted_qq_group_context'&&r.status==='returned')},'fresh outer feedback contains real read receipt');
+  await wait(async()=>{const [s]=await db.query('SELECT s.*,b.generation,b.revision FROM autonomy_settings s JOIN bots b ON b.id=s.bot_id WHERE s.bot_id=$1',[id]);const snapshot=await runtimeClient(db)(s,'snapshot',{});return !!snapshot.foregroundFeedback?.result?.evidence?.some((e:any)=>e.source==='qq_group_context')&&!!snapshot.foregroundFeedback.result.toolResults?.some((r:any)=>r.tool==='hosted_qq_group_context'&&r.status==='returned')},'fresh outer feedback contains real read receipt');
  }
  const peerStart=requests.length,groupWritesBefore=(await actions()).filter(x=>x.action==='send_group_msg').length;
  await mock.call(ctx,'/message',{sender:'22222222',text:'普通用户看看功能'});

@@ -114,6 +114,22 @@ class ModelCooldown(unittest.IsolatedAsyncioTestCase):
         autonomy.note_interaction(self.db,self.cfg,'group:12345','22222222',self.now+2)
         self.assertFalse(initiative.paused(self.db,'group:12345',self.now+2))
         self.assertIsNone(await self.group('new',self.now+901));self.assertIsNotNone(await self.group('new',self.now+902))
+    async def test_owner_success_fences_older_failure_only_on_same_model(self):
+        from main_model import availability
+        for auxiliary in ('other', 'primary'):
+            with self.subTest(auxiliary=auxiliary):
+                self.cfg.update(model='primary',auxiliaryModel=auxiliary)
+                self.owner()
+                self.p=Provider({'contact':False,'topic':''})
+                state=availability(self.p)
+                state.settle(state.begin(),False)
+                state.until=0
+                late=state.begin()
+                await self.plan()
+                self.assertEqual(self.metrics['lastOwnerDecision']['contact'],False)
+                state.settle(late,False)
+                self.assertEqual(state.failures,0 if auxiliary=='primary' else 2)
+                self.now+=86400
     async def test_owner_model_pause_expires_and_survives_restart(self):
         self.owner();self.p.answer={'contact':False,'topic':'','cooldown_intervals':1,'cooldown_reason':'busy'}
         await self.plan();self.assertEqual(self.metrics['lastOwnerDecision']['cooldownUntil'],self.now+1800)

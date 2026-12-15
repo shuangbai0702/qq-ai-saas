@@ -3,7 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock,patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'adapters/astrbot'))
-import initiative,bilibili_tools,model_cache
+import initiative,tool_completion,model_cache,dsh_runtime
 from aiocqhttp.exceptions import ApiNotAvailable
 
 
@@ -35,7 +35,7 @@ class InitiativeProtocolRetryTest(unittest.IsolatedAsyncioTestCase):
    'astrbot.core.platform.astr_message_event':{'current_message_event':contextvars.ContextVar('test_event',default=None)},
   }.items():
    m=types.ModuleType(name);m.__dict__.update(values);modules[name]=m
-  with patch.dict(sys.modules,modules),patch.object(initiative.asyncio,'sleep',tick),patch.object(initiative,'time',NS(monotonic=lambda:clock[0],time=lambda:clock[0])),patch.object(initiative,'resume_scope_input',AsyncMock(return_value=False)),patch.object(bilibili_tools,'resume_completion',AsyncMock(return_value=False)),patch.object(model_cache,'record_execution_error',lambda s,e,**kw:recorded.append(type(e).__name__)):
+  with patch.dict(sys.modules,modules),patch.object(initiative.asyncio,'sleep',tick),patch.object(initiative,'time',NS(monotonic=lambda:clock[0],time=lambda:clock[0])),patch.object(initiative,'resume_scope_input',AsyncMock(return_value=False)),patch.object(dsh_runtime,'advance'),patch.object(tool_completion,'resume_completion',AsyncMock(return_value=False)),patch.object(model_cache,'record_execution_error',lambda s,e,**kw:recorded.append(type(e).__name__)):
    task=initiative.start(core,settings,lambda i,s:stores[i],metrics)
    with self.assertRaises(asyncio.CancelledError):await task
   return calls,bots,recorded,metrics,old

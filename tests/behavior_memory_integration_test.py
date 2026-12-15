@@ -131,7 +131,7 @@ class MemoryPolicy(unittest.TestCase):
         row['created']=float('nan')
         with self.assertRaises(ValueError):memory.owned(row)
     def test_linux_missing_swap_falls_back(self):
-        with patch.object(memory,'owned'),patch.object(memory.psutil,'swap_memory') as swap:
+        with patch.object(memory,'owned_tree',return_value=[]),patch.object(memory.psutil,'swap_memory') as swap:
             swap.return_value.total=0
             self.assertEqual(memory.reclaim({},'linux')['reason'],'no-swap')
     def test_ranges_exclude_locked_file_shared(self):

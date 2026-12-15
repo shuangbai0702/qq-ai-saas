@@ -1,3 +1,5 @@
+import type {AutonomousReceiptView} from '../../../packages/contracts/autonomous.js';
+import {readWorkReceipt} from '../../../packages/shared/work-receipts.js';
 import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
 import type {Sql} from '../../../packages/database/index.js';
@@ -27,12 +29,15 @@ export function registerAutonomous(app:FastifyInstance,db:Sql,owned:(req:any,id:
  app.get<{Params:{id:string}}>('/v1/admin/autonomous/:id/receipts',async req=>{
   requireAdmin(req);const id=z.string().uuid().parse(req.params.id);
   const [bot]=await db.query('SELECT id,tenant_id,generation,revision FROM bots WHERE id=$1 AND deleted_at IS NULL',[id]);if(!bot)throw Object.assign(new Error('机器人不存在'),{statusCode:404});
-  const pending=await repo.unconfirmed(bot.tenant_id,bot.id),call=runtimeClient(db),items=[];
+  const pending=await repo.unconfirmed(bot.tenant_id,bot.id,'admin'),call=runtimeClient(db),items:AutonomousReceiptView['items']=[];
   for(const work of pending){
-   const receipt=await call({...bot,bot_id:bot.id},'receipt',{id:work.id},2000).catch(()=>null);
-   items.push({id:work.id,cycle_id:work.id,kind:'research',status:receipt?.result?.status||'unknown',effects:receipt?.effects||[],receipt_check:work.result?.receiptCheck});
+   const receipt=await readWorkReceipt(call,{...bot,bot_id:bot.id},work.id,2000).catch(()=>null);
+   // Only direct QQ protocol IDs are public to this view. Tool response bodies
+   // may contain private data and stay with the owner of the original Work.
+   const effects=(receipt?.effects??[]).map(({id,status,source,receipt})=>({id,status,source,...(!source&&typeof receipt==='string'?{receipt}:{})}));
+   items.push({id:work.id,kind:work.kind,epoch:work.epoch,receipt_check:work.receipt_check,started_at:new Date(work.started_at).toISOString(),cycle_id:work.id,status:receipt?.status||'unknown',effects});
   }
-  return{items,automaticReceiptCheckSeconds:30,automaticReceiptCheckMaxSeconds:300,canResend:false,reason:'按需读取原Work回执；不复制执行历史、不重新派发。QQ离线时保留预算和原Work状态，不自动拉起QQ。'};
+  return{items,automaticReceiptCheckSeconds:30,automaticReceiptCheckMaxSeconds:300,canResend:false,reason:'按需读取原Work回执；不复制执行历史、不重新派发。QQ离线时保留预算和原Work状态，不自动拉起QQ。'} satisfies AutonomousReceiptView;
  });
  app.get<{Params:{id:string}}>('/v1/bots/:id/autonomous',async req=>{
   const bot=await owned(req,req.params.id);const value=await repo.view(bot.tenant_id,bot.id);

@@ -13,12 +13,31 @@ export const toolConflict=(message:string,code=409)=>Object.assign(new Error(mes
 export function canonical(value:any):string{return JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v)}
 
 /** Permissions live in PostgreSQL; execution lives in the original Work only. */
+// The queue carries operation-specific payloads. Only envelope fields
+// are common between DSH and Bilibili and may drive lease decisions here.
+interface ToolJob extends Record<string,unknown> {
+ id:string;work_id:string;step_id:string;operation:string;state:string;authority:string;
+ origin_scope:string;sender_id:string;origin_event:string;config_revision:number;
+ completion_until:string;deadline_at:string;lease_until:string;lease_owner:string;
+ owner:string;input?:{goal?:string};continuation?:{objective?:string;sourceActionId?:string};
+ result?:ToolResult|null;
+}
+interface ToolReplies {
+ admit:ToolJob;get:ToolJob|null;claim:ToolJob|null;completion:ToolJob|null;
+ advance:{accepted:boolean};ack:{ok:boolean;updated:boolean};receipt:{confirmed:boolean};
+ pending:{pending:ToolJob[]};list:{jobs:ToolJob[]};cancel:{cancelRequested:boolean};validate_parent:unknown;
+ budget_receipt:{terminal:boolean;owner:string;dispatched:boolean;receipt?:{status:string};
+                 usage?:ToolResult['usage']&{modelRequestStatus?:string}}|null;
+}
+
 export class BilibiliTools {
  constructor(public db:Sql,private call?:RuntimeCall){}
- async rpc(bot:any,operation:string,data:any={},db=this.db){
+ async rpc<K extends keyof ToolReplies>(bot:any,operation:K,data:Record<string,unknown>,db=this.db):Promise<ToolReplies[K]>{
   const [current]=await db.query('SELECT id AS bot_id,tenant_id,generation,revision FROM bots WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL',[bot.bot_id??bot.id,bot.tenant_id]);
   if(!current)throw toolConflict('机器人不存在',404);
-  return (this.call??runtimeClient(db))(current,'tool',{operation,data});
+  const value=await (this.call??runtimeClient(db))(current,'tool',{operation,data});
+  if(operation==='admit'&&typeof value?.id!=='string')throw toolConflict('工具任务缺少受理回执',503);
+  return value as ToolReplies[K];
  }
  async settings(tenant:string,bot:string,db=this.db){
   const config=BilibiliConfigSchema.parse({});await db.query('INSERT INTO bilibili_settings(bot_id,tenant_id,config) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[bot,tenant,JSON.stringify(config)]);
@@ -197,7 +216,7 @@ export class BilibiliTools {
    const receipt=await this.rpc(bot,'budget_receipt',{id:e.request.effectId});
    if(!receipt?.terminal||receipt.owner!==e.request.owner)continue;
    const tokens=receipt.usage?.providerUsage?.total_tokens;
-   await cycleModelBudget(this.db,bot,{workId:e.id,epoch:e.epoch,requestId:e.request_id,source:'media',effectId:e.request.effectId,owner:e.request.owner,phase:receipt.usage?.modelRequestStatus==='released'?'released':Number.isSafeInteger(tokens)&&tokens>=0?'settled':'unknown',...(Number.isSafeInteger(tokens)&&tokens>=0?{tokens}:{})});
+   await cycleModelBudget(this.db,bot,{workId:e.id,epoch:e.epoch,requestId:e.request_id,source:'media',effectId:e.request.effectId,owner:e.request.owner,phase:receipt.usage?.modelRequestStatus==='released'?'released':typeof tokens==='number'&&Number.isSafeInteger(tokens)&&tokens>=0?'settled':'unknown',...(typeof tokens==='number'&&Number.isSafeInteger(tokens)&&tokens>=0?{tokens}:{})});
   }
   const external=await this.db.query(`SELECT c.id,c.epoch,r.key AS logical_id FROM autonomy_cycles c CROSS JOIN LATERAL jsonb_each(COALESCE(c.budget->'qqExternalRequests','{}')) w CROSS JOIN LATERAL jsonb_each(w.value) r WHERE c.bot_id=$1 AND c.tenant_id=$2 AND w.key=c.id AND r.key LIKE 'bilibili:%' AND r.value->>'status' IN ('reserved','unknown')`,[bot.id??bot.bot_id,bot.tenant_id]);
   for(const e of external){

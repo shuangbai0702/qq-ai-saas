@@ -118,6 +118,11 @@ class Pipeline(unittest.TestCase):
   self.assertEqual([e['receipt'] for e in effects],['100','101','102','103'])
   self.p.internal_effect(work,'set_self_longnick','self')
   self.assertEqual(effect_units(self.p.internal_result('task')['effects']),2)
+  child={'id':'child','source':'dsh','status':'unknown'}
+  self.p.finish_internal(work,{'status':'partial','effects':[{**child,'receipt':'private'}]})
+  recovered=self.p.internal_result('task')['result']['effects']
+  self.assertEqual(len(recovered),6)
+  self.assertEqual(recovered[-1],child)
  def test_internal_failure_cannot_be_finalized_as_silent_success(self):
   for index,status in enumerate(('blocked','canceled','budget_exhausted','unknown','partial')):
    identity={'id':'failed-'+str(index),'tenantId':'t','botId':'logical-bot','epoch':1,'generation':7,'revision':1,'cycleId':'cycle','kind':'research','expiresAt':time.time()*1000+60000}

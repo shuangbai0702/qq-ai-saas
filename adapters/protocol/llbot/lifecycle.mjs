@@ -43,7 +43,7 @@ export function hardenPmhq(Class,Socket,selfInfo,codec={decode:x=>x,encode:x=>x}
   });
  };
  p.httpSend=async function(data,timeout=15000){
-  const response=await fetch(this.httpUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(codec.encode(data)),signal:AbortSignal.timeout(timeout)});
+  const response=await fetch(this.httpUrl,{redirect:'error',method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(codec.encode(data)),signal:AbortSignal.timeout(timeout)});
   if(!response.ok)throw Error('PMHQ HTTP request failed');return codec.decode(await response.json());
  };
  p.sendPB=async function(cmd,pb,timeout=15000){
@@ -54,7 +54,7 @@ export function hardenPmhq(Class,Socket,selfInfo,codec={decode:x=>x,encode:x=>x}
   if(this.fishDisposed)throw Error('PMHQ disposed; outcome unknown');
   return this.unwrapPmhqRes(response,cmd);
  };
- p.fetchPmhqQrcode=async function(){const response=await fetch(this.httpUrl+'get_login_qrcode',{signal:AbortSignal.timeout(4000)});if(!response.ok)throw Error('PMHQ QR unavailable');return response.json()};
+ p.fetchPmhqQrcode=async function(){const response=await fetch(this.httpUrl+'get_login_qrcode',{redirect:'error',signal:AbortSignal.timeout(4000)});if(!response.ok)throw Error('PMHQ QR unavailable');return response.json()};
 }
 
 export function hardenReverse(Class,Socket,lifeCycle){

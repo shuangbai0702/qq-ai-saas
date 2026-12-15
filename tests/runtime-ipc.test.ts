@@ -1,3 +1,4 @@
+import {AutonomyConfigSchema} from '../packages/contracts/autonomous.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -13,7 +14,7 @@ test('autonomous IPC errors retain their operation and original HTTP or timeout 
  const port=(server.address() as import('node:net').AddressInfo).port;
  const client=runtimeClient({query:async(sql:string)=>sql.includes('FROM bots')?[{runtime_mode:'standalone',generation:1,revision:2}]:[{ai_port:port-1,token:'fixture-token'}]} as any);
  const bot={bot_id:'fixture',tenant_id:'tenant',generation:1,revision:2};
- await assert.rejects(()=>client(bot,'policy',{},1000),(error:any)=>error.message==='autonomous_ipc_503'&&error.runtimeOperation==='policy');
+ await assert.rejects(()=>client(bot,'policy',{tenantId:'tenant',botId:'fixture',generation:1,revision:2,epoch:1,config:AutonomyConfigSchema.parse({}),issuedAt:1,until:2,cycleId:'',actionId:'',observedThrough:0},1000),(error:any)=>error.message==='autonomous_ipc_503'&&error.runtimeOperation==='policy');
  await assert.rejects(()=>client(bot,'snapshot',{},200),(error:any)=>error.name==='TimeoutError'&&error.runtimeOperation==='snapshot');
  assert.deepEqual(requests,['/autonomous/policy','/autonomous/snapshot']);
 });
@@ -37,7 +38,7 @@ test('runtime IPC never forwards configuration bodies or trusts health across re
 
 test('video source IPC fences stop and identity changes for dedicated and shared members',async t=>{
  const received:{url:string;headers:http.IncomingHttpHeaders;body:any}[]=[];
- const server=http.createServer(async(req,res)=>{let text='';for await(const part of req)text+=part;received.push({url:req.url!,headers:req.headers,body:JSON.parse(text)});res.setHeader('Content-Type','application/json');res.end('{"ok":true}')});
+ const server=http.createServer(async(req,res)=>{let text='';for await(const part of req)text+=part;received.push({url:req.url!,headers:req.headers,body:JSON.parse(text)});res.setHeader('Content-Type','application/json');res.end('{"valid":true}')});
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
  t.after(async()=>{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()))});
  const port=(server.address() as import('node:net').AddressInfo).port;
@@ -51,22 +52,22 @@ test('video source IPC fences stop and identity changes for dedicated and shared
    throw new Error('unexpected SQL');
   }} as any);
   const bot={bot_id:'fixture',tenant_id:'tenant',generation:3,revision:7};
-  assert.deepEqual(await client(bot,'video_input',{event:'123',owner:'nonce'}),{ok:true});
+  assert.deepEqual(await client(bot,'video_input',{scope:'private:12345',event:'123',owner:'nonce'}),{valid:true});
   const last=received.at(-1)!;
   assert.equal(last.url,mode==='shared'?'/members/fixture/autonomous/video_input':'/autonomous/video_input');
   assert.equal(last.headers.authorization,'Bearer '+(mode==='shared'?'group-token':'instance-token'));
   assert.equal(last.headers['x-member-generation'],'3');assert.equal(last.headers['x-member-revision'],'7');
   assert.equal(last.headers['x-group-generation'],mode==='shared'?'11':undefined);
-  assert.deepEqual(last.body,{event:'123',owner:'nonce'});
+  assert.deepEqual(last.body,{scope:'private:12345',event:'123',owner:'nonce'});
   const count=received.length;
-  await assert.rejects(()=>client({...bot,generation:2},'video_input',{}),/runtime_identity_changed/);
-  await assert.rejects(()=>client({...bot,revision:6},'video_input',{}),/runtime_identity_changed/);
+  await assert.rejects(()=>client({...bot,generation:2},'video_input',{scope:'private:12345',event:'123',owner:'nonce'}),/runtime_identity_changed/);
+  await assert.rejects(()=>client({...bot,revision:6},'video_input',{scope:'private:12345',event:'123',owner:'nonce'}),/runtime_identity_changed/);
   current.desired_state='stopped';
-  await assert.rejects(()=>client(bot,'video_input',{}),/runtime_not_running/);
+  await assert.rejects(()=>client(bot,'video_input',{scope:'private:12345',event:'123',owner:'nonce'}),/runtime_not_running/);
   assert.equal(received.length,count,'stale or stopped preparation must not reach a worker');
-  await client(bot,'tool',{receipt:'confirmed'});
-  assert.equal(received.at(-1)!.body.receipt,'confirmed','stopping cannot discard a real receipt');
+  await client(bot,'tool',{operation:'ack',data:{id:'job',owner:'worker',status:'done'}});
+  assert.equal(received.at(-1)!.body.data.status,'done','stopping cannot discard a real receipt');
   current.desired_state='running';member=false;
-  await assert.rejects(()=>client(bot,'video_input',{}),mode==='shared'?/runtime_group_missing/:/runtime_instance_missing/);
+  await assert.rejects(()=>client(bot,'video_input',{scope:'private:12345',event:'123',owner:'nonce'}),mode==='shared'?/runtime_group_missing/:/runtime_instance_missing/);
  });
 });

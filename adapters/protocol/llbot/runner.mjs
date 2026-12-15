@@ -64,7 +64,7 @@ export async function startRuntime(file,{spawnChild=spawn,clock=()=>Date.now(),f
  }});
  async function profileProof(pid){const proof=JSON.parse(await readFile(path.join(home,'profile-proof.json'),'utf8'));if(proof.botId!==m.botId||proof.generation!==m.generation||proof.profile!==path.join(home,'profile')||!Number.isInteger(proof.pid)||proof.pid!==pid||proof.network!==true||proof.route!==m.egress.route)throw Error('Private QQ profile proof unavailable');return proof}
  async function nativeHealth(){
-  const response=await fetcher(`http://127.0.0.1:${m.pmhqPort}/health`,{signal:requestSignal(3000)});
+  const response=await fetcher(`http://127.0.0.1:${m.pmhqPort}/health`,{redirect:'error',signal:requestSignal(3000)});
   if(!response.ok)throw Error('PMHQ health unavailable');const value=await response.json();
   if(!value||typeof value!=='object'||Array.isArray(value))throw Error('Invalid PMHQ health');
   return value;
@@ -109,7 +109,7 @@ export async function startRuntime(file,{spawnChild=spawn,clock=()=>Date.now(),f
     return send(200,{botId:m.botId,generation:m.generation,ready,login:login.state==='online'&&!ready?{state:'starting'}:login,detail,resources:{strategy:'llbot-owned-components',...resourceStatus,worker:workerMemory?{pid:workerMemory.pid,rssBytes:workerMemory.rss,heapUsed:workerMemory.heapUsed}:null,workerRestarts:workerRestarts.length},components:{pmhq:{pid:pmhq?.pid,alive:!pmhqExited},llbot:{pid:worker?.pid,alive:!!worker},qqnt:{profileIsolated:login.state==='online',nativeOnline,...qqResources}},metrics:{restartRequested:pmhqExited||clock()-lastNativeHealth>(nativeSeen?60000:180000),qqDisconnected,transport:relay.transport}});
    }
    if(request.method==='GET'&&request.url==='/api/login-qrcode'){
-    const upstream=await fetcher(`http://127.0.0.1:${m.webuiPort}/api/login-qrcode`,{headers:{'X-Webui-Token':hash(m.management.token)},signal:requestSignal(4000)});const data=await upstream.json();
+    const upstream=await fetcher(`http://127.0.0.1:${m.webuiPort}/api/login-qrcode`,{redirect:'error',headers:{'X-Webui-Token':hash(m.management.token)},signal:requestSignal(4000)});const data=await upstream.json();
     if(!upstream.ok||!data.success)throw Error('QR unavailable');return send(200,{botId:m.botId,...data});
    }
    if(request.method==='POST'&&request.url?.startsWith('/actions/')){
@@ -151,7 +151,7 @@ export async function startRuntime(file,{spawnChild=spawn,clock=()=>Date.now(),f
    nativeOnline=!!native?.uin&&!!native.uid&&(!m.expectedUin||String(native.uin)===m.expectedUin);
    if(native){lastNativeHealth=clock();nativeSeen=true;qqResources={rssBytes:Number.isFinite(native.memory?.qq_using)?native.memory.qq_using:undefined,cpuPercent:native.cpu?.total>0?Math.max(0,Math.min(100,native.cpu.qq_using/native.cpu.total*100)):undefined}}
    if(wasOnline&&!nativeOnline){offlineAt||=now;qqDisconnected=now-offlineAt>=15000;if(qqDisconnected)relay.disconnectUpstream()}else{offlineAt=0;qqDisconnected=false}
-   const response=await fetcher(`http://127.0.0.1:${m.webuiPort}/api/login-info`,{headers:{'X-Webui-Token':hash(m.management.token)},signal:requestSignal(3000)});const state=await response.json();
+   const response=await fetcher(`http://127.0.0.1:${m.webuiPort}/api/login-info`,{redirect:'error',headers:{'X-Webui-Token':hash(m.management.token)},signal:requestSignal(3000)});const state=await response.json();
    if(!current())return;
    if(!response.ok||!state.success)throw Error('LLBot login probe unavailable');
    if(state.data.online&&nativeOnline){
@@ -164,7 +164,7 @@ export async function startRuntime(file,{spawnChild=spawn,clock=()=>Date.now(),f
     // replacing only OneBot cannot restore QQ or prove a fresh login QR.
     login={state:'failed',message:'QQ会话离线，等待自动恢复'};
    }else{
-    const q=await fetcher(`http://127.0.0.1:${m.webuiPort}/api/login-qrcode`,{headers:{'X-Webui-Token':hash(m.management.token)},signal:requestSignal(3000)});const qr=await q.json();if(!current())return;
+    const q=await fetcher(`http://127.0.0.1:${m.webuiPort}/api/login-qrcode`,{redirect:'error',headers:{'X-Webui-Token':hash(m.management.token)},signal:requestSignal(3000)});const qr=await q.json();if(!current())return;
     const data=qr.success&&qr.data;
     login=data?.qrcodeUrl?{state:'waiting_scan',qr:data.qrcodeUrl}:{state:'starting'};
    }

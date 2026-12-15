@@ -1,4 +1,5 @@
-import {QQ_ONEBOT_CAPABILITIES} from '../../../packages/contracts/index.js';
+import {runtimeIpc} from '../../../packages/shared/runtime-ipc.js';
+import {protocolCapabilities} from '../../../packages/contracts/index.js';
 import path from 'node:path';
 import {mkdir,readFile,access} from 'node:fs/promises';
 import {randomBytes} from 'node:crypto';
@@ -48,7 +49,7 @@ export class LLBotAdapter implements ProtocolAdapter {
  }
  private async request(ctx:ProtocolContext,route:string){
   const s=await this.settings(ctx);
-  const response=await fetch(`http://127.0.0.1:${ctx.protocolPort}/api/${route}`,{headers:{Authorization:'Bearer '+s.token},signal:AbortSignal.timeout(5000)});
+  const response=await runtimeIpc(ctx.protocolPort,'/api/'+route,{method:'GET',headers:{Authorization:'Bearer '+s.token},timeoutMs:5000});
   const data=await response.json() as any;
   if(!response.ok||data.botId!==ctx.botId)throw new Error('LLBot实例未就绪');
   // An already running QQ survives Agent/AI generation changes. Its process
@@ -83,6 +84,6 @@ export class LLBotAdapter implements ProtocolAdapter {
    return{alive:true,ready:data.ready===true,online:login?.state==='online',loginState:login?.state,pid:process.pid,rssBytes:process.rssBytes,memoryPolicy:data.resources,metrics:{...data.metrics,egress,components:data.components,restartRequested:data.metrics?.restartRequested===true||egress?.pending===true&&data.metrics?.qqDisconnected===true},mode:'real',detail:data.detail};
   }catch(error){return{alive:true,ready:false,online:false,pid:process.pid,rssBytes:process.rssBytes,mode:'real',detail:(error as Error).message}}
  }
- getCapabilities(){return['qr','cancel','private-management-api',...QQ_ONEBOT_CAPABILITIES]}
+ getCapabilities(){return protocolCapabilities('llbot')}
  async stop(botId:string){await this.host.stop(botId,'protocol')}
 }

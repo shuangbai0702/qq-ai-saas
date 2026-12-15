@@ -341,9 +341,10 @@ export class DshHost{
     const descriptions=[];
     for(let i=0;i<selection.sources.length;i++){
      await assertCurrent();
-     if(typeof selection.sources[i]!=='string'){descriptions.push(null);continue}
+     const source=selection.sources[i];
+     if(typeof source!=='string'){descriptions.push(null);continue}
      try{
-      descriptions.push(await this.videoEvidence(this.agent.root,selection.sources[i],signal,async(evidence,mediaSignal)=>{
+      descriptions.push(await this.videoEvidence(this.agent.root,source,signal,async(evidence,mediaSignal)=>{
        await assertCurrent();let adapter:any,kernel:any;
        try{
         adapter=await nativeModel({baseURL:`http://127.0.0.1:${this.port}/model/${task}/v1`,model:video.model,keyEnv,maxTokens:DEFAULT_MODEL_OUTPUT_TOKENS,images:evidence.images});

@@ -55,13 +55,13 @@ def normalize(event):
     return converted
 
 
-def install(adapter):
+def install(adapter,bind=setattr):
     original=adapter._convert_handle_message_event
     async def convert(self,event,*args,**kwargs):
         message=await original(self,normalize(event),*args,**kwargs)
         message.raw_message=event
         return message
-    adapter._convert_handle_message_event=convert
+    bind(adapter,'_convert_handle_message_event',convert)
 
 
 async def attach_recent(event,db,lease,current,*,journal=None):

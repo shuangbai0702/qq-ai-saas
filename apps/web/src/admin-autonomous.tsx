@@ -1,3 +1,4 @@
+import type {AutonomousReceiptView,WorkReceiptKind} from '../../../packages/contracts/autonomous';
 import {useRef,useState} from 'react';
 import {api} from './api';
 import {useLifetime,useLiveResource} from './hooks';
@@ -37,10 +38,27 @@ export function AdminAutonomous(){
  </section>
 }
 
+const receiptKinds:Record<WorkReceiptKind,string>={tool_continuation:'工具续接',activity:'主动激活',work:'后台任务'};
 function ReceiptDetails({id,name,onClose}:{id:string;name:string;onClose:()=>void}){
- const {data,error,refresh}=useLiveResource('/admin/autonomous/'+id+'/receipts',30000);
+ const {data,error,refresh}=useLiveResource<AutonomousReceiptView>('/admin/autonomous/'+id+'/receipts',30000);
  return <section className="memory-group" aria-label="未确认动作回执"><div className="memory-heading"><h3>{name} · 原Work回执</h3><button className="secondary" onClick={onClose}>关闭回执详情</button></div>
-  {error&&<p className="alert" role="alert">{error}</p>}{!data?<p>正在读取原始回执…</p>:<><p>{data.reason}</p><small>每{data.automaticReceiptCheckSeconds}至{data.automaticReceiptCheckMaxSeconds??300}秒退避核对；此处仅展示原Work状态。</small>{data.items.length?data.items.map((action:any)=><article className="memory-group" key={action.id}><b>{autonomousOutcomes[action.status]||action.status} · {action.kind}</b><p>目标：{action.target} · {autonomousDate(action.created_at)}</p><details><summary>动作身份与回执</summary><p>Work <code>{action.id}</code><br/>周期 <code>{action.cycle_id}</code> · 自主配置 v{action.epoch}</p>{(action.effects||[]).map((effect:any)=><p key={effect.id}><code>{effect.id}</code> · {effect.status==='confirmed'?'已确认':effect.status==='unknown'?'未确认':effect.status}<br/>协议回执：{effect.receipt==null?'尚无确认':String(effect.receipt)}</p>)}</details></article>):<p>暂无未确认的外部效果。</p>}</>}
+  {error&&<p className="alert" role="alert">{error}</p>}
+  {!data?<p>正在读取原始回执…</p>:<>
+   <p>{data.reason}</p>
+   <small>每{data.automaticReceiptCheckSeconds}至{data.automaticReceiptCheckMaxSeconds}秒自动核对，显示最早两条待核对任务。</small>
+   {data.items.length?data.items.map(action=><article className="memory-group" key={action.id}>
+    <b>{autonomousOutcomes[action.status]||action.status} · {receiptKinds[action.kind]}</b>
+    <p>开始于 {autonomousDate(action.started_at)} · 自主配置 v{action.epoch}</p>
+    {action.receipt_check&&<p>下次核对时间 {autonomousDate(action.receipt_check.nextAt*1000)}</p>}
+    <details><summary>动作身份与回执</summary><p>Work <code>{action.id}</code></p>
+     {action.effects.map(effect=><p key={effect.id}>
+      {effect.source==='bilibili'?'B站':effect.source==='dsh'?'DSH':'QQ'} · <code>{effect.id}</code> ·
+      {effect.status==='confirmed'?'已确认':effect.status==='unknown'?'未确认':'已拒绝'}
+      {effect.receipt&&<><br/>协议回执 {effect.receipt}</>}
+     </p>)}
+    </details>
+   </article>):<p>暂无待核对的任务。</p>}
+  </>}
   <button className="secondary" onClick={()=>void refresh()}>刷新原始回执</button>
  </section>
 }

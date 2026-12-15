@@ -1,3 +1,4 @@
+import {assertPythonSuite} from './helpers/python-suite.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
@@ -15,6 +16,6 @@ test('autonomy scopes, conversation clocks, owner decisions and stale delivery',
   assert.equal(config.behavior!.ownerContactIdleMinutes,10);assert.equal(config.behavior!.dailyProactiveLimit,10);assert.equal(config.behavior!.groupParticipationIntervalMinutes,10);assert.equal(config.behavior!.maxUnanswered,4);
  }
  assert.equal(applyFishSocialPreset(defaultConfig).behavior?.ownerContactEnabled,true);
- const result=await promisify(execFile)(path.resolve('references/astrbot/.venv/'+(process.platform==='win32'?'Scripts/python.exe':'bin/python')),['-B','tests/autonomy_test.py'],{windowsHide:true,timeout:40000,maxBuffer:1024*1024});
- assert.match(result.stderr,/Ran 63 tests/);assert.match(result.stderr,/\bOK\b/);
+ const result=await promisify(execFile)(path.resolve('references/astrbot/.venv/'+(process.platform==='win32'?'Scripts/python.exe':'bin/python')),['-B','tests/autonomy_test.py','-v'],{windowsHide:true,timeout:40000,maxBuffer:1024*1024});
+ assertPythonSuite(result.stderr,63,'test_model_plan_motive_keeps_model_author');
 });

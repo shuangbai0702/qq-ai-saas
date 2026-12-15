@@ -55,6 +55,21 @@ export const ActionIntentSchema=z.object({goalId:z.string().uuid().optional(),ki
  if(value.kind==='message'&&!value.target)ctx.addIssue({code:'custom',path:['target'],message:'聊天动作必须提供本轮允许的完整会话 scope'});
 });
 
+export type WorkReceiptKind='tool_continuation'|'activity'|'work';
+export type EffectStatus='confirmed'|'rejected'|'unknown';
+export interface AutonomousReceiptView {
+ items:Array<{
+  id:string; cycle_id:string; epoch:number; started_at:string;
+  kind:WorkReceiptKind; status:string;
+  receipt_check?:{attempts:number;nextAt:number}|null;
+  effects:Array<{id:string;source?:'dsh'|'bilibili';status:EffectStatus;receipt?:string}>;
+ }>;
+ automaticReceiptCheckSeconds:number;
+ automaticReceiptCheckMaxSeconds:number;
+ canResend:false;
+ reason:string;
+}
+
 export interface InternalWork {
  id:string;tenantId:string;botId:string;epoch:number;generation:number;revision:number;
  cycleId:string;principal:'autonomous-service';

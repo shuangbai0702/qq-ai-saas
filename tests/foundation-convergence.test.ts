@@ -31,15 +31,15 @@ test('ownership is read again after the row lock; deletion and authorization err
  await assert.rejects(lockOwnedBot(tx,async()=>{throw Object.assign(Error('missing'),{statusCode:404})},{},'b'),{statusCode:404});
 });
 test('IPC keeps runtime identity headers/body and client-specific status errors',async()=>{
- let received:any;const server=createServer(async(req,res)=>{let raw='';for await(const b of req)raw+=b;received={url:req.url,headers:req.headers,body:raw};res.writeHead(req.url?.includes('reject')?409:200,{'Content-Type':'application/json'});res.end('{"ok":true}')});
+ let received:any;const server=createServer(async(req,res)=>{let raw='';for await(const b of req)raw+=b;received={url:req.url,headers:req.headers,body:raw};res.writeHead((req.url?.includes('reject')||req.url?.endsWith('/snapshot'))?409:200,{'Content-Type':'application/json'});res.end('{"ok":true}')});
  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));const port=(server.address() as any).port;
  try{
   const db={query:async(sql:string)=>sql.includes('FROM bots')?[{runtime_mode:'shared',group_id:'g',generation:3,revision:7}]:[{health_port:port,token:'synthetic',generation:9}]} as any;
   const call=runtimeClient(db),bot={bot_id:'b',tenant_id:'t',generation:3,revision:7};
-  assert.deepEqual(await call(bot,'observe',{x:1},1000),{ok:true});assert.equal(received.url,'/members/b/autonomous/observe');
-  assert.equal(received.headers['x-group-generation'],'9');assert.equal(received.headers['x-member-generation'],'3');assert.equal(received.headers['x-member-revision'],'7');assert.equal(received.body,'{"x":1}');
-  await assert.rejects(call(bot,'reject',{},1000),/autonomous_ipc_409/);
+  assert.deepEqual(await call(bot,'cancel',{},1000),{ok:true});assert.equal(received.url,'/members/b/autonomous/cancel');
+  assert.equal(received.headers['x-group-generation'],'9');assert.equal(received.headers['x-member-generation'],'3');assert.equal(received.headers['x-member-revision'],'7');assert.equal(received.body,'{}');
+  await assert.rejects(call(bot,'snapshot',{},1000),/autonomous_ipc_409/);
   const response=await runtimeIpc(port,'/reject',{method:'POST',headers:{},body:false,timeoutMs:1000});assert.equal(response.status,409);assert.equal(received.body,'false');
-  await assert.rejects(call({...bot,revision:8},'observe',{},1000),/runtime_identity_changed/);
+  await assert.rejects(call({...bot,revision:8},'snapshot',{},1000),/runtime_identity_changed/);
  }finally{await new Promise<void>(r=>server.close(()=>r()))}
 });

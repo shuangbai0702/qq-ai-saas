@@ -14,6 +14,16 @@ for line in sys.stdin:
             settings=request['settings'];identity={**settings,'id':request['workId'],'cycleId':request['workId'],'epoch':request['epoch'],'kind':'research','expiresAt':(time.time()+300)*1000}
             pipeline.bind_internal(SimpleNamespace(get_self_id=lambda:'12345',set_extra=lambda *args:None),settings,identity,'self','自由选择')
             result=True
+        elif request['operation']=='fixture_receive':
+            from context_protocol import SOURCE,model_json
+            from summary_stream_fixture import commit_journal
+            job=pipeline_tools.row(db,request['data']['id'])
+            scope=job['scope']
+            origin={'scope':scope,'sender_id':job['subject'],'event_id':pipeline_tools.completion_event(job)}
+            commit_journal(SimpleNamespace(db=db,model_journals={}),scope,[
+                {'role':'system','content':'test'},
+                {'role':'user','content':SOURCE+model_json(origin)+'\n'+model_json(job['result'])}])
+            result=True
         elif request['operation']=='fixture_sql':
             with db:
                 cursor=db.execute(request['data']['sql'],request['data'].get('params',[]))

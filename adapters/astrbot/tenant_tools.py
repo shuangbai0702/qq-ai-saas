@@ -39,7 +39,7 @@ def hosted_send_definition(tool):
     schema['properties']['session'].update(maxLength=256,description='省略或留空表示当前会话；如填写只能是当前unified_msg_origin，不支持跨会话。')
     return result
 
-def _install_tool_catalog(active):
+def _install_tool_catalog(active,bind=setattr):
     """Keep native tools stable before the runner builds its execution table."""
     import inspect
     from functools import wraps
@@ -81,7 +81,7 @@ def _install_tool_catalog(active):
                 if manifest(lease) and request.func_tool:
                     request.func_tool=ToolSet(tools=[tool for tool in request.func_tool.tools if tool.name!='get_group_message_history'])
         return await original(*bound.args,**bound.kwargs)
-    ToolLoopAgentRunner.reset=reset
+    bind(ToolLoopAgentRunner,'reset',reset)
     # The SDK announces each call before invoking its executor, but does not
     # pass its ID to FunctionTool.call. Carry that existing identity only while
     # advancing this runner; no event-global mutable ID or model-facing data.
@@ -105,9 +105,9 @@ def _install_tool_catalog(active):
                 yield result
         finally:
             await iterator.aclose()
-    ToolLoopAgentRunner._handle_function_tools=handle_tools
+    bind(ToolLoopAgentRunner,'_handle_function_tools',handle_tools)
 
-def install(members):
+def install(members,bind=setattr):
     if getattr(install,'installed',False):return
     from media_egress import install_downloads
     install_downloads()
@@ -191,6 +191,7 @@ def install(members):
             return 'error: history target is fixed to the current bot and group'
         if not active(event):return 'error: stale bot configuration'
         return await history_original(self,context,**kwargs)
-    SendMessageToUserTool.call=send;GetGroupMessageHistoryTool.call=history
-    _install_tool_catalog(active)
-    install.installed=True
+    bind(SendMessageToUserTool,'call',send)
+    bind(GetGroupMessageHistoryTool,'call',history)
+    _install_tool_catalog(active,bind)
+    bind(install,'installed',True)

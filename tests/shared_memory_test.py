@@ -130,11 +130,11 @@ class SharedMemory(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.execute('SELECT count(*) FROM memory_rounds WHERE scope=?',(self.group,)).fetchone()[0],0)
         self.assertEqual(self.db.execute('SELECT count(*) FROM memory_round_material WHERE scope=?',(self.group,)).fetchone()[0],0)
         self.store.close();self.store=BehaviorStore(self.path);self.db=self.store.db
-        self.assertFalse(self.store.reflection.foundation(self.private))
-        # Merely mentioning a QQ cannot disclose this group's history to it.
-        # The actual participant above still recalls the group after restart.
-        shared=self.store.reflection.foundation('private:87654321')
-        self.assertEqual(shared,[])
+        self.assertEqual([(r['source_scope'],r['summary']) for r in self.store.reflection.foundation(self.private)],
+                         [(self.group,'平江路夜景，提到87654321但此人未参与。')])
+        # The bot has a shared foundation. Person-specific recall still requires participation.
+        self.assertEqual(summary_rows(self.db,'private:87654321','87654321'),[])
+        self.assertEqual([row[1] for row in summary_rows(self.db,self.private,self.person)],['平江路夜景，提到87654321但此人未参与。'])
         self.assertEqual([r[0] for r in self.db.execute('SELECT subject FROM memory_summary_people')],[self.person])
     async def test_late_reflection_cannot_restore_shared_forgotten_sources(self):
         self.say('记住：夜景=平江路')

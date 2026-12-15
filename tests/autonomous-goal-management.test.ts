@@ -1,3 +1,4 @@
+import {present,expectFields} from './helpers/tool-fixture.js';
 import {scheduleCompletion} from '../packages/database/autonomy-wakes.js';
 import test from 'node:test';
 import Fastify from 'fastify';
@@ -63,10 +64,10 @@ test('goal exact-ID permissions, original intent preservation and stale revision
  assert.equal(beforeEnd.goals[0].id,goalId);assert.equal(beforeEnd.goals[0].revision,2);assert.equal(beforeEnd.goals[0].success_condition,'current milestone');assert.equal(beforeEnd.goals[0].source.originalGoal.successCondition,'original constraints');
  const ended=await repo.updateGoal(bot,audience,{goalId,expectedRevision:2,changes:{status:'completed'}});assert.equal(ended.status,'updated');assert.equal('retainedExecutionResponsibility' in ended,false,'Goal does not project execution responsibilities');
  const retained=await repo.readGoals(bot,audience);assert.deepEqual(retained,{goals:[],complete:true});
- assert.equal((await native.repo.get('tenant','bot',effectId)).state,'claimed','ending a Goal does not retire its live original tool responsibility');
+ assert.equal(present((await native.repo.get('tenant','bot',effectId))).state,'claimed','ending a Goal does not retire its live original tool responsibility');
  assert.deepEqual(await repo.readGoals(bot,audience),{goals:[],complete:true});
- const pending=await native.repo.get('tenant','bot',effectId);
- assert.equal(pending.id,effectId);assert.equal(pending.work_id,actionId);assert.equal(pending.step_id,'exact-step');assert.equal(pending.args.frameCount,4);assert.equal(pending.args.question,'specific observation');assert.equal(pending.args_digest,'exact-digest');assert.equal(pending.lease_owner,'exact-worker');assert.equal(pending.mode_epoch,2);assert.equal(pending.state,'claimed');assert.equal(pending.cancel_requested,false);assert.ok(pending.deadline_at);
+ const pending=present(await native.repo.get('tenant','bot',effectId));
+ assert.equal(pending.id,effectId);assert.equal(pending.work_id,actionId);assert.equal(pending.step_id,'exact-step');assert.equal(expectFields(pending.args).frameCount,4);assert.equal(expectFields(pending.args).question,'specific observation');assert.equal(pending.args_digest,'exact-digest');assert.equal(pending.lease_owner,'exact-worker');assert.equal(pending.mode_epoch,2);assert.equal(pending.state,'claimed');assert.equal(pending.cancel_requested,false);assert.ok(pending.deadline_at);
  await native.sql("UPDATE pipeline_events SET status='completed',request=json_set(request,'$.completion.state','done') WHERE event=?",[effectId]);
  const closed=await repo.readGoals(bot,audience);
  assert.deepEqual(closed,{goals:[],complete:true});
@@ -92,7 +93,7 @@ for(const {terminal,accepted} of [{terminal:'finished',accepted:true},{terminal:
   }throw Error(operation);
  });t.after(()=>coordinator.stop());
  await coordinator.tick();await coordinator.active?.task;assert.equal(calls,1,JSON.stringify(await repo.view('tenant','bot')));
- assert.equal((await native.repo.get('tenant','bot',effectId)).completion_state,accepted===true?'done':accepted===false?'pending':'unknown');
+ assert.equal(present((await native.repo.get('tenant','bot',effectId))).completion_state,accepted===true?'done':accepted===false?'pending':'unknown');
  assert.equal((await db.query('SELECT state FROM autonomy_cycles WHERE id=$1',[cycleId]))[0].state,'completed','original cycle is not dispatched again');
  if(accepted===true)await repo.wake('tenant','bot',2,'tool-completed');
  if(accepted===false){await scan();const wakes=await db.query("SELECT scope,due_at>now() AS delayed FROM autonomy_wakes WHERE bot_id='bot' AND reason='tool-completed'");assert.deepEqual(wakes,[{scope:effectId,delayed:true}]);}
@@ -100,7 +101,7 @@ for(const {terminal,accepted} of [{terminal:'finished',accepted:true},{terminal:
  const realNow=Date.now,clock=accepted===undefined?t.mock.method(Date,'now',()=>realNow()+31000):undefined;
  await coordinator.tick();await coordinator.active?.task;assert.equal(calls,1);
  clock?.mock.restore();
- if(accepted===undefined)assert.equal((await native.repo.get('tenant','bot',effectId)).completion_state,'done','authoritative late acceptance settles the original result without executing again');
+ if(accepted===undefined)assert.equal(present((await native.repo.get('tenant','bot',effectId))).completion_state,'done','authoritative late acceptance settles the original result without executing again');
  assert.equal((await db.query('SELECT state FROM autonomy_cycles WHERE id=$1',[cycleId]))[0].state,'completed','original cycle is not dispatched again');
 });
 
@@ -111,7 +112,7 @@ test('shadow blocks actual Bili and QQ write permits after admission while reads
  await db.query("INSERT INTO autonomy_cycles(id,bot_id,tenant_id,epoch,generation,config_revision,owner,state,work_expires_at,budget) VALUES($1,'bot','tenant',2,$2,$3,'test','acting',now()+interval '5 minutes','{\"cycleExternalActions\":2}')",[cycleId,bot.generation,bot.revision]);
  await db.query("UPDATE autonomy_settings SET lease_owner='test',lease_until=now()+interval '5 minutes' WHERE bot_id='bot'");
  const call={workId:actionId,stepId:'like',operation:'like' as const,args:{bvid:'BV1xx411c7mD',value:true},authority:'autonomous' as const,epoch:2,deadlineAt:Date.now()+90000};
- const admitted=await effects.admit(bot,call),owned=await effects.claim('writer');assert.equal(owned.id,admitted.id);
+ const admitted=await effects.admit(bot,call),owned=present(await effects.claim('writer'));assert.equal(owned.id,admitted.id);
  const controller=new AbortController();
  const guarded=new BilibiliTools({...db,transaction:fn=>db.transaction(tx=>fn({...tx,query:async(sql,params)=>{const rows=await tx.query(sql,params);if(sql.startsWith('UPDATE autonomy_cycles SET budget='))controller.abort();return rows}}))},native.transport);
  assert.equal(await guarded.beginDispatch(owned,controller.signal),false);
@@ -121,7 +122,7 @@ test('shadow blocks actual Bili and QQ write permits after admission while reads
  await assert.rejects(()=>qqExternalBudget(db,bot,{workId:actionId,epoch:2,logicalActionId:'qq-write',phase:'reserve'}),/shadow/);
  await assert.rejects(()=>effects.admit(bot,{...call,stepId:'another-write'}),/shadow/);
  const read=await effects.admit(bot,{...call,stepId:'public-read',operation:'popular',args:{}});assert.equal(read.state,'queued');
- assert.equal((await effects.get('tenant','bot',admitted.id)).state,'claimed','rejected write gets no dispatch transition');
+ assert.equal(present((await effects.get('tenant','bot',admitted.id))).state,'claimed','rejected write gets no dispatch transition');
 });
 
 for(const late of [false,true])test('media provider usage settles '+(late?'after':'before')+' original cycle finish exactly once',async t=>{
@@ -153,10 +154,10 @@ for(const entry of ['activity','handoff','continuation'])test(entry+' permit pre
  for(let i=0;i<(entry==='handoff'?5:1);i++){
   await db.query("UPDATE autonomy_wakes SET due_at=now()-interval '1 second' WHERE bot_id='bot'");await coordinator.tick();await coordinator.active?.task;
   assert.equal(calls,0);const view=await repo.view('tenant','bot');assert.equal(view.cycles[0].reason,entry==='continuation'?'tool_continuation_canceled':'runtime_or_decision_failed');assert.equal(view.cycles[0].usage.modelCalls,0);assert.equal(view.cycles[0].usage.tokens,0);assert.equal(view.goals[0].status,'active');
-  if(entry==='continuation')assert.equal((await native.repo.get('tenant','bot',effectId)).completion_state,'pending');
+  if(entry==='continuation')assert.equal(present((await native.repo.get('tenant','bot',effectId))).completion_state,'pending');
  }
  fail=false;await db.query("UPDATE autonomy_wakes SET due_at=now()-interval '1 second' WHERE bot_id='bot'");await coordinator.tick();await coordinator.active?.task;assert.equal(calls,1);
- if(entry==='continuation')assert.equal((await native.repo.get('tenant','bot',effectId)).completion_state,'done');
+ if(entry==='continuation')assert.equal(present((await native.repo.get('tenant','bot',effectId))).completion_state,'done');
 });
 test('blocked activation leaves Goal decisions to the model; only a committed Goal tool revises or ends it',async t=>{
  const {db,repo,bot,native}=await fixture(t);let executions=0,block=true;

@@ -22,7 +22,7 @@ from readonly_journal import ReadonlyJournal
 class Activity(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         # A production worker installs once. Each test creates a new worker;
-        # restore its class hooks so an earlier worker cannot own later requests.
+        # verify close restores the original descriptors, including inherited methods.
         from astrbot.core.pipeline.scheduler import PipelineScheduler
         from astrbot.core.pipeline.waking_check.stage import WakingCheckStage
         from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_platform_adapter import AiocqhttpAdapter
@@ -31,8 +31,8 @@ class Activity(unittest.IsolatedAsyncioTestCase):
         from astrbot.core.pipeline.process_stage.method.agent_sub_stages.internal import InternalAgentSubStage
         from aiocqhttp import CQHttp
         targets={ProviderOpenAIOfficial:['_query','text_chat','text_chat_stream','_prepare_chat_payload','_resolve_image_part','_apply_provider_specific_request_overrides','_handle_api_error'],
-                 PipelineScheduler:['execute'],WakingCheckStage:['process'],AiocqhttpAdapter:['commit_event','send_by_session'],
-                 AiocqhttpMessageEvent:['_dispatch_send','send'],ToolLoopAgentRunner:['reset'],InternalAgentSubStage:['_save_to_history'],CQHttp:['call_action']}
+                 PipelineScheduler:['execute'],WakingCheckStage:['process'],AiocqhttpAdapter:['commit_event','send_by_session','_convert_handle_message_event'],
+                 AiocqhttpMessageEvent:['_dispatch_send','send'],ToolLoopAgentRunner:['reset','_iter_llm_responses_with_fallback','step','_handle_function_tools'],InternalAgentSubStage:['_save_to_history'],CQHttp:['call_action']}
         self.sdk_hooks=[(owner,name,owner.__dict__.get(name)) for owner,names in targets.items() for name in names]
         # This fixture tests Journal/SDK transport, with no runtime HTTP bridge.
         # Shared cycle-budget enforcement is exercised by its dedicated tests.
@@ -81,8 +81,7 @@ class Activity(unittest.IsolatedAsyncioTestCase):
         self.runtime['close']()
         self.native_patch.stop()
         for owner,name,original in self.sdk_hooks:
-            if original is None:delattr(owner,name)
-            else:setattr(owner,name,original)
+            self.assertIs(owner.__dict__.get(name),original,f'leaked hook {owner.__name__}.{name}')
         await self.provider.client.close()
     def activation_request(self,identifier=None,continuation=False,action_patch=None):
         identifier=identifier or str(uuid.uuid4());cycle=str(uuid.uuid4())
@@ -97,6 +96,19 @@ class Activity(unittest.IsolatedAsyncioTestCase):
 
     async def activate(self,identifier=None,continuation=False,action_patch=None):
         return await self.brain.execute('qq',self.activation_request(identifier,continuation,action_patch))
+    async def test_receipt_evidence_keeps_protocol_origin(self):
+        effects=[{'id':'video-op','source':'bilibili','status':'confirmed'},
+                 {'id':'qq-op','source':'dsh','status':'confirmed'},
+                 {'id':'pending','source':'bilibili','status':'unknown'}]
+        with patch('pipeline_tools.work_effects',return_value=effects) as lookup:
+            result=await self.activate('original-work')
+        lookup.assert_called_once_with(self.st.pipeline,'original-work')
+        labels={e['reference']:e['source'] for e in result['evidence']}
+        self.assertEqual(labels['video-op'],'bilibili_receipt')
+        self.assertEqual(labels['qq-op'],'qq_protocol_receipt')
+        self.assertNotIn('pending',labels)
+        self.assertEqual(result['status'],'partial')
+
     async def test_configured_persona_survives_pre_sdk_projection_and_next_request_prefix(self):
         from context_protocol import persona_reference,model_json
         await self.activate()

@@ -21,6 +21,6 @@ hardenReverse(OB11WebSocketReverse, WebSocket$1, {
 onLoad().catch(() => { console.error('LLBot startup failed'); process.exit(1); });`);
  source=once(source,'\t\t\tloadPluginAfterLogin();','\t\t\tif (fishManifest.expectedUin && selfInfo.uin !== fishManifest.expectedUin) process.exit(78);\n\t\t\tloadPluginAfterLogin();');
  // Internal login probes also have a finite deadline.
- source=once(source,'fetch(`${this.httpUrl}health`);','fetch(`${this.httpUrl}health`, {signal:AbortSignal.timeout(4000)});');
+ source=once(source,'fetch(`${this.httpUrl}health`);','fetch(`${this.httpUrl}health`, {redirect:"error",signal:AbortSignal.timeout(4000)});');
  return source.replace('//# sourceMappingURL=llbot.js.map','// Patched distribution: original source map intentionally not advertised.');
 }

@@ -62,7 +62,7 @@ test('no planning model exists and activation never grants a former sender permi
  const db=await fixture();let executions=0,thinkCalls=0;
  const coordinator=new AutonomyCoordinator(db,async(_bot,op,body:any)=>{
   if(op==='policy'||op==='snapshot')return{};
-  if(op==='think'){thinkCalls++;return{status:'completed',usage}}
+  if(String(op)==='think'){thinkCalls++;return{status:'completed',usage}}
   if(op==='execute'){executions++;
    assert.equal(body.action.evidenceRefs,undefined,'no model-supplied refs exist in the event-driven dispatch');
    assert.equal(body.action.evidenceSources,undefined);assert.equal(body.action.requestSource,undefined);

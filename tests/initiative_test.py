@@ -6,19 +6,31 @@ from initiative import incoming,candidates,reserve,outgoing,split_text
 import autonomy
 class InitiativeTests(unittest.TestCase):
  def setUp(self):
-  self.tmp=tempfile.TemporaryDirectory();self.s=BehaviorStore(Path(self.tmp.name)/'a.db');self.cfg={'proactive':True,'behavior':{'proactiveTargets':['private:12345678'],'quietStart':0,'quietEnd':0,'silenceSeconds':60,'proactiveIntervalSeconds':60,'proactiveChance':1,'dailyProactiveLimit':1,'maxUnanswered':1}}
+  self.tmp=tempfile.TemporaryDirectory();self.s=BehaviorStore(Path(self.tmp.name)/'a.db');self.cfg={'proactive':True,'behavior':{'ownerUin':'12345678','ownerContactEnabled':True,'ownerContactIntervalMinutes':15,'ownerContactIdleMinutes':5,'proactiveTargets':['private:12345678'],'quietStart':0,'quietEnd':0,'silenceSeconds':60,'proactiveIntervalSeconds':60,'proactiveChance':1,'dailyProactiveLimit':1,'maxUnanswered':1}}
   incoming(self.s.db,'private:12345678','12345678','90000001','可以主动找我',100)
+  autonomy.owner_state(self.s.db,self.cfg,100)
+  self.approve(190)
+ def approve(self,checked):
+  with self.s.db:self.s.db.execute("UPDATE autonomy_owner SET checked=?,checked_version=version,allowed=1,topic='test' WHERE owner='12345678'",(checked,))
  def tearDown(self):self.s.close();self.tmp.cleanup()
- def test_silence_before_model(self):self.assertEqual(candidates(self.s.db,self.cfg,150),[]);self.assertEqual(len(candidates(self.s.db,self.cfg,200)),1)
- def test_no_unknown_target(self):self.cfg['behavior']['proactiveTargets']=['private:87654321'];self.assertEqual(candidates(self.s.db,self.cfg,200),[])
+ def test_silence_before_model(self):
+  self.s.db.execute('UPDATE autonomy_owner SET allowed=0,checked=100')
+  self.assertIsNone(autonomy.owner_check_candidate(self.s.db,self.cfg,150))
+  self.assertIsNotNone(autonomy.owner_check_candidate(self.s.db,self.cfg,1001))
+  self.assertFalse(candidates(self.s.db,self.cfg,1001))
+  self.approve(1001)
+  self.assertEqual(len(candidates(self.s.db,self.cfg,1002)),1)
+ def test_no_unknown_target(self):self.cfg['behavior']['ownerUin']='87654321';self.assertEqual(candidates(self.s.db,self.cfg,200),[])
  def test_reservation_and_unanswered(self):
   item=candidates(self.s.db,self.cfg,200)[0];self.assertTrue(reserve(self.s.db,self.cfg,item,200));self.assertEqual(candidates(self.s.db,self.cfg,300),[])
  def test_default_stops_only_after_more_than_three_unanswered_attempts(self):
   self.cfg['behavior'].pop('maxUnanswered');self.cfg['behavior']['dailyProactiveLimit']=10
   for count in range(4):
+   self.approve(190+count*100)
    item=candidates(self.s.db,self.cfg,200+count*100)[0]
    self.assertTrue(reserve(self.s.db,self.cfg,item,200+count*100))
    self.assertEqual(self.s.db.execute('SELECT unanswered FROM contacts').fetchone()[0],count+1)
+  self.approve(590)
   self.assertEqual(candidates(self.s.db,self.cfg,600),[])
   self.assertFalse(reserve(self.s.db,self.cfg,item,600))
  def test_daily_quota_survives_restart(self):
@@ -30,10 +42,12 @@ class InitiativeTests(unittest.TestCase):
   self.s.db.execute('UPDATE contacts SET opted_out=1');self.s.db.commit()
   incoming(self.s.db,'private:12345678','12345678','90000001','可以主动找我',300);self.assertEqual(candidates(self.s.db,self.cfg,400),[])
  def test_group_whitelist(self):
-  incoming(self.s.db,'group:777777','12345678','90000001','你好',100);self.cfg['behavior']['proactiveTargets']=['group:777777'];self.cfg['groups']=['888888'];self.assertEqual(candidates(self.s.db,self.cfg,200),[])
+  incoming(self.s.db,'group:777777','12345678','90000001','你好',100);self.cfg['behavior']['proactiveTargets']=['group:777777'];self.cfg['groups']=['888888'];self.cfg['behavior']['ownerContactEnabled']=False;self.assertEqual(candidates(self.s.db,self.cfg,200),[])
  def test_global_bot_quota(self):
   self.cfg['behavior']['proactiveTargets']+=['private:87654321'];incoming(self.s.db,'private:87654321','87654321','90000001','你好',90);item=candidates(self.s.db,self.cfg,200)[0];reserve(self.s.db,self.cfg,item,200);self.assertEqual(candidates(self.s.db,self.cfg,300),[])
- def test_dice_zero_token_gate(self):self.assertEqual(candidates(self.s.db,{**self.cfg,'behavior':{**self.cfg['behavior'],'proactiveChance':0}},200),[])
+ def test_no_delivery_before_model_approval(self):
+  self.s.db.execute('UPDATE autonomy_owner SET allowed=0')
+  self.assertEqual(candidates(self.s.db,self.cfg,200),[])
  def test_model_cooldown_is_temporary_and_restart_preserves_pause(self):
   incoming(self.s.db,'private:12345678','12345678','90000001','晚安',150)
   self.assertEqual(self.s.db.execute('SELECT opted_out FROM contacts').fetchone()[0],0)

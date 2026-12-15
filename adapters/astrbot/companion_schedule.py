@@ -78,6 +78,7 @@ class Planner:
                     # or configuration changes still invalidate the result below.
                     result=await asyncio.wait_for(provider.text_chat(**decision_request({'owner_id':owner,'persona':str(cfg.get('systemPrompt') or ''),'scope':scope,'companion':companion_state.context(self.db,cfg,scope,now),'owner_memory':memory,'conversation_timing':timing,'cooldown_base_seconds':autonomy.cooldown_base(cfg,scope,'owner'),'messages':contact_messages(self.db,scope),'current_time':datetime.fromtimestamp(now,timezone(timedelta(hours=8))).isoformat()},autonomy.OWNER_SYSTEM+autonomy.COOLDOWN_SYSTEM,reference_first=True),func_tool=None,max_tokens=autonomy.OWNER_DECISION_OUTPUT_TOKENS,request_max_retries=1),60)
                     if self.closed or not current():discarded('runtime_replaced');return
+                    if state_model:state_model.settle(ticket,True)
                     metrics['lastOwnerUsage']={'at':time.time(),**usage_evidence(result)}
                     latest=autonomy.owner_state(self.db,cfg,time.time())
                     if not latest or latest[0]!=owner or latest[2][2:5]!=contact[2:5] or paused(self.db,scope,time.time()) or quiet(cfg,time.time()):

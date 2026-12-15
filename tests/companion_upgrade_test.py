@@ -58,24 +58,32 @@ class Upgrades(unittest.IsolatedAsyncioTestCase):
   initiative.incoming(self.db,'group:1','11111','99999','继续聊茶',self.now-400,directed=True)
   for person,age in [('11111',400),('22222',500)]:companion_state.observe(self.db,cfg,'group:1',person,'来聊会儿',person,self.now-age,True)
   return cfg
- async def plan(self,cfg,chat):
-  p=self.store.planner;p.maybe_start(cfg,NS(text_chat=chat),lambda:True,self.var,{},self.now);self.assertIsNotNone(p.task);await p.task;return p.plan('group:1',self.now-400)
- async def test_planner_selects_real_nonfirst_member(self):
-  cfg=self.group();captured=[]
-  async def chat(**kw):captured.append(json.loads(kw['prompt']));return NS(completion_text='{"contact":true,"contact_subject":"22222","delay_minutes":30,"topic":"继续聊茶"}')
-  result=await self.plan(cfg,chat);self.assertTrue(result['allowed']);self.assertEqual(len(captured[0]['changes']['eligible_members']),2)
-  self.assertEqual(self.db.execute('SELECT subject FROM companion_plan_members').fetchone()[0],'22222')
- async def test_planner_cannot_invent_recipient(self):
+ def owner(self):
+  import autonomy
   cfg=self.group()
-  async def chat(**kw):return NS(completion_text='{"contact":true,"contact_subject":"77777","delay_minutes":30,"topic":"继续聊茶"}')
-  self.assertFalse((await self.plan(cfg,chat))['allowed']);self.assertFalse(self.db.execute('SELECT 1 FROM companion_plan_members').fetchone())
+  cfg['behavior'].update(ownerUin='22222',ownerContactEnabled=True,ownerContactIntervalMinutes=15)
+  initiative.incoming(self.db,'private:22222','22222','99999','继续聊茶',self.now-1200)
+  autonomy.owner_state(self.db,cfg,self.now-1200)
+  return cfg
+ async def test_planner_selects_real_nonfirst_member(self):
+  cfg=self.owner()
+  async def chat(**kw):return NS(completion_text='{"contact":true,"topic":"继续聊茶"}')
+  p=self.store.planner;p.maybe_start(cfg,NS(text_chat=chat),lambda:True,self.var,{},self.now)
+  await p.task
+  self.assertEqual([item['subject'] for item in initiative.candidates(self.db,cfg,self.now)],['22222'])
+ async def test_planner_cannot_invent_recipient(self):
+  cfg=self.owner();cfg['behavior']['ownerUin']='77777'
+  self.store.planner.maybe_start(cfg,NS(),lambda:True,self.var,{},self.now)
+  self.assertIsNone(self.store.planner.task)
+  self.assertEqual(initiative.candidates(self.db,cfg,self.now),[])
  async def test_recipient_optout_during_model_request_invalidates_plan(self):
-  cfg=self.group();entered,release=asyncio.Event(),asyncio.Event()
-  async def chat(**kw):entered.set();await release.wait();return NS(completion_text='{"contact":true,"contact_subject":"22222","delay_minutes":30,"topic":"继续聊茶"}')
-  p=self.store.planner;p.maybe_start(cfg,NS(text_chat=chat),lambda:True,self.var,{},self.now);await entered.wait()
-  self.db.execute("UPDATE companion_members SET refused=1 WHERE subject='22222'");self.db.commit();release.set();await p.task
-  self.assertIsNone(p.plan('group:1',self.now-400))
-  self.assertFalse(self.db.execute("SELECT 1 FROM autonomy_decisions WHERE kind='plan'").fetchone())
+  cfg=self.owner();entered,release=asyncio.Event(),asyncio.Event()
+  async def chat(**kw):entered.set();await release.wait();return NS(completion_text='{"contact":true,"topic":"继续聊茶"}')
+  p=self.store.planner;p.maybe_start(cfg,NS(text_chat=chat),lambda:True,self.var,{},self.now)
+  self.assertIsNotNone(p.task);await asyncio.wait_for(entered.wait(),3)
+  self.db.execute("UPDATE contacts SET opted_out=1 WHERE scope='private:22222'");self.db.commit();release.set();await p.task
+  self.assertEqual(initiative.candidates(self.db,cfg,self.now),[])
+  self.assertFalse(self.db.execute("SELECT 1 FROM autonomy_decisions WHERE kind='owner'").fetchone())
  async def caption(self,chat):
   from media_separation_test import PNG,RAW,CFG
   async def fetch(url):return PNG
@@ -106,9 +114,12 @@ class Upgrades(unittest.IsolatedAsyncioTestCase):
   self.assertEqual(single['meme_candidates'][0]['id'],'a')
  def test_style_cooldown_only_after_actual_use(self):
   self.db.execute('INSERT INTO social_patterns VALUES(?,?,?,?,?,?)',('group:1','有点意思','轻松聊天','[]',2,self.now));self.db.commit()
-  self.assertTrue(self.store.social.expressions('group:1','轻松聊天'))
-  self.store.social.expression_sent('group:1','有点意思')
-  self.assertFalse(self.store.social.expressions('group:1','轻松聊天'))
-  self.assertTrue(self.store.social.expressions('group:1','有点意思'))
+  from social import apply_summary_feedback,EXPRESSION_USE_INTERVAL
+  def weight():return self.db.execute('SELECT weight FROM social_patterns').fetchone()[0]
+  def feedback(text,event,delay):apply_summary_feedback(self.db,'group:1',text,'engaged',event,self.now+delay)
+  feedback('轻松聊天','unused',0);self.assertEqual(weight(),2)
+  feedback('有点意思','used',1);self.assertAlmostEqual(weight(),2.3)
+  feedback('有点意思','duplicate',2);self.assertAlmostEqual(weight(),2.3)
+  feedback('有点意思','later',EXPRESSION_USE_INTERVAL+2);self.assertAlmostEqual(weight(),2.6)
 
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -11,7 +11,7 @@ from companion_schedule import Planner
 class Preflight(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.db=sqlite3.connect(':memory:');initiative.initialize(self.db)
-        self.db.execute('CREATE TABLE deliveries(scope TEXT,day TEXT,count INTEGER,last_sent REAL,PRIMARY KEY(scope,day))')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM deliveries').fetchone()[0],0)
         self.planner=Planner(self.db);self.now=time.time();self.event=contextvars.ContextVar('event',default=None)
         initiative.incoming(self.db,'private:12345','12345','99999','想聊茶',self.now-400)
         self.cfg={'proactive':True,'behavior':{'memory':False,'proactiveTargets':['private:12345'],'proactiveModelSchedule':True,'quietStart':0,'quietEnd':0,'dailyPlanLimit':10,'silenceSeconds':300,'proactiveIntervalSeconds':300}}
@@ -60,13 +60,13 @@ class Preflight(unittest.IsolatedAsyncioTestCase):
         from shared_context import recent,JOURNAL_SCOPE
         from context_protocol import SOURCE,model_json
         import hashlib
-        self.db.execute('CREATE TABLE fishbot_readonly_journals(scope TEXT,payload TEXT,version INTEGER,sha TEXT)')
+        self.db.execute('CREATE TABLE fishbot_readonly_journals(scope TEXT,payload TEXT,version INTEGER,sha TEXT,state TEXT)')
         def message(scope,event,text):
             return {'role':'user','content':SOURCE+model_json({'scope':scope,'event_id':event,'sender_id':'12345','at':self.now})+'\n'+text}
         messages=[message('private:12345','private','真实共同话题'),{'role':'assistant','content':'这只是模型原稿，不等于发送成功'}]
         messages.extend(message('group:55555',str(i),'群聊'+str(i)) for i in range(20))
         payload=model_json({'scope':model_json(JOURNAL_SCOPE),'base':messages})
-        self.db.execute('INSERT INTO fishbot_readonly_journals VALUES(?,?,1,?)',(model_json(JOURNAL_SCOPE),payload,hashlib.sha256(payload.encode()).hexdigest()))
+        self.db.execute('INSERT INTO fishbot_readonly_journals VALUES(?,?,1,?,?)',(model_json(JOURNAL_SCOPE),payload,hashlib.sha256(payload.encode()).hexdigest(),'ready'))
         view=recent(self.db,4,scope='private:12345')
         self.assertEqual(len(view),1);self.assertEqual(view[0]['source_event'],'private')
         self.assertEqual(view[0]['sender_id'],'12345');self.assertEqual(view[0]['text'],'真实共同话题')

@@ -405,6 +405,18 @@ def retire_batch(db,scope,members):
     return retired
 
 
+def work_effects(pipeline,work_id):
+    """Read child dispatches from the same member ledger as the parent."""
+    effects=[];qq_owners=set()
+    for id,method,state,receipt in pipeline.db.execute("SELECT e.event,f.method,f.state,f.receipt FROM pipeline_events e JOIN pipeline_action_effects f ON f.action=e.event WHERE e.source='tool' AND e.work_id=? ORDER BY f.at,e.event,f.sequence",(work_id,)):
+        if method.startswith('bilibili_'):
+            parsed=json.loads(receipt) if receipt else {'status':'unknown'}
+            effects.append({'id':id,'logicalActionId':'bilibili:'+id,'action':method,'status':state if state in ('confirmed','rejected') else 'unknown','receipt':parsed,'source':'bilibili'})
+        elif id not in qq_owners:
+            qq_owners.add(id);effects.extend({**effect,'source':'dsh'} for effect in pipeline.effect_receipts(id))
+    return effects
+
+
 def handle(pipeline,settings,operation,data):
     if operation=='validate_parent':return validate_parent(pipeline.db,settings,data['record'])
     if operation=='admit':return admit(pipeline,settings,data['record'])
@@ -437,15 +449,7 @@ def handle(pipeline,settings,operation,data):
             item=view(v)
             pending.append({k:item.get(k) for k in ('id','work_id','operation','authority','mode_epoch','state','completion_state','generation','config_revision','settings_revision')})
         return {'pending':pending}
-    if operation=='effects':
-        effects=[];qq_owners=set()
-        for id,method,state,receipt in pipeline.db.execute("SELECT e.event,f.method,f.state,f.receipt FROM pipeline_events e JOIN pipeline_action_effects f ON f.action=e.event WHERE e.source='tool' AND e.work_id=? ORDER BY f.at",(data['workId'],)):
-            if method.startswith('bilibili_'):
-                parsed=json.loads(receipt) if receipt else {'status':'unknown'}
-                effects.append({'id':id,'logicalActionId':'bilibili:'+id,'action':method,'status':state if state in ('confirmed','rejected') else 'unknown','receipt':parsed,'source':'bilibili'})
-            elif id not in qq_owners:
-                qq_owners.add(id);effects.extend({**effect,'source':'dsh'} for effect in pipeline.effect_receipts(id))
-        return {'effects':effects}
+    if operation=='effects':return {'effects':work_effects(pipeline,data['workId'])}
     if operation=='receipt':
         found=False
         for receipt, in pipeline.db.execute("SELECT receipt FROM pipeline_action_effects WHERE method=? AND state='confirmed' AND receipt IS NOT NULL",('bilibili_'+data['operation'],)):

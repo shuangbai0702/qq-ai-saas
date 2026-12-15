@@ -1,3 +1,4 @@
+import {present,expectFields} from './helpers/tool-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -51,7 +52,7 @@ test('async DSH keeps one original cycle budget before and after foreground comp
  await native.repo.settings('tenant','bot');
  await db.query("UPDATE bilibili_settings SET config=config||'{\"enabled\":true,\"allowAnonymous\":true,\"allowAutonomous\":true}' WHERE bot_id='bot'");
  const child=await native.repo.admit(bot,{workId:actionId,stepId:'dsh-search',authority:'autonomous',epoch:2,operation:'search',args:{query:'fixture'},deadlineAt:Date.now()+120000,origin:{scope:'self',eventId:actionId,objective:'search'}},{sessionId:'fishbot-'+'a'.repeat(64),delegationId:'background',lease});
- assert.equal(child.sender_id,'service:bot');assert.equal(child.delegation.id,id);assert.equal(child.state,'queued');
+ assert.equal(child.sender_id,'service:bot');assert.equal(expectFields(child.delegation).id,id);assert.equal(child.state,'queued');
  await assert.rejects(tool('late-dsh',lease),/already_reserved/);
  await assert.rejects(tool('over-budget',lease),/tool_call_budget/);
  await assert.rejects(cycleModelBudget(db,bot,{...dsh,requestId:'wrong-owner',owner:'foreign'}),/delegation_expired/);
@@ -173,17 +174,17 @@ test('lost dispatched analyze publishes unknown completion and duplicate receipt
  const {db}=await fixture(t),effects=original(db).repo;
  await original(db).sql("UPDATE pipeline_events SET status='sending',execution_started=1,lease_until=0 WHERE source='tool' AND event=?",[effectId]);
  assert.equal(await effects.claim('replacement'),null);
- const job=await resultJob(db);
+ const job=present(await resultJob(db));
  assert.equal(job.state,'unknown');assert.equal(job.completion_state,'pending');
  await original(db).sql("UPDATE pipeline_events SET request=json_set(request,'$.completion.state','done') WHERE event=?",[effectId]);
- const unknown=job.result;await effects.finish(job,unknown);
- assert.equal((await resultJob(db)).completion_state,'done');
- const receipt={...unknown,execution:'completed',receipt:{status:'not_applicable'},data:{analysis:'late authoritative result'}};
+ const unknown=job.result;assert.ok(unknown);await effects.finish(job,unknown);
+ assert.equal(present((await resultJob(db))).completion_state,'done');
+ const receipt:NonNullable<typeof unknown>={...unknown,execution:'completed',receipt:{status:'not_applicable'},data:{analysis:'late authoritative result'}};
  await effects.finish(job,receipt);
- assert.equal((await resultJob(db)).completion_state,'pending','a genuinely new authoritative result needs cognition');
+ assert.equal(present((await resultJob(db))).completion_state,'pending','a genuinely new authoritative result needs cognition');
  await original(db).sql("UPDATE pipeline_events SET request=json_set(request,'$.completion.state','done') WHERE event=?",[effectId]);
  await effects.finish(job,receipt);
- assert.equal((await resultJob(db)).completion_state,'done');
+ assert.equal(present((await resultJob(db))).completion_state,'done');
 });
 
 test('media crash after model reservation keeps unknown responsibility and cannot replay claimed work',async t=>{
@@ -192,7 +193,7 @@ test('media crash after model reservation keeps unknown responsibility and canno
  await original(db).call('advance',{id:effectId,owner:'worker',phase:'checkpoint',usage:{modelRequests:1}});
  await original(db).sql("UPDATE pipeline_events SET lease_until=0 WHERE source='tool' AND event=?",[effectId]);
  assert.equal(await effects.claim('new-process'),null);
- const job=await resultJob(db);
+ const job=present(await resultJob(db));
  assert.equal(job.state,'unknown');assert.equal(job.completion_state,'pending');
  assert.equal(job.lease_owner,'worker','the crashed original owner retains the only authoritative late receipt path');
  await assert.rejects(()=>cycleModelBudget(db,bot,{...main,requestId:'after-crash'}),/budget_exhausted/);
@@ -312,8 +313,8 @@ test('media process loss after finished-cycle reservation retains charge and lat
  await original(db).call('advance',{id:effectId,owner:'worker',phase:'checkpoint',usage:{modelRequests:1}});
  await original(db).sql("UPDATE pipeline_events SET lease_until=0 WHERE source='tool' AND event=?",[effectId]);
  db=await f.reopen();const effects=original(db).repo;assert.equal(await effects.claim('replacement'),null);
- const job=await resultJob(db);assert.equal(job.state,'unknown');assert.equal(Number((await balance(db)).used_tokens),200);
+ const job=present(await resultJob(db));assert.equal(job.state,'unknown');assert.equal(Number((await balance(db)).used_tokens),200);
  await cycleModelBudget(db,f.bot,{...media,phase:'settled',tokens:75});
  await effects.finish(job,mediaReceipt);await effects.finish(job,mediaReceipt);
- assert.equal(Number((await balance(db)).used_tokens),75);assert.equal((await balance(db)).model_calls,1);assert.equal((await resultJob(db)).state,'finished');
+ assert.equal(Number((await balance(db)).used_tokens),75);assert.equal((await balance(db)).model_calls,1);assert.equal(present((await resultJob(db))).state,'finished');
 });

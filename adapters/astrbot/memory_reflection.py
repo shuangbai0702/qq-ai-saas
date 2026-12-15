@@ -944,6 +944,11 @@ class Reflection:
         progress_now=self.db.execute('SELECT summary_watermark,insight_watermark FROM memory_reflection_progress WHERE scope=?',(scope,)).fetchone() or (0,0)
         live_rows=self.db.execute('SELECT id,subject,event,question,answer,at FROM memory_rounds WHERE scope=? AND id>? AND id<=? ORDER BY id',(scope,summary_from,rows[-1][0])).fetchall()
         if progress_now[0]!=summary_from or live_rows!=rows:raise RuntimeError('summary_checkpoint_stale')
+        # An observation in this prefix can become a completed round during
+        # inference. Retiring it now would orphan its new round past the
+        # watermark. Independent events in the next batch remain appendable.
+        late=self.db.execute('SELECT event FROM memory_rounds WHERE scope=? AND id>?',(scope,rows[-1][0]))
+        if any(event in materials for event, in late):raise RuntimeError('summary_checkpoint_stale')
         # Check captured dependencies before this transaction legitimately
         # retires/updates their derived products. BEGIN IMMEDIATE owns the
         # remaining synchronous commit; our own writes are not a stale read.

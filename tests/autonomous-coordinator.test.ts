@@ -99,7 +99,7 @@ test('a due handoff wakes the main AI without prescribing a Goal or send target'
  const goalId='b1786cd0-91c4-40ec-8e42-75d80ae70a9d';
  const coordinator=new AutonomyCoordinator(db,async(_bot,op,body:any)=>{
   if(op==='policy'||op==='snapshot')return{};
-  if(op==='think'){thinkCalls++;return{status:'completed',usage}}
+  if(String(op)==='think'){thinkCalls++;return{status:'completed',usage}}
   if(op==='execute'){executions++;
    assert.equal(body.action.kind,'research');assert.equal(body.action.goalId,undefined);
    assert.equal(body.action.target,'');assert.equal(body.action.autonomousMoment,true);
@@ -245,6 +245,35 @@ test('coalesced handoffs yield the next activation to another due member',async(
 });
 
 
+test('receipt recovery waits for the original DSH and Bilibili effects, even after local Work retirement',async()=>{
+ const db=await fixture();let settled=false,executions=0;
+ const coordinator=new RuntimeCoordinator(db,async(_bot,op,body:any)=>{
+  if(op==='policy')return{};
+  if(op==='receipt'){
+   if(body.id==='gone')return {exists:false,active:false,effects:[]};
+   return {exists:true,active:false,result:settled?{status:'unknown',effects:[{id:'external',source:'bilibili',status:'unknown'}]}:{status:'completed',effects:[]}};
+  }
+  if(op==='tool'&&body.operation==='effects'){
+   const source=body.data.workId==='gone'?'dsh':'bilibili';
+   return {effects:[{id:'external',source,status:settled?'confirmed':'unknown'}]};
+  }
+  if(op==='execute')executions++;
+  throw Error(op);
+ });
+ try{
+  await coordinator.repo.configure('tenant','bot-0',1,{mode:'active'});
+  for(const id of ['gone','done'])await savedWork(db,id,true);
+  await coordinator.repo.configure('tenant','bot-0',2,{mode:'passive'});await coordinator.tick();
+  const unresolved=async()=>db.query("SELECT id,decision->'receiptCheck' AS check_state FROM autonomy_cycles WHERE decision->>'receiptPending'='true' ORDER BY id");
+  const rows=await unresolved();assert.deepEqual(rows.map(r=>r.id),['done','gone']);
+  assert.ok(rows.every(r=>r.check_state?.attempts===1));
+  settled=true;await db.query("UPDATE autonomy_cycles SET decision=decision-'receiptCheck'");
+  (coordinator as any).sampled.clear();await coordinator.tick();
+  assert.deepEqual(await unresolved(),[]);assert.equal(executions,0);
+  assert.equal((await db.query('SELECT * FROM autonomy_wakes')).length,0);
+ }finally{await coordinator.stop();await db.close()}
+});
+
 test('an absent stopped Work closes receipt waiting only when original runtime reports no effects',async()=>{
  const db=await fixture();let executed=0;
  const coordinator=new AutonomyCoordinator(db,async(_bot,op)=>{
@@ -279,6 +308,28 @@ test('foreground feedback advances the version fence; a canceled dispatch keeps 
   assert.equal(view.cycles[0].reason,'activity_canceled');
   const delay=new Date(view.settings.next_wake_at).getTime()-Date.now();assert.ok(delay>25000&&delay<=31000,'foreground interruption must not strand the accepted handoff');
  }finally{await coordinator.stop();await db.close()}
+});
+
+test('closing during permit publication never dispatches a new Work or consumes its wake',async()=>{
+ const db=await fixture();let executions=0;
+ let enter!:()=>void,release!:()=>void;
+ const entered=new Promise<void>(r=>{enter=r}),gate=new Promise<void>(r=>{release=r});
+ const coordinator=new AutonomyCoordinator(db,async(_bot,op,body:any)=>{
+  if(op==='policy'&&body.actionId){enter();await gate}
+  if(op==='execute'){executions++;return {status:'completed',usage,effects:[]}}
+  return {};
+ });
+ try{
+  await coordinator.repo.configure('tenant','bot-0',1,{mode:'active'});
+  await coordinator.repo.wake('tenant','bot-0',2,'operator-wake',0);
+  await coordinator.tick();
+  assert.equal(await Promise.race([entered.then(()=>true),coordinator.active!.task.then(()=>false)]),true);
+  const stopped=coordinator.stop();release();await stopped;
+  assert.equal(executions,0);
+  assert.equal((await db.query("SELECT id FROM autonomy_cycles WHERE finished_at IS NULL")).length,0);
+  assert.equal((await db.query("SELECT 1 FROM autonomy_wakes WHERE reason='operator-wake'")).length,1);
+  assert.deepEqual(await coordinator.repo.unconfirmed('tenant','bot-0'),[]);
+ }finally{release();await coordinator.stop();await db.close()}
 });
 
 test('historical spoken content cannot replace a confirmed protocol receipt',()=>{

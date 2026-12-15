@@ -1,3 +1,4 @@
+import {assertPythonSuite} from './helpers/python-suite.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
@@ -25,12 +26,12 @@ test('Bilibili declarations depend on configured operations while live readiness
 
 test('real SDK declarations and execution guards remain stable across trusted event variants',async()=>{
  const python=path.resolve(`references/astrbot/.venv/${process.platform==='win32'?'Scripts/python.exe':'bin/python'}`);
- const output=await new Promise<string>((resolve,reject)=>execFile(python,['tests/stable_tool_catalog_20261109_test.py'],{windowsHide:true},(error,stdout,stderr)=>error?reject(new Error(stdout+stderr)):resolve(stdout+stderr)));
- assert.match(output,/Ran 7 tests/);assert.match(output,/OK/);assert.match(output,/byte-identical across 24 event variants/);
+ const output=await new Promise<string>((resolve,reject)=>execFile(python,['tests/stable_tool_catalog_20261109_test.py','-v'],{windowsHide:true},(error,stdout,stderr)=>error?reject(new Error(stdout+stderr)):resolve(stdout+stderr)));
+ assertPythonSuite(output,7,'test_z_actual_runner_reset_retains_native_and_feature_schemas_on_completion');assert.match(output,/byte-identical across 24 event variants/);
 });
 
 test('periodic guidance follows confirmed business rounds and only appends its exact short text',async()=>{
  const python=path.resolve(`references/astrbot/.venv/${process.platform==='win32'?'Scripts/python.exe':'bin/python'}`);
- const output=await new Promise<string>((resolve,reject)=>execFile(python,['tests/periodic_guidance_20261109_test.py'],{windowsHide:true},(error,stdout,stderr)=>error?reject(new Error(stdout+stderr)):resolve(stdout+stderr)));
- assert.match(output,/Ran 6 tests/);assert.match(output,/OK/);
+ const output=await new Promise<string>((resolve,reject)=>execFile(python,['tests/periodic_guidance_20261109_test.py','-v'],{windowsHide:true},(error,stdout,stderr)=>error?reject(new Error(stdout+stderr)):resolve(stdout+stderr)));
+ assertPythonSuite(output,6,'test_unavailable_is_unknown_and_stale_result_is_cancelled');
 });

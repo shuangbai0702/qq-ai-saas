@@ -67,13 +67,27 @@ class Deltas(unittest.TestCase):
   before=self.before();row=next(r for r in before['memory_state']['products']['interest'] if r['target']==target)
   with self.db:self.assertEqual(self.apply({'memory_operations':[{'kind':'interest','op':'delete','target':target,'expected_version':row['version']}]}),1)
   self.assertIsNotNone(self.db.execute("SELECT 1 FROM companion_interests WHERE topic='固定喜好'").fetchone())
- def test_stale_product_result_rolls_back_with_existing_transaction(self):
+ def test_stale_product_is_audited_without_vetoing_valid_changes_or_owning_the_transaction(self):
+  from unittest.mock import Mock
   self.db.execute("INSERT INTO companion_interests VALUES('self','天文',3,8,1,'real','autonomous_choice')");self.db.commit()
   before=self.before();row=before['memory_state']['products']['interest'][0]
   self.db.execute("UPDATE companion_interests SET weight=4");self.db.commit()
-  with self.assertRaisesRegex(ValueError,'snapshot_changed'):
-   with self.db:self.apply({'memory_operations':[{'kind':'interest','op':'delete','target':row['target'],'expected_version':row['version']}]},before)
-  self.assertEqual(self.db.execute('SELECT weight FROM companion_interests').fetchone(),(4,))
+  data={'memory_operations':[
+   {'kind':'interest','op':'delete','target':row['target'],'expected_version':row['version']},
+   {'kind':'interest','op':'create','target':{'scope':'self','topic':'海洋'},'expected_version':None,'value':{'weight':2}}]}
+  audit=Mock()
+  def apply_batch():
+   return apply_semantic_memory(self.db,self.store.memory,S,CFG,self.payload,data,before,now=100,audit=audit)
+  with self.assertRaisesRegex(RuntimeError,'interrupted'):
+   with self.db:
+    self.assertEqual(apply_batch(),1)
+    raise RuntimeError('interrupted')
+  self.assertEqual(self.db.execute('SELECT topic,weight FROM companion_interests').fetchall(),[('天文',4)])
+  audit.reset_mock()
+  with self.db:self.assertEqual(apply_batch(),1)
+  audit.mark.assert_any_call('products',0,'rejected','snapshot_changed')
+  audit.mark.assert_any_call('products',1,'accepted','applied',True)
+  self.assertEqual(dict(self.db.execute('SELECT topic,weight FROM companion_interests')),{'天文':4,'海洋':2})
  def test_motive_create_remains_model_opinion_not_accepted_user_task(self):
   target={'scope':S,'subject':P,'topic':'一起了解天文'}
   with self.db:self.assertEqual(self.apply({'memory_operations':[{'kind':'motive','op':'create','target':target,'expected_version':None,'value':{'status':'open','due':200,'expires':300}}]}),1)

@@ -6,7 +6,7 @@ rest and Goal changes. Tool completions return to that same pipeline. There is
 no independent thinking context or automatic Goal execution/settlement.
 Owner contact and group participation retain their separate business semantics.
 """
-import asyncio,hashlib,json,re,time
+import asyncio,hashlib,json,re,sqlite3,time
 from types import SimpleNamespace
 import autonomy,initiative,companion_state,bot_pipeline
 from native_internal import RunControl,run,WorkStopped
@@ -585,14 +585,15 @@ class AutonomousRuntime:
         except Exception as error:
             from native_internal import WorkBudgetExceeded,WorkStopped
             failure=str(error) if isinstance(error,(WorkBudgetExceeded,WorkStopped)) else type(error).__name__
-        import external_action_budget
-        try:effects=await external_action_budget.effects(s,identity,st.pipeline.internal_result(identity['id'])['effects'])
-        except asyncio.CancelledError:
-            # The local effect owner already persisted dispatch/receipt. A
-            # canceled report lookup cannot erase that truth or strand finish.
-            effects=st.pipeline.internal_result(identity['id'])['effects'];failure='task_canceled'
-        # The report await may itself outlive a member replacement. Recheck
-        # after it, before publishing to member metrics or cognitive state.
+        # Read both ledgers on the original member, without an IPC round trip
+        # or a scheduling point between observation and finalization.
+        import pipeline_tools
+        effects=st.pipeline.internal_result(identity['id'])['effects']
+        if identity.get('cycleId'):
+            try:effects=effects+pipeline_tools.work_effects(st.pipeline,identity['id'])
+            except (sqlite3.Error,ValueError):
+                # Node independently checks the original receipt before closure.
+                failure='effect_reconciliation_pending'
         if self.settings.get(id) is not s:
             # drain() keeps this original store alive until the task returns.
             # Only settle its immutable action; never write a replacement
@@ -602,14 +603,16 @@ class AutonomousRuntime:
             st.pipeline.finish_internal(work,feedback)
             return feedback
         status='canceled' if failure=='task_canceled' else 'blocked' if failure else result['status']
-        if any(e['status']=='unknown' for e in effects):status='partial' if any(e['status']=='confirmed' for e in effects) else 'unknown'
+        if failure=='effect_reconciliation_pending' or any(e['status']=='unknown' for e in effects):status='partial' if any(e['status']=='confirmed' for e in effects) else 'unknown'
         elif (failure or result['status']!='completed') and any(e['status']=='confirmed' for e in effects):status='partial'
         summary=result['text'][:1600] or result['reason']
         unfinished=[] if status=='completed' else [action['objective']]
-        # An internal tool task can perform an authorized QQ operation. Its
-        # real protocol receipt is evidence too, not an unverified model claim.
+        # DSH is the executor for delegated QQ calls. Bilibili receipts
+        # establish a separate action and cannot prove QQ delivery.
         for effect in effects:
-            if effect['status']=='confirmed':result['evidence'].append({'source':'qq_protocol_receipt','reference':effect['id']})
+            if effect['status']!='confirmed':continue
+            source='bilibili_receipt' if effect.get('source')=='bilibili' else 'qq_protocol_receipt'
+            result['evidence'].append({'source':source,'reference':effect['id']})
         if status=='partial' and effects and all(e['status']=='confirmed' for e in effects) and (failure or result['status']!='completed'):
             summary='已有'+str(len(effects))+'项对外操作获得协议确认；后续计算已停止（'+(failure or result['reason'])+'）。不得重复执行已确认操作。'
             unfinished=['核对已有回执并决定后续步骤；已确认的对外操作不可重复执行。']

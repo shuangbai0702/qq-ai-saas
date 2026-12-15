@@ -63,7 +63,7 @@ class Reliability(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(st.compression_boundary);self.assertFalse(st.compression_active)
         st.active=0
 
-    async def test_cancel_during_internal_receipt_lookup_settles_original_owner(self):
+    async def test_cancel_before_local_receipt_read_settles_original_owner(self):
         from autonomous_runtime import AutonomousRuntime
         st=self.st;effects=[{'id':'confirmed-operation','status':'confirmed'},{'id':'unknown-operation','status':'unknown'}]
         for unloaded in (False,True):
@@ -81,12 +81,14 @@ class Reliability(unittest.IsolatedAsyncioTestCase):
                 pipeline=NS(handoff_current=lambda *_:True,bind_internal=bind,
                     internal_result=lambda *_:{'effects':copy.deepcopy(effects),'result':None} if bound else None,
                     finish_internal=lambda _,feedback,*args:finished.append(copy.deepcopy(feedback)),finish=lambda *_:None)
-                async def invoke(*args,**kwargs):
-                    return {'status':'completed','reason':'complete','text':'finished','usage':{},'evidence':[]}
-                runtime.invoke=invoke
                 reporting=asyncio.Event()
-                async def lookup(*_):reporting.set();await asyncio.Event().wait()
-                with patch.object(st,'pipeline',pipeline),patch('activity_context.scope_for',return_value=fixture.SCOPE),patch('external_action_budget.effects',side_effect=lookup):
+                async def invoke(*args,**kwargs):
+                    # Dispatch has been recorded. The last await before the
+                    # local receipt read is now the original model invocation.
+                    reporting.set()
+                    await asyncio.Event().wait()
+                runtime.invoke=invoke
+                with patch.object(st,'pipeline',pipeline),patch('activity_context.scope_for',return_value=fixture.SCOPE):
                     action={'kind':'research','objective':'check receipts','autonomousMoment':True}
                     task=asyncio.create_task(runtime.execute('member',{'work':{'id':'original-action'},'action':action}))
                     await asyncio.wait_for(reporting.wait(),2)

@@ -84,7 +84,8 @@ test('lost execution receipts retain original cycle recovery across a classified
  assert.equal(cycle.decision.receiptPending,true);assert.equal(JSON.stringify(cycle).includes('private execution detail'),false);assert.equal(JSON.stringify(cycle).includes('private receipt'),false);
  await repo.receiptChecked({...bot,bot_id:bot.id},pending[0]);assert.equal((await repo.unconfirmed('tenant','bot')).length,0,'receipt recovery must use its original bounded backoff');
  await repo.feedback(claim,work.id,{status:'completed',effects:[{status:'confirmed',receipt:'late original receipt'}]});
- assert.equal((await repo.unconfirmed('tenant','bot')).length,0);
+ await repo.feedback(claim,work.id,{status:'unknown',effects:[]});
+ assert.equal((await repo.unconfirmed('tenant','bot')).length,0,'a stale uncertain result cannot reopen a settled receipt');
  assert.equal((await db.query('SELECT decision FROM autonomy_cycles WHERE id=$1',[work.id]))[0].decision.receiptPending,false);
  assert.equal(await repo.markExecuting(claim,work.id),false,'settling a late receipt never reopens dispatch');
 });

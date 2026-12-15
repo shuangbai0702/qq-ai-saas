@@ -12,7 +12,7 @@ class Companion(unittest.IsolatedAsyncioTestCase):
   self.db=sqlite3.connect(':memory:');initiative.initialize(self.db);self.p=Planner(self.db);self.var=contextvars.ContextVar('event',default=None)
   self.now=time.time();initiative.incoming(self.db,'private:12345','12345','99999','喜欢喝茶',self.now-400)
   self.cfg={'proactive':True,'behavior':{'memory':False,'proactiveTargets':['private:12345'],'proactiveModelSchedule':True,'quietStart':0,'quietEnd':0,'proactiveIntervalSeconds':60,'silenceSeconds':60,'proactiveChance':1}}
-  self.db.execute('CREATE TABLE deliveries(scope TEXT,day TEXT,count INTEGER,last_sent REAL,PRIMARY KEY(scope,day))')
+  self.assertEqual(self.db.execute('SELECT count(*) FROM deliveries').fetchone()[0],0)
  def tearDown(self):self.p.close();self.db.close()
  async def test_signature_owner_mood_budget_and_dedup(self):
   calls=[]
@@ -79,7 +79,8 @@ class Companion(unittest.IsolatedAsyncioTestCase):
   from unittest.mock import patch
   requests=[]
   class Content:
-   async def read(self,n):return b'{"code":0,"msglist":[{"tid":"a","content":"tea"}]}'
+   async def readexactly(self,n):
+    raise asyncio.IncompleteReadError(b'{"code":0,"msglist":[{"tid":"a","content":"tea"}]}',n)
   class Response:
    status=200;content=Content()
    async def __aenter__(self):return self

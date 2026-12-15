@@ -12,7 +12,14 @@ export type LoginState = typeof LoginStates[number];
 export const terminalLogin = new Set<LoginState>(['online','expired','canceled','failed']);
 export const ProtocolSchema=z.enum(['mock','napcat','llbot','euler']);
 export const QQ_ONEBOT_CAPABILITIES=['text','image','record','onebot-reverse-ws','qq-profile','qq-favorites','qzone'] as const;
-export const supportsQQFavorites=(protocol:string)=>protocol==='napcat'||protocol==='llbot';
+const capabilities:Record<ProtocolKind,readonly string[]>={
+ mock:['mock','qr','cancel','text','onebot-reverse-ws'],
+ napcat:['qr','private-management-api',...QQ_ONEBOT_CAPABILITIES],
+ llbot:['qr','cancel','private-management-api',...QQ_ONEBOT_CAPABILITIES],
+ euler:['qr','cancel','requires-uin','requires-signer','onebot-reverse-ws','text','image','record'],
+};
+export function protocolCapabilities(protocol:ProtocolKind){return [...capabilities[protocol]]}
+export const supportsQQFavorites=(protocol:string)=>Object.hasOwn(capabilities,protocol)&&capabilities[protocol as ProtocolKind].includes('qq-favorites');
 export const hasManagedQQLogin=(protocol:string)=>protocol==='napcat'||protocol==='llbot';
 export type ProtocolKind=z.infer<typeof ProtocolSchema>;
 export interface ProtocolContext {botId:string;tenantId:string;root:string;generation:number;aiPort:number;protocolPort:number;token:string;expectedUin:string;loginIntent?:'qr'|'resume'}

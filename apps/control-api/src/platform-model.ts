@@ -112,7 +112,32 @@ async function rejection(response:Response){
  return {quota,retry,rejected:retry||([400,422].includes(response.status)&&typeof data?.error?.type==='string')};
 }
 
-async function streamModel(upstream:Response,reply:FastifyReply,signal:AbortSignal,adopt:(frame:unknown)=>Promise<void>){
+interface CompletionFrame {choices?:{delta?:Record<string,unknown>;finish_reason?:string}[];usage?:unknown}
+
+// Match MainRead's first-output and idle phases. A client disconnect
+// cannot revoke a dispatched charge, but cannot renew its wait indefinitely.
+export function completionDeadline(video:boolean){
+ const controller=new AbortController();
+ const expire=()=>controller.abort(new DOMException('Provider timed out','TimeoutError'));
+ let timer=setTimeout(expire,video?VIDEO_COMPLETION_TIMEOUT_MS-5000:180_000).unref();
+ let detached=false;
+ function idle(){
+  if(video||controller.signal.aborted||detached)return;
+  clearTimeout(timer);
+  timer=setTimeout(expire,90_000).unref();
+ }
+ return {
+  signal:controller.signal,
+  progress(frame:CompletionFrame){
+   if(frame.usage||frame.choices?.some(c=>c.finish_reason||Object.entries(c.delta??{}).some(([k,v])=>
+      k!=='role'&&(typeof v==='string'?v.length>0:Array.isArray(v)?v.length>0:false))))idle();
+  },
+  detach(){detached=true},
+  close(){clearTimeout(timer)},
+ };
+}
+
+async function streamModel(upstream:Response,reply:FastifyReply,signal:AbortSignal,adopt:(frame:CompletionFrame)=>Promise<void>){
  if(!upstream.body)throw invalid('平台模型没有返回数据',502);
  reply.hijack();
  const out=reply.raw;
@@ -130,8 +155,9 @@ async function streamModel(upstream:Response,reply:FastifyReply,signal:AbortSign
  try{
   while(true){
    const chunk=await reader.read();
-   if(chunk.done)break;
-   buffer+=decoder.decode(chunk.value,{stream:true});
+   // Drain a complete last data line even when the provider omits the
+   // trailing newline. EOF alone is never a completion or usage receipt.
+   buffer+=chunk.done?decoder.decode()+'\n':decoder.decode(chunk.value,{stream:true});
    let split:number;
    while((split=buffer.indexOf('\n'))>=0){
     if(split>maxFrameChars)throw new Error('platform_stream_frame_too_large');
@@ -143,6 +169,7 @@ async function streamModel(upstream:Response,reply:FastifyReply,signal:AbortSign
     await adopt(frame);
     await output('data: '+JSON.stringify(publicFrame(frame))+'\n\n');
    }
+   if(chunk.done)break;
    if(buffer.length>maxFrameChars)throw new Error('platform_stream_frame_too_large');
   }
   return false;
@@ -196,7 +223,8 @@ export function registerPlatformModel(app:FastifyInstance,db:Sql,key:Buffer,mode
   };
   // An HTTP client leaving does not revoke the provider call. Keep reading for its usage receipt.
   const video=media&&req.headers['x-fishbot-model-purpose']==='video';
-  const signal=AbortSignal.timeout(video?VIDEO_COMPLETION_TIMEOUT_MS-5000:110000);
+  const deadline=completionDeadline(video),{signal}=deadline;
+  reply.raw.once('close',deadline.detach);
   try{
    const send=async(baseUrl:string,credential:string,model:string)=>{
     // Select after routing, including a fallback provider with different capabilities.
@@ -227,11 +255,13 @@ export function registerPlatformModel(app:FastifyInstance,db:Sql,key:Buffer,mode
     if(rejected.quota)return error(reply,503,'平台模型供应商额度暂不可用');
     return error(reply,upstream.status===429?429:502,personal?'自备模型服务暂时无法完成请求':'平台模型服务暂时无法完成请求');
    }
-   if(request.stream){
+   // Keep an upstream JSON completion intact for the SDK's non-stream path.
+   const jsonResponse=upstream.headers.get('content-type')?.split(';',1)[0].trim().toLowerCase()==='application/json';
+   if(request.stream&&!jsonResponse){
     // Some providers attach cumulative usage to content/finish frames. Keep
     // the latest receipt until completion; never settle an intermediate total.
     let receipt:any;
-    const completed=await streamModel(upstream,reply,signal,async frame=>{if(usage(frame)!==undefined)receipt=frame});
+    const completed=await streamModel(upstream,reply,signal,async frame=>{deadline.progress(frame);if(usage(frame)!==undefined)receipt=frame});
     const terminal=Array.isArray(receipt?.choices)&&(!receipt.choices.length||receipt.choices.some((c:any)=>typeof c.finish_reason==='string'&&c.finish_reason.length));
     if(receipt&&(completed||terminal))await adopt(receipt);
     else if(completed)uncertainty='usage_missing';
@@ -248,6 +278,8 @@ export function registerPlatformModel(app:FastifyInstance,db:Sql,key:Buffer,mode
    if(video&&signal.aborted&&!reply.sent&&!reply.raw.destroyed)return error(reply,504,'视频模型等待超时，用量尚未确认');
    if(!reply.sent&&!reply.raw.destroyed)return error(reply,502,personal?'自备模型未完成请求，请检查个人接口配置或稍后重试':'平台模型未完成请求，本次用量暂无法确认');
   }finally{
+   deadline.close();
+   reply.raw.off('close',deadline.detach);
    if(id&&!settled){
     await releaseUndispatchedCredits(db,id).catch(cause=>app.log.error({reservation:id,error:cause instanceof Error?cause.name:'UnknownError'},'platform-model undispatched release failed'));
     await unconfirmedCredits(db,id,uncertainty).catch(cause=>app.log.error({reservation:id,error:cause instanceof Error?cause.name:'UnknownError'},'platform-model reconciliation state write failed'));

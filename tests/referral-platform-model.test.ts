@@ -46,6 +46,8 @@ test('referral registration, scoped credentials, concurrency, usage and unknown'
   }));
   if(body.messages[0].content==='rejected')return new Response(null,{status:429});
   if(body.messages[0].content==='invalid_contract')return Response.json({error:{type:'invalid_request_error',code:'unsupported_parameter'}},{status:400});
+  if(body.messages[0].content==='json_instead_of_stream')return Response.json({model:body.model,choices:[{message:{role:'assistant',content:'OK'},finish_reason:'stop'}],usage:receipt});
+  if(body.messages[0].content==='terminal_eof')return new Response('data: '+JSON.stringify({model:body.model,choices:[],usage:receipt}));
   if(body.stream){
    assert.deepEqual(body.stream_options,{include_usage:true});
    if(body.messages[0].content==='inline_usage'||body.messages[0].content==='interrupted_usage'){
@@ -145,7 +147,15 @@ test('referral registration, scoped credentials, concurrency, usage and unknown'
   assert.equal(oversizedCancelled,true);
   assert.equal(Number((await db.query('SELECT count(*) AS count FROM platform_model_reservations'))[0].count),3);
   const ledger=async()=> (await db.query('SELECT spent,reserved FROM platform_model_credits WHERE tenant_id=$1',[bot.tenant_id]))[0];
+  const beforeJson=await ledger(),attempts=requests;
+  const json=await call('json_instead_of_stream',true);
+  assert.match(String(json.headers['content-type']),/application\/json/);
+  assert.equal(json.json().choices[0].message.content,'OK');assert.equal(json.json().model,'platform');
+  const eof=await call('terminal_eof',true);
+  assert.match(eof.body,/"total_tokens":15/);assert.doesNotMatch(eof.body,/\[DONE\]/);
   const beforeInline=await ledger();
+  assert.equal(requests,attempts+2);assert.equal(Number(beforeInline.spent),Number(beforeJson.spent)+30);
+  assert.equal(Number(beforeInline.reserved),Number(beforeJson.reserved));
   assert.equal((await call('inline_usage',true)).statusCode,200);
   const afterInline=await ledger();assert.equal(Number(afterInline.spent),Number(beforeInline.spent)+15);assert.equal(Number(afterInline.reserved),Number(beforeInline.reserved));
   assert.equal((await call('interrupted_usage',true)).statusCode,200);
@@ -220,4 +230,27 @@ test('unused registration entitlement regenerates encoded links and only committ
   assert.equal((await call('POST','/v1/referrals',{})).statusCode,400);assert.equal((await call('GET','/v1/referrals')).json().remainingUses,0);
   assert.equal((await signup('revoked@entitlement.test',b.activation,b.code)).statusCode,400);assert.equal(await used(),3);
  }finally{await app.close();await rm(root,{recursive:true,force:true})}
+});
+
+test('platform model waits for real output, ignores keepalives and bounds detached receipts',async t=>{
+ const {completionDeadline}=await import('../apps/control-api/src/platform-model.js');
+ t.mock.timers.enable({apis:['setTimeout']});
+ const live=completionDeadline(false),silent=completionDeadline(false);
+ try{
+  t.mock.timers.tick(170_000);
+  assert.equal(live.signal.aborted,false);
+  live.progress({choices:[{delta:{reasoning_content:'step'}}]});
+  silent.progress({choices:[{delta:{role:'assistant',content:''}}]});
+  t.mock.timers.tick(10_000);
+  assert.equal(silent.signal.aborted,true);
+  t.mock.timers.tick(79_999);
+  assert.equal(live.signal.aborted,false);
+  live.progress({choices:[{delta:{content:'answer'}}]});
+  live.detach();
+  t.mock.timers.tick(89_999);
+  live.progress({choices:[{delta:{content:'more'}}]});
+  assert.equal(live.signal.aborted,false);
+  t.mock.timers.tick(1);
+  assert.equal(live.signal.aborted,true);
+ }finally{live.close();silent.close()}
 });

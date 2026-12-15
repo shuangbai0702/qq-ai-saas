@@ -1,3 +1,4 @@
+import {createExternalRuntimeControl} from '../apps/control-api/src/bot-runtime-reader.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
@@ -26,6 +27,10 @@ test('both QQ backends share business capabilities and native dispatch without w
   fail=true;const before=calls.length;await assert.rejects(nativeCall(root,bot,'send_qzone_msg',{},new AbortController().signal),/不要自动重发/);assert.equal(calls.length,before+1);
   manifest.botId='other';await writeFile(file,JSON.stringify(manifest));await assert.rejects(nativeCall(root,bot,'get_login_info',{},new AbortController().signal),/尚未就绪/);assert.equal(calls.length,before+1);
  }
- const host:any={};for(const adapter of [new NapCatAdapter(host,''),new LLBotAdapter(host,'')])for(const capability of QQ_ONEBOT_CAPABILITIES)assert.ok(adapter.getCapabilities().includes(capability));
+ const host:any={},external=createExternalRuntimeControl(host,root,Buffer.alloc(32));
+ for(const [protocol,adapter] of [['napcat',new NapCatAdapter(host,'')],['llbot',new LLBotAdapter(host,'')]] as const){
+  for(const capability of QQ_ONEBOT_CAPABILITIES)assert.ok(adapter.getCapabilities().includes(capability));
+  assert.deepEqual(external.protocolCapabilities(protocol).sort(),adapter.getCapabilities().sort());
+ }
  await assert.rejects(nativeCall(root,{id:'no',protocol:'mock'},'get_login_info',{},new AbortController().signal),/尚不支持/);
 });

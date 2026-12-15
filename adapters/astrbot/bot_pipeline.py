@@ -1075,7 +1075,12 @@ class BotPipeline:
         effects=self.effect_receipts(id)
         result=json.loads(row[1]) if row[1] else None
         if result:
-            result['effects']=effects
+            # A child owns its own dispatch rows. Retain only the unresolved
+            # references until the matching tool receipt can be checked.
+            pending=[{'id':e['id'],'source':e['source'],'status':'unknown'}
+                     for e in result.get('effects') or [] if isinstance(e,dict) and e.get('id')
+                     and e.get('source') in ('dsh','bilibili') and e.get('status')=='unknown']
+            result['effects']=effects=effects+pending
             if result.get('status') in ('unknown','partial') and effects and all(e['status']=='confirmed' for e in effects):
                 result.update(status='partial',stopReason='receipts_settled_reassessment_required',summary='此前不明的对外操作已获得真实回执；任务完整性需要重新评估，已确认操作不可重复。')
         return {'status':result['status'] if result else row[0],'result':result,'effects':effects}

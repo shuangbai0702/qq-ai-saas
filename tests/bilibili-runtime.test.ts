@@ -1,3 +1,4 @@
+import {present} from './helpers/tool-fixture.js';
 import {stopMockProtocols} from './helpers/mock-lifecycle.js';
 import test from 'node:test';import assert from 'node:assert/strict';
 import http from 'node:http';import path from 'node:path';
@@ -88,7 +89,7 @@ test('durable analysis resumes the original Work, completes its authorized write
  const allEffects=await agent.bilibili.repo.list(b),effects=allEffects.filter(e=>e.operation==='analyze');assert.equal(allEffects.length,2);assert.equal(effects.length,1);const written=allEffects.find(e=>e.operation==='like');assert.equal(written.work_id,effects[0].work_id);assert.equal(written.continuation.sourceActionId,effects[0].id);assert.equal(written.origin_event,effects[0].origin_event);assert.equal(written.result.receipt.status,'confirmed');assert.equal(writes,1);assert.equal(effects[0].origin_scope,'private:768687099');assert.equal(effects[0].result.execution,'completed');
  const messages:any=await mock.call(ctx,'/messages');assert.equal(messages.filter((m:any)=>JSON.stringify(m).includes('真实续接结果')).length,1);assert.equal(calls,4);
  execFileSync(process.env.PYTHON||'python',['-c',"import sqlite3,sys;db=sqlite3.connect(sys.argv[1]);db.execute(\"UPDATE pipeline_events SET request=json_set(request,'$.completion.until',0) WHERE source='tool' AND event=?\",(sys.argv[2],));db.commit();db.close()",path.join(root,'bots',id,'behavior.sqlite'),effects[0].id],{windowsHide:true});
- await agent.bilibili.publishBridges();await wait(async()=>{const r=await agent.bilibili.repo.get(b.tenant_id,id,effects[0].id);return r.completion_state==='done'},'lost acknowledgement reconciled',15000);assert.equal(calls,4);assert.equal((await mock.call(ctx,'/messages') as any[]).filter((m:any)=>JSON.stringify(m).includes('真实续接结果')).length,1);
+ await agent.bilibili.publishBridges();await wait(async()=>{const r=present(await agent.bilibili.repo.get(b.tenant_id,id,effects[0].id));return r.completion_state==='done'},'lost acknowledgement reconciled',15000);assert.equal(calls,4);assert.equal((await mock.call(ctx,'/messages') as any[]).filter((m:any)=>JSON.stringify(m).includes('真实续接结果')).length,1);
 });
 
 

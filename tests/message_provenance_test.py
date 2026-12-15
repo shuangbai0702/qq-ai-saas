@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/'references/astrbot'),str(ROOT/'adapters/astrbot')]
 from behavior import BehaviorStore
+from summary_stream_fixture import record_checkpoint,summary_provider
 from bot_pipeline import conversation_context
 from memory_reflection import invalidate
 from memory_scope import pending_messages
@@ -16,7 +17,9 @@ class MessageProvenance(unittest.IsolatedAsyncioTestCase):
         self.tmp=tempfile.TemporaryDirectory();self.path=Path(self.tmp.name)/'behavior.sqlite'
         self.store=BehaviorStore(self.path);self.db=self.store.db;self.now=time.time()
         self.group='group:55555';self.owner='12345678';self.member='23456789';self.peer='34567890';self.self_id='900001'
-        self.cfg={'behavior':{'ownerUin':self.owner,'memory':True}}
+        self.cfg={'groups':['55555'],'behavior':{'ownerUin':self.owner,'memory':True}}
+        token=group_actions.tool_action_id.set('fixture-action')
+        self.addCleanup(group_actions.tool_action_id.reset,token)
         self.extra={};self.sent=[]
         async def login():return {'user_id':int(self.self_id)}
         async def groups():return [{'group_id':55555}]
@@ -89,7 +92,7 @@ class MessageProvenance(unittest.IsolatedAsyncioTestCase):
         async def failed(**kw):return {'message_id':101,'retcode':100,'status':'failed'}
         self.event.bot.send_group_msg=failed
         result=await group_actions.send(self.event,self.cfg,self.db,'55555','test','',lambda:True,lambda *a:self.fail('invalid receipt committed'))
-        self.assertIn('未确认',result);self.assertEqual(self.db.execute('SELECT state FROM group_message_attempts').fetchone()[0],'unknown')
+        self.assertEqual(json.loads(result)['receipt']['status'],'unknown');self.assertEqual(self.db.execute('SELECT state FROM group_message_attempts').fetchone()[0],'unknown')
     async def test_receipt_after_config_change_settles_only_original_attempt(self):
         current=True;entered=asyncio.Event();release=asyncio.Event();callbacks=[]
         async def delayed(**kw):entered.set();await release.wait();return {'message_id':101}
@@ -99,26 +102,31 @@ class MessageProvenance(unittest.IsolatedAsyncioTestCase):
         self.assertIn('已确认',result);self.assertEqual(callbacks,[])
         self.assertEqual(self.db.execute('SELECT state,receipt FROM group_message_attempts').fetchone(),('confirmed','101'))
     async def test_summary_retains_sources_and_success_replaces_pending(self):
+        rounds=[]
         for i in range(30):
             event='r'+str(i);at=self.now-20+i
             self.incoming(event,'问题'+str(i),at=at,source={'sender_id':self.member,'sender_name':'甲','mentions':[self.peer]})
-            self.store.reflection.record(self.group,self.member,event,'问题'+str(i),'回答'+str(i),at+1)
+            rounds.append((event,'问题'+str(i),'回答'+str(i),at+1))
+        record_checkpoint(self.store,self.group,self.member,rounds,sender_name='甲',extra=[{'role':'assistant','content':'甲，你在催乙。'}])
         self.confirmed(at=self.now-18)
         captured=[]
-        async def summarize(**kw):captured.append(json.loads(kw['prompt']));return NS(completion_text='真实有来源的摘要')
-        self.store.reflection.maybe_start(self.group,{'memorySummary':True,'summaryRounds':30,'naturalConversation':False},NS(text_chat=summarize),lambda:True,{},contextvars.ContextVar('event',default=None))
+        async def summarize(**kw):captured.append(kw);return NS(completion_text=json.dumps({'summary':'真实有来源的摘要'}))
+        self.store.reflection.maybe_start(self.group,{'memorySummary':True,'summaryRounds':30,'naturalConversation':False},summary_provider(summarize),lambda:True,{},contextvars.ContextVar('event',default=None))
         await self.store.reflection.task
-        self.assertEqual(captured[0]['turns'][0]['source']['sender_name'],'甲');self.assertEqual(captured[0]['sent_messages'][0]['sender_id'],self.self_id)
+        wire=json.dumps(captured[0],ensure_ascii=False,default=str)
+        self.assertIn('sender_name',wire);self.assertIn('甲',wire);self.assertEqual(wire.count('甲，你在催乙。'),1)
         self.assertEqual(self.db.execute('SELECT count(*) FROM memory_pending').fetchone()[0],0)
         self.assertEqual(self.db.execute("SELECT count(*) FROM memory_message_sources WHERE direction='incoming'").fetchone()[0],0)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM memory_message_sources WHERE direction='outgoing'").fetchone()[0],1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM memory_message_sources WHERE direction='outgoing'").fetchone()[0],0)
     async def test_forget_during_summary_does_not_restore_metadata_or_old_summary(self):
+        rounds=[]
         for i in range(30):
             self.incoming(str(i),at=self.now-10+i,source={'sender_id':self.member,'sender_name':'甲'})
-            self.store.reflection.record(self.group,self.member,str(i),'请多说一点','回答',self.now-9+i)
+            rounds.append((str(i),'请多说一点','回答',self.now-9+i))
+        record_checkpoint(self.store,self.group,self.member,rounds,sender_name='甲')
         entered=asyncio.Event();release=asyncio.Event()
-        async def delayed(**kw):entered.set();await release.wait();return NS(completion_text='stale')
-        self.store.reflection.maybe_start(self.group,{'memorySummary':True,'summaryRounds':30},NS(text_chat=delayed),lambda:True,{},contextvars.ContextVar('event',default=None))
+        async def delayed(**kw):entered.set();await release.wait();return NS(completion_text=json.dumps({'summary':'stale'}))
+        self.store.reflection.maybe_start(self.group,{'memorySummary':True,'summaryRounds':30},summary_provider(delayed),lambda:True,{},contextvars.ContextVar('event',default=None))
         await asyncio.wait_for(entered.wait(),3);invalidate(self.db,self.group,self.member);self.db.commit();release.set();await self.store.reflection.task
         self.assertEqual(self.db.execute('SELECT count(*) FROM memory_summaries').fetchone()[0],0)
         self.assertEqual(self.db.execute("SELECT count(*) FROM memory_message_sources WHERE direction='incoming'").fetchone()[0],0)

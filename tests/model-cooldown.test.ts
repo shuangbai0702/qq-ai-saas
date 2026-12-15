@@ -1,3 +1,4 @@
+import {assertPythonSuite} from './helpers/python-suite.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
@@ -6,6 +7,6 @@ import path from 'node:path';
 
 test('model social cooldown expires, persists, stays scoped and rejects stale decisions',{timeout:30000},async()=>{
  const python=path.resolve(`references/astrbot/.venv/${process.platform==='win32'?'Scripts/python.exe':'bin/python'}`);
- const result=await promisify(execFile)(python,['-B','tests/model_cooldown_test.py'],{windowsHide:true,timeout:25000,maxBuffer:1024*1024});
- assert.match(result.stderr,/Ran 16 tests/);assert.match(result.stderr,/\bOK\b/);
+ const result=await promisify(execFile)(python,['-B','tests/model_cooldown_test.py','-v'],{windowsHide:true,timeout:25000,maxBuffer:1024*1024});
+ assertPythonSuite(result.stderr,17,'test_group_admission_cooldown_has_no_parallel_planner');
 });
