@@ -4,7 +4,7 @@ import {mkdtemp} from 'node:fs/promises';
 import os from 'node:os';import path from 'node:path';
 import {createApp} from '../apps/control-api/src/app.js';
 import {issueTestInvite} from './helpers/invitations.js';
-import {reserveCredits,dispatchCredits,receiptCredits,rejectedCredits,recoverCreditReceipts,creditBalance,settleCredits,releaseUndispatchedCredits} from '../apps/control-api/src/platform-credits.js';
+import {unconfirmedCredits,reserveCredits,dispatchCredits,receiptCredits,rejectedCredits,recoverCreditReceipts,creditBalance,settleCredits,releaseUndispatchedCredits} from '../apps/control-api/src/platform-credits.js';
 
 test('durable credit receipts recover exactly once; legacy and dispatched unknowns remain reserved',async t=>{
  const {app,db}=await createApp({root:await mkdtemp(path.join(os.tmpdir(),'fish-credit-recovery-')),databaseUrl:'',agent:false});t.after(()=>app.close());
@@ -35,5 +35,27 @@ test('durable credit receipts recover exactly once; legacy and dispatched unknow
  assert.equal(await releaseUndispatchedCredits(db,waiting),false);
  assert.equal((await creditBalance(db,tenant)).reserved,100);
  await db.query('UPDATE users SET is_admin=true WHERE id=$1',[auth.json().user.id]);
- const audit=await app.inject({url:'/v1/admin/platform-model-reservations',cookies});assert.equal(audit.statusCode,200,audit.body);assert.equal(audit.json().items.length,1);
+ const audit=await app.inject({url:'/v1/admin/platform-model-reservations',cookies});assert.equal(audit.statusCode,200,audit.body);assert.equal(audit.json().items.length,1);assert.equal(audit.json().items[0].canWaive,true);
+ const list=(query:string)=>app.inject({url:'/v1/admin/platform-model-reservations?'+query,cookies});
+ for(const bad of ['page=0','hours=-1','reason=invalid','state=all'])assert.equal((await list(bad)).statusCode,400);
+ await db.query("INSERT INTO qq_bindings(bot_id,qq_uin,binding_kind) VALUES($1,'123456789','mock')",[bot]);
+ await db.transaction(async tx=>{
+  // Same timestamps exercise the stable secondary order past the old 200-row cutoff.
+  for(let n=0;n<201;n++)await reserveCredits(tx,tenant,bot,1);
+ });
+ const missing=await hold();
+ await dispatchCredits(db,missing,'provider-c');
+ await unconfirmedCredits(db,missing,'usage_missing');
+ const before=await creditBalance(db,tenant);
+ const recent=(await list('page=9&q=456789')).json();
+ assert.equal(recent.total,203);assert.equal(recent.tokens,'401');
+ assert.equal(recent.items.at(-1).id,missing);assert.equal(recent.items.at(-1).canWaive,false);
+ assert.equal(recent.items.at(-1).bot_name,'credit fixture');
+ const results=(await list('reason=usage_missing&state=unknown&q=PROVIDER-C')).json();
+ assert.deepEqual(results.items.map((item:any)=>item.id),[missing]);
+ assert.equal(results.summary.find((r:any)=>r.dispatch_state==='unknown').count,2);
+ assert.deepEqual((await list('hours=24&page=9')).json().items.map((item:any)=>item.id),[legacy]);
+ const empty=(await list('q=%25')).json();
+ assert.equal(empty.total,0);assert.equal(empty.page,1);assert.deepEqual(empty.items,[]);
+ assert.deepEqual(await creditBalance(db,tenant),before);
 });

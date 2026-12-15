@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import subprocess
+from typing import NamedTuple
 import time
 
 import signal
@@ -148,6 +149,21 @@ def resident_anon(pid):
         return None
 
 
+class Pageout(NamedTuple):
+    process: subprocess.Popen
+    owner: tuple
+    before: int
+    deadline: float
+
+    def interrupt(self, active):
+        # Only signal our transient pageout helper, never the managed PID.
+        # Repeated wake events must not mask the hard stop.
+        if time.monotonic() >= self.deadline:
+            self.process.kill()
+        elif active:
+            self.process.terminate()
+
+
 def reclaim_delay(before, after, failures):
     """No useful resident reduction: back off instead of advising cold pages."""
     failures = failures+1 if before is None or after is None or before-after < 1024*1024 else 0
@@ -249,7 +265,6 @@ def main():
     boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
     reclaimed, futile, cursors = load_reclaim(identity, boot, time.time())
     task = None
-    task_owner = None
     (parent/'cgroup.subtree_control').write_text('+memory')
     scan_groups = {**groups, **external_groups}
     parents = dict(groups)
@@ -353,36 +368,40 @@ def main():
                 else:
                     marker.unlink(missing_ok=True)
             if task is not None:
-                if task.poll() is not None:
-                    output = task.communicate()[0]
+                task_owner = task.owner
+                if task.process.poll() is not None:
+                    output, error = task.process.communicate()
                     result = {}
                     try:
                         result = json.loads(output)
-                        if result.get('pid') != task_owner[0] or str(result.get('created')) != task_owner[1]:
+                        if (not isinstance(result, dict) or result.get('pid') != task_owner[0]
+                                or str(result.get('created')) != task_owner[1]
+                                or type(result.get('nextCursor')) is not int or result['nextCursor'] < 0):
                             result = {}
                     except (ValueError, TypeError):
-                        pass
+                        result = {}
                     valid = False
                     try:
                         valid = process(task_owner[0])['created'] == task_owner[1]
                     except (OSError, ValueError, IndexError):
                         pass
-                    after = resident_anon(task_owner[0]) if valid and task.returncode == 0 else None
-                    delay, failures = reclaim_delay(task_before, after, futile.get(task_owner, 0))
-                    if result:
-                        cursors[task_owner] = int(result.get('nextCursor', 0))
-                        with (BASE/'pageout-output.jsonl').open('a') as file:
-                            file.write(json.dumps(result)+'\n')
+                    after = resident_anon(task_owner[0]) if valid and result and task.process.returncode == 0 else None
+                    delay, failures = reclaim_delay(task.before, after, futile.get(task_owner, 0))
+                    if result and task.process.returncode == 0 and valid:
+                        cursors[task_owner] = result['nextCursor']
+                        append_diagnostic(BASE/'pageout-output.jsonl', result)
                     futile[task_owner] = failures
                     reclaimed[task_owner] = now+delay
                     save_reclaim(identity, boot, reclaimed, futile, cursors)
-                    with (BASE/'pageout-results.jsonl').open('a') as file:
-                        file.write(json.dumps({'at': now, 'owner': task_owner, 'exit': task.returncode, 'nextDelay': delay, 'futileAttempts': failures})+'\n')
+                    report = {'at': now, 'owner': task_owner, 'exit': task.process.returncode,
+                              'nextDelay': delay, 'futileAttempts': failures}
+                    if error:
+                        report['error'] = error[-1024:]
+                    append_diagnostic(BASE/'pageout-results.jsonl', report)
                     task = None
-                elif task_owner[0] not in owners or wakes.get(owners.get(task_owner[0]), False) or now-last_busy.get(owners.get(task_owner[0]), now) < IDLE_SECONDS:
-                    task.terminate()
-                elif now-task_started > 5:
-                    task.kill()
+                else:
+                    name = owners.get(task_owner[0])
+                    task.interrupt(name is None or wakes.get(name, False) or now-last_busy.get(name, now) < IDLE_SECONDS)
             if task is None:
                 for row in rows:
                     name = owners[row['pid']]
@@ -395,13 +414,11 @@ def main():
                             reclaimed[key] = now+RECLAIM_SECONDS
                             continue
                         group = str(groups[name]).removeprefix('/sys/fs/cgroup')
-                        log = (BASE/'pageout-output.jsonl').open('a')
-                        try:
-                            task = subprocess.Popen(['/usr/bin/python3', str(Path(__file__).with_name('linux-pageout.py')), str(row['pid']), row['created'], group, str(cursors.get(key, 0))], stdout=subprocess.PIPE, stderr=log, text=True)
-                        finally:
-                            log.close()
-                        task_owner = key
-                        task_started = now
+                        helper = subprocess.Popen(
+                            ['/usr/bin/python3', str(Path(__file__).with_name('linux-pageout.py')),
+                             str(row['pid']), row['created'], group, str(cursors.get(key, 0))],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace')
+                        task = Pageout(helper, key, task_before, time.monotonic()+5)
                         reclaimed[key] = now+RECLAIM_SECONDS
                         save_reclaim(identity, boot, reclaimed, futile, cursors)
                         break
@@ -444,10 +461,11 @@ def main():
             iteration += 1
             time.sleep(1)
     finally:
-        if task is not None and task.poll() is None:
+        if task is not None:
             try:
-                task.kill()
-                task.wait(timeout=5)
+                if task.process.poll() is None:
+                    task.process.kill()
+                task.process.communicate(timeout=5)
             except (OSError, subprocess.TimeoutExpired):
                 pass  # Never skip soft-limit relaxation because helper cleanup failed.
         for group in set(groups.values()) | set(parents.values()):

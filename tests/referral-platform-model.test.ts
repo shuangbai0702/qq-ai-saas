@@ -50,9 +50,10 @@ test('referral registration, scoped credentials, concurrency, usage and unknown'
   if(body.messages[0].content==='terminal_eof')return new Response('data: '+JSON.stringify({model:body.model,choices:[],usage:receipt}));
   if(body.stream){
    assert.deepEqual(body.stream_options,{include_usage:true});
-   if(body.messages[0].content==='inline_usage'||body.messages[0].content==='interrupted_usage'){
+   if(['inline_usage','interrupted_usage','more_after_usage'].includes(body.messages[0].content)){
     const frame=(usage:any,finish_reason:string|null)=>'data: '+JSON.stringify({model:body.model,choices:[{delta:{content:'OK'},finish_reason}],usage})+'\n\n';
     const partial=frame({prompt_tokens:1,completion_tokens:1,total_tokens:2},null);
+    if(body.messages[0].content==='more_after_usage')return new Response(partial+frame(undefined,'stop')+'data: [DONE]\n\n');
     return new Response(partial+(body.messages[0].content==='interrupted_usage'?'':frame(receipt,'stop')+frame(receipt,'stop')+'data: [DONE]\n\n'));
    }
    return new Response('data: '+JSON.stringify({model:body.model,choices:[],usage:receipt})+'\n\ndata: [DONE]\n\n');
@@ -160,6 +161,11 @@ test('referral registration, scoped credentials, concurrency, usage and unknown'
   const afterInline=await ledger();assert.equal(Number(afterInline.spent),Number(beforeInline.spent)+15);assert.equal(Number(afterInline.reserved),Number(beforeInline.reserved));
   assert.equal((await call('interrupted_usage',true)).statusCode,200);
   const afterInterrupted=await ledger();assert.equal(Number(afterInterrupted.spent),Number(afterInline.spent));assert.ok(Number(afterInterrupted.reserved)>Number(afterInline.reserved));
+  const continued=await call('more_after_usage',true);
+  assert.match(continued.body,/\[DONE\]/);
+  const afterMore=await ledger();
+  assert.equal(Number(afterMore.spent),Number(afterInterrupted.spent),'an earlier partial total cannot cover later content');
+  assert.ok(Number(afterMore.reserved)>Number(afterInterrupted.reserved));
   assert.equal((await request('/v1/health')).statusCode,200);
   await db.query("UPDATE bot_config_revisions SET config=jsonb_set(config,'{platformModel}','false'::jsonb) WHERE bot_id=$1 AND revision=(SELECT revision FROM bots WHERE id=$1)",[bot.id]);
   assert.equal((await call()).statusCode,401,'disabling platform access revokes a generation-stable credential');

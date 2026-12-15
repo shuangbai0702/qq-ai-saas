@@ -270,8 +270,6 @@ def project_user_edits(snapshot,edits):
     return result
 
 
-FACT_NAME_CHARS=40
-FACT_VALUE_CHARS=200
 FACT_FIELDS=('scope','subject','name','value','event','updated','version','active','kind','importance','origin')
 
 def semantic_fact_state(db,scope,person):

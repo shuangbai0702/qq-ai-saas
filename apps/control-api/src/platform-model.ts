@@ -114,6 +114,11 @@ async function rejection(response:Response){
 
 interface CompletionFrame {choices?:{delta?:Record<string,unknown>;finish_reason?:string}[];usage?:unknown}
 
+function hasOutput(frame:CompletionFrame){
+ return frame.choices?.some(c=>Object.entries(c.delta??{}).some(([key,value])=>
+  key!=='role'&&(typeof value==='string'?value.length>0:Array.isArray(value)&&value.length>0)));
+}
+
 // Match MainRead's first-output and idle phases. A client disconnect
 // cannot revoke a dispatched charge, but cannot renew its wait indefinitely.
 export function completionDeadline(video:boolean){
@@ -129,8 +134,7 @@ export function completionDeadline(video:boolean){
  return {
   signal:controller.signal,
   progress(frame:CompletionFrame){
-   if(frame.usage||frame.choices?.some(c=>c.finish_reason||Object.entries(c.delta??{}).some(([k,v])=>
-      k!=='role'&&(typeof v==='string'?v.length>0:Array.isArray(v)?v.length>0:false))))idle();
+   if(usage(frame)!==undefined||frame.choices?.some(c=>c.finish_reason)||hasOutput(frame))idle();
   },
   detach(){detached=true},
   close(){clearTimeout(timer)},
@@ -224,7 +228,8 @@ export function registerPlatformModel(app:FastifyInstance,db:Sql,key:Buffer,mode
   // An HTTP client leaving does not revoke the provider call. Keep reading for its usage receipt.
   const video=media&&req.headers['x-fishbot-model-purpose']==='video';
   const deadline=completionDeadline(video),{signal}=deadline;
-  reply.raw.once('close',deadline.detach);
+  if(reply.raw.destroyed)deadline.detach();
+  else reply.raw.once('close',deadline.detach);
   try{
    const send=async(baseUrl:string,credential:string,model:string)=>{
     // Select after routing, including a fallback provider with different capabilities.
@@ -260,9 +265,15 @@ export function registerPlatformModel(app:FastifyInstance,db:Sql,key:Buffer,mode
    if(request.stream&&!jsonResponse){
     // Some providers attach cumulative usage to content/finish frames. Keep
     // the latest receipt until completion; never settle an intermediate total.
-    let receipt:any;
-    const completed=await streamModel(upstream,reply,signal,async frame=>{deadline.progress(frame);if(usage(frame)!==undefined)receipt=frame});
-    const terminal=Array.isArray(receipt?.choices)&&(!receipt.choices.length||receipt.choices.some((c:any)=>typeof c.finish_reason==='string'&&c.finish_reason.length));
+    let receipt:CompletionFrame|undefined;
+    const completed=await streamModel(upstream,reply,signal,async frame=>{
+     deadline.progress(frame);
+     if(usage(frame)!==undefined)receipt=frame;
+     // A later delta makes the previous total partial. [DONE] proves the
+     // stream ended, not how many tokens that unmetered tail contained.
+     else if(frame.usage!=null||hasOutput(frame))receipt=undefined;
+    });
+    const terminal=Array.isArray(receipt?.choices)&&(!receipt.choices.length||receipt.choices.some(c=>typeof c.finish_reason==='string'&&c.finish_reason.length));
     if(receipt&&(completed||terminal))await adopt(receipt);
     else if(completed)uncertainty='usage_missing';
    }else{

@@ -66,6 +66,44 @@ export async function releaseUndispatchedCredits(db:Sql,id:string){
   await settleTransaction(tx,id,0);return true;
  });
 }
+type DispatchEvidence={dispatch_state:string;provider_id:string|null;dispatched_at:Date|string|null;usage_tokens:string|number|null};
+function canWaiveLegacy(row:DispatchEvidence){
+ return row.dispatch_state==='unknown'&&row.provider_id===null&&row.dispatched_at===null&&row.usage_tokens===null;
+}
+
+// Read the global totals and the filtered page at one PostgreSQL snapshot.
+// Names and bindings describe the current records, not historical identities.
+export async function reservationReport(db:Sql,filters:{q:string;state:string;hours:number;reason:string;page:number}){
+ const pageSize=25;
+ const [result]=await db.query(`
+  WITH summary AS (
+   SELECT dispatch_state,count(*)::int AS count,sum(tokens)::text AS tokens,min(created_at) AS oldest
+   FROM platform_model_reservations GROUP BY dispatch_state
+  ), matches AS (
+   SELECT r.id,r.tenant_id,r.bot_id,r.tokens,r.campaign_tokens,r.created_at,r.dispatch_state,
+          r.provider_id,r.dispatched_at,r.usage_tokens,r.diagnostic_code,
+          b.name AS bot_name,q.qq_uin,p.name AS provider_name
+   FROM platform_model_reservations r
+   LEFT JOIN bots b ON b.id=r.bot_id AND b.tenant_id=r.tenant_id
+   LEFT JOIN qq_bindings q ON q.bot_id=b.id
+   LEFT JOIN platform_model_providers p ON p.id=r.provider_id
+   WHERE ($1='' OR r.dispatch_state=$1)
+     AND ($2::int=0 OR r.created_at<=now()-$2::int*interval '1 hour')
+     AND ($3='' OR r.diagnostic_code=$3)
+     AND ($4='' OR strpos(lower(concat_ws(' ',r.id,r.tenant_id,r.bot_id,b.name,q.qq_uin,r.provider_id,p.name)),lower($4))>0)
+  ), totals AS (
+   SELECT count(*)::int AS total,coalesce(sum(tokens),0)::text AS tokens,
+          least($5::int,1+greatest(count(*)::int-1,0)/$6::int) AS page FROM matches
+  ), entries AS (
+   SELECT * FROM matches ORDER BY created_at,id LIMIT $6 OFFSET (SELECT (page-1)*$6 FROM totals)
+  )
+  SELECT now() AS "asOf", totals.*,
+    coalesce((SELECT json_agg(summary ORDER BY dispatch_state) FROM summary),'[]') AS summary,
+    coalesce((SELECT json_agg(entries ORDER BY created_at,id) FROM entries),'[]') AS items
+  FROM totals`,[filters.state,filters.hours,filters.reason,filters.q,filters.page,pageSize]);
+ return {...result,pageSize,items:result.items.map((row:DispatchEvidence)=>({...row,canWaive:canWaiveLegacy(row)}))};
+}
+
 export async function recoverCreditReceipts(db:Sql){
  // Only receipts are recoverable without consulting a live request owner.
  // A 'reserved' row may still belong to an in-flight request; never reap it by age.
@@ -90,7 +128,7 @@ export async function waiveLegacyReservation(db:Sql,id:string,expected:{tokens:n
    if(audit){if(!matches(audit.detail.original))throw conflict();return {released:false,alreadyResolved:true,tokens:Number(audit.detail.original.tokens)}}
    throw Object.assign(new Error('预留不存在'),{statusCode:404});
   }
-  if(!matches(row)||row.dispatch_state!=='unknown'||row.provider_id!==null||row.dispatched_at!==null||row.usage_tokens!==null)throw conflict();
+  if(!matches(row)||!canWaiveLegacy(row))throw conflict();
   const changed=await tx.query('UPDATE platform_model_credits SET reserved=reserved-$2,campaign_reserved=campaign_reserved-$3 WHERE tenant_id=$1 AND reserved>=$2 AND campaign_reserved>=$3 RETURNING tenant_id',[row.tenant_id,row.tokens,row.campaign_tokens]);
   if(changed.length!==1)throw new Error('credit_balance_inconsistent');
   await tx.query("INSERT INTO audit_events(tenant_id,event,detail) VALUES($1,'admin.platform_reservation.waived',$2)",[row.tenant_id,JSON.stringify({actorId,reservationId:id,decision:'platform_absorbs_unknown',consumption:'unknown',reason:reason.trim(),original:row})]);

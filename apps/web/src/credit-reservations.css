@@ -1,0 +1,22 @@
+.credit-review{margin-top:22px;container-type:inline-size;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.credit-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.credit-heading h2{margin:0}
+.credit-review small{display:block;color:var(--muted);line-height:1.6}
+.credit-states,.credit-entry{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.credit-states .secondary{display:grid;align-content:start;text-align:left;justify-content:stretch;gap:6px;padding:14px;white-space:normal;min-width:0}
+.credit-states strong{font-size:16px}
+.credit-states button[aria-pressed=true]{outline:2px solid #5d9c93;outline-offset:-2px;background:rgba(106,188,171,.12)}
+.credit-search{display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin:20px 0}
+.credit-search .field{flex:1 1 150px;min-width:0;margin:0}
+.credit-search .field:first-child{flex:2 1 230px}
+.credit-search .field select,.credit-search .field input{min-width:0;width:100%}
+.credit-entry{border-top:1px solid var(--line);padding:16px 0;font-size:14px;line-height:1.6}
+.credit-entry details{grid-column:1/-1;font-size:13px}
+.credit-entry summary{cursor:pointer;color:var(--accent);width:fit-content}
+.credit-entry details[open] summary{margin-bottom:6px}
+.credit-entry details button{margin-top:10px}
+@container (max-width:740px){
+ .credit-states,.credit-entry{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .credit-states .secondary{padding:10px;font-size:12px}
+ .credit-states strong{font-size:14px}
+}

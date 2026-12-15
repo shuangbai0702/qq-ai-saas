@@ -12,7 +12,9 @@ export function ModelFields({cfg,setCfg,apiKey,setKey,hasKey=false,botId}:{cfg:B
  useLayoutEffect(()=>()=>{request.current?.abort();request.current=null},[source]);
  const compatible=lookup&&lookup.source.platformModel===source.platformModel&&lookup.source.apiKey===source.apiKey&&lookup.source.botId===source.botId&&lookup.source.hasKey===source.hasKey&&(lookup.source.baseUrl===source.baseUrl||lookup.catalog?.baseUrl===source.baseUrl);
  const current=compatible?lookup:undefined;
- const catalog=current?.catalog,loading=current?.loading===true;
+ // A completed catalog can match a normalized URL. Loading belongs only
+ // to the source instance that started the request and ends on cleanup.
+ const catalog=current?.catalog,loading=current?.loading===true&&current.source===source;
  let validUrl=false;
  try{normalizeModelBaseUrl(cfg.baseUrl);validUrl=true}catch{}
  const canRefresh=!cfg.platformModel&&validUrl&&!!(apiKey.trim()||(hasKey&&botId));

@@ -31,10 +31,23 @@ try{
  const made=await context.request.post(address+'/v1/bots',{data:{name:'档位测试',protocol:'mock',config:{...defaultConfig,baseUrl},apiKey:'synthetic-reasoning-key'}});
  assert.equal(made.status(),201);const id=(await made.json()).id;
  const page=await context.newPage();page.on('pageerror',error=>errors.push(error.message));
+ await page.route('**/v1/platform-model/balance',route=>route.fulfill({json:{enabled:true,available:10000,granted:10000,spent:0,reserved:0}}));
  await page.goto(address+'/#/bots/'+id+'/config/model');
  const model=page.getByLabel('选择模型',{exact:true}),effort=page.getByLabel('模型思考强度',{exact:true});
  try{await model.waitFor()}catch(error){await page.screenshot({path:output+'/failure.png',fullPage:true});await writeFile(output+'/failure.html',await page.content());throw error}
  await page.getByRole('button',{name:'关闭公告',exact:true}).click();
+ // Switching back to the same credentials must not revive an aborted lookup.
+ const source=page.getByRole('combobox',{name:/模型来源/}),refresh=page.getByRole('button',{name:'刷新模型列表',exact:true});
+ let release!:()=>void;
+ const hold=new Promise<void>(resolve=>{release=resolve});
+ await page.route('**/v1/model-catalog',async route=>{await hold;await route.abort()},{times:1});
+ try{
+  await Promise.all([page.waitForRequest('**/v1/model-catalog'),refresh.click()]);
+  assert.equal(await refresh.isDisabled(),true);
+  await source.selectOption('platform');
+  await source.selectOption('personal');
+  assert.equal(await refresh.isEnabled(),true,'aborted lookup must allow a new refresh');
+ }finally{release()}
  await page.getByRole('button',{name:'刷新模型列表',exact:true}).click();
  await model.locator('option[value="declared-medium"]').waitFor({state:'attached'});
  for(const [name,value] of [['declared-medium','medium'],['declared-other','low'],['high-only','high'],['max-only','max'],['boolean-only',''],['undeclared','']] as const){

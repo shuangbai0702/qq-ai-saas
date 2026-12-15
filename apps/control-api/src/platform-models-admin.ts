@@ -1,4 +1,4 @@
-import {recoverCreditReceipts,waiveLegacyReservation,resolveStaleReservation} from './platform-credits.js';
+import {reservationReport,recoverCreditReceipts,waiveLegacyReservation,resolveStaleReservation} from './platform-credits.js';
 import {randomUUID} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
@@ -36,7 +36,14 @@ export async function createPlatformModels(db:Sql,key:Buffer,legacy:{primary:str
  function register(app:FastifyInstance){
   app.get('/v1/admin/platform-model-reservations',async req=>{
    requireAdmin(req);
-   return {summary:await db.query("SELECT dispatch_state,count(*)::int AS count,sum(tokens)::text AS tokens,min(created_at) AS oldest FROM platform_model_reservations GROUP BY dispatch_state ORDER BY dispatch_state"),items:await db.query("SELECT id,tenant_id,bot_id,tokens,campaign_tokens,created_at,dispatch_state,provider_id,dispatched_at,usage_tokens,diagnostic_code FROM platform_model_reservations ORDER BY created_at LIMIT 200")};
+   const filters=z.object({
+    state:z.enum(['','unknown','receipt','dispatched','reserved']).default(''),
+    reason:z.enum(['','usage_missing','transport_unconfirmed','upstream_rejected']).default(''),
+    hours:z.coerce.number().int().min(0).max(87600).default(0),
+    q:z.string().trim().max(100).default(''),
+    page:z.coerce.number().int().min(1).max(100000000).default(1),
+   }).strict().parse(req.query);
+   return reservationReport(db,filters);
   });
   app.post('/v1/admin/platform-model-reservations/reconcile',async req=>{requireAdmin(req);return {settled:await recoverCreditReceipts(db)}});
   app.post<{Params:{id:string}}>('/v1/admin/platform-model-reservations/:id/waive',async req=>{

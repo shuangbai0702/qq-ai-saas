@@ -17,6 +17,18 @@ spec.loader.exec_module(controller)
 
 
 class ActivityTest(unittest.TestCase):
+    def test_wake_does_not_mask_timeout_of_owned_pageout_helper(self):
+        with patch.object(controller.time, 'monotonic', side_effect=[4, 4.5, 5]), patch.object(controller.subprocess, 'Popen') as spawn:
+            task = controller.Pageout(spawn.return_value, (123, '456'), 10000000, 5)
+            task.interrupt(False)
+            spawn.return_value.terminate.assert_not_called()
+            task.interrupt(True)
+            spawn.return_value.terminate.assert_called_once()
+            spawn.return_value.kill.assert_not_called()
+            task.interrupt(True)
+            spawn.return_value.kill.assert_called_once()
+            spawn.return_value.terminate.assert_called_once()
+
     def test_diagnostic_rotation_keeps_complete_recent_lines_and_two_backups(self):
         with tempfile.TemporaryDirectory() as root:
             path=Path(root)/'controller.jsonl'
