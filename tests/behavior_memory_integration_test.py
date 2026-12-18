@@ -23,6 +23,14 @@ class VisibleOutputTerminalTests(unittest.TestCase):
             self.assertFalse(is_no_reply_marker(text))
             self.assertTrue(clean_text(text),text)
 
+    def test_silence_token_never_becomes_a_reply_suffix_or_bubble(self):
+        from message_layout import split_messages
+        for text in ('晚安[NO_REPLY]', '晚安\n\n[NO_REPLY]', '晚安[QQ_BREAK][NO_REPLY]'):
+            self.assertEqual(split_messages(clean_text(text)[0][1]),['晚安'])
+        self.assertEqual(clean_text('甲[NO_REPLY]乙'),[('text','甲乙')])
+        self.assertEqual(clean_text('[NO_REPLY][QQ_BREAK][NO_REPLY]'),[])
+        self.assertEqual(clean_text('示例 `[NO_REPLY]`'),[('text','示例 `[NO_REPLY]`')])
+
     def test_only_typed_reasoning_only_response_is_suppressed(self):
         from types import SimpleNamespace as NS
         extra={};event=NS(set_extra=lambda k,v:extra.__setitem__(k,v))

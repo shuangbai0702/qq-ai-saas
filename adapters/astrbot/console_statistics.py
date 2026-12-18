@@ -28,7 +28,8 @@ def read_statistics(root, bot_id):
                 if not db.execute("SELECT 1 FROM fishbot_shared_context WHERE id=1 AND state='active'").fetchone():
                     raise sqlite3.DatabaseError('shared_journal_not_active')
                 progress = db.execute('SELECT summary_watermark FROM memory_reflection_progress WHERE scope=?', ('bot_shared',)).fetchone()
-                count = db.execute('SELECT count(*) FROM memory_rounds WHERE scope=? AND id>?', ('bot_shared', progress[0] if progress else 0)).fetchone()[0]
+                from activation_rounds import effective_count
+                count = effective_count(db, 'bot_shared', progress[0] if progress else 0)
                 rounds.update(count=count, status='available')
         except sqlite3.Error:
             pass

@@ -85,6 +85,8 @@ def bind_request_context(current_message_event,*,delivery_current,setting,stores
             platform=foreground_system() if foreground else None
             bound.arguments['system_prompt'],bound.arguments['contexts']=request_context_view(bound.arguments.get('system_prompt'),bound.arguments.get('contexts'),bound.arguments.get('prompt'),protocol,current_rules,context,bound.arguments.get('tool_calls_result'),incremental_policy=True,platform_system=platform,persona_proof=setting(event).get('personaEdit') if foreground else None,character_cards=setting(event)['config'].get('characterCards') if foreground else None)
             m=metrics.setdefault(event.get_platform_id(),{});m['requests']=m.get('requests',0)+1
-        bound.arguments['request_max_retries']=0
+        # AstrBot passes this to stop_after_attempt as a total, including
+        # the first call. FishBot owns any subsequent attempt.
+        bound.arguments['request_max_retries']=1
         return bound
     return inject

@@ -241,7 +241,7 @@ class CaptureAdmission(unittest.IsolatedAsyncioTestCase):
         from types import SimpleNamespace as NS
         from context_protocol import SOURCE
         from summary_material import snapshots
-        tree=ast.parse((ROOT/'adapters/astrbot/provider_wire_hooks.py').read_text(encoding='utf-8'))
+        tree=ast.parse((ROOT/'adapters/astrbot/provider_payload.py').read_text(encoding='utf-8'))
         prepare=next(n for n in ast.walk(tree) if isinstance(n,ast.AsyncFunctionDef) and n.name=='prepare_chat_payload')
         index=next(i for i,n in enumerate(prepare.body) if isinstance(n,ast.Assign) and isinstance(n.value,ast.Await) and isinstance(n.value.value,ast.Call) and isinstance(n.value.value.func,ast.Name) and n.value.value.func.id=='constrain_messages')
         # Execute the production admission block and its actual following await.
@@ -316,6 +316,40 @@ class ProtocolOwnership(unittest.IsolatedAsyncioTestCase):
             batch_state(self.db,checkpoint)
         self.db.commit();return media.drain(self.db)
 
+    async def test_sdk_uses_verified_original_once_even_when_cdn_preview_differs(self):
+        try:
+            from astrbot.core.message.components import Image
+            from astrbot.core.platform.astr_message_event import current_message_event
+            from astrbot.core.utils import image_input
+        except ImportError:self.skipTest('requires project AstrBot environment')
+        from types import SimpleNamespace
+        from PIL import Image as PILImage
+        import model_images
+        with PILImage.new('RGB',(1024,512),'blue') as picture:picture.save(self.file,format='JPEG')
+        data=self.event.message_obj.raw_message['message'][0]['data']
+        data['url']='https://example.invalid/different.png'
+        direct=Image(**data);other=Image(file=data['file'],url='https://example.invalid/unrelated')
+        parts=self.event.message_obj.message=[other,direct]
+        store=SimpleNamespace(db=self.db,shared_context=True)
+        model_images.install_sdk_preparation();token=current_message_event.set(self.event)
+        try:
+            async with model_images.protocol_previews(self.event,lambda:True,store):
+                self.assertIs(parts[0],other)
+                path=Path(await parts[1].convert_to_file_path())
+                self.assertNotEqual(path,self.file)
+                prepared=await image_input.prepare_model_image(str(path),max_size=1280,output_dir=self.root)
+                self.assertEqual(Path(prepared[0]).read_bytes(),path.read_bytes())
+                with PILImage.open(path) as image:self.assertEqual(image.width,model_images.target_edge(1024))
+                preview='data:image/jpeg;base64,'+base64.b64encode(path.read_bytes()).decode()
+                self.materials[0]['images']=[preview]
+                media.register_event(self.db,self.event,self.materials);self.db.commit()
+                owner=media.event_key('bot_shared',self.materials[0]['event'])
+                self.assertTrue(media._delegation_paths(self.db,owner,[media.image_key(preview)])[0])
+            self.assertIs(parts[1],direct);self.assertFalse(path.exists());self.assertTrue(self.file.exists())
+            await media.collect_protocol_originals(self.event,lambda:True)
+            self.event.bot.get_image.assert_awaited_once()
+        finally:current_message_event.reset(token)
+
     async def test_onebot_real_file_reply_binds_and_deletes_only_account_image_cache(self):
         await self.bind();self.event.bot.get_image.assert_awaited_once_with(file='inbound-image-id')
         self.assertEqual(self.release()['deleted'],1);self.assertFalse(self.file.exists())
@@ -361,7 +395,7 @@ class ProtocolOwnership(unittest.IsolatedAsyncioTestCase):
         self.materials[0]['event']='["group:1","work2"]'
         entered=asyncio.Event();finish=asyncio.Event()
         resized='data:image/png;base64,cmVzaXplZA=='
-        async def resize(value):entered.set();await finish.wait();return resized
+        async def resize(value,details):entered.set();await finish.wait();return resized
         with patch('image_codec._limited',side_effect=resize):
             task=asyncio.create_task(media.collect_protocol_originals(self.event,lambda:True,self.db,shared=True))
             try:

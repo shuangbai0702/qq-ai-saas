@@ -1,6 +1,6 @@
 """New-response sanitization and separate-reasoning suppression boundaries."""
 import re
-from output_clean import clean as clean_internal
+from output_clean import clean as clean_internal,clean_reply
 
 
 def is_no_reply_marker(text):
@@ -8,7 +8,7 @@ def is_no_reply_marker(text):
 
 
 def clean_text(text,max_chars=None):
-    text=clean_internal(text)
+    text=clean_reply(text)
     if is_no_reply_marker(text):return []
     text=re.sub(r'\[(?:TOOL|INTERNAL|SYSTEM)[^\]]*\]','',text,flags=re.I)
     parts=[];offset=0
@@ -51,7 +51,8 @@ def sanitize_new_response(response,event=None):
     if getattr(response,'role',None)=='err':return
     value=getattr(response,'completion_text',None)
     if not isinstance(value,str):return
-    cleaned=clean_internal(value)
+    from model_cache import is_foreground_event
+    cleaned=clean_reply(value) if is_foreground_event(event) else clean_internal(value)
     if cleaned!=value and event:
         event.set_extra('_hosted_output_controls_removed',event.get_extra('_hosted_output_controls_removed',0)+1)
     # A tool-call response is an execution step, not a public reply bubble.

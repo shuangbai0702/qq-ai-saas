@@ -18,15 +18,7 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
     resolve_image=ProviderOpenAIOfficial._resolve_image_part
     model_journal_pending=ContextVar('fishbot_model_journal_pending',default=None)
 
-    @asynccontextmanager
-    async def preparation_phase(event,stage):
-        started=time.monotonic()
-        try:yield
-        finally:
-            elapsed=round((time.monotonic()-started)*1000)
-            if event and elapsed>=1000:
-                from model_cache import record_diagnostic
-                record_diagnostic(event.get_extra('_hosted_lease'),{'kind':'request_preparation','stage':stage,'durationMs':elapsed})
+    from model_cache import preparation_phase
 
     async def resolve_image_part(self,image_url,*,image_detail=None):
         from model_images import preparation_remaining

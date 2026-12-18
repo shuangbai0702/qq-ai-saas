@@ -172,6 +172,19 @@ class Activity(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(retry_seconds(self.provider),0)
         self.assertEqual(len(self.requests),1)
         self.assertFalse(any(action.startswith('send_') for action,_ in self.native_calls))
+    async def test_404_keeps_wire_but_only_successful_silence_counts(self):
+        from main_model import retry_seconds
+        self.response_status=404
+        self.assertEqual((await self.activate())['status'],'blocked')
+        self.assertGreater(retry_seconds(self.provider),0)
+        wire=copy.deepcopy(self.requests[0]['messages'])
+        self.assertEqual(self.st.reflection.health_snapshot('bot_shared')['newCompleteRounds'],0)
+        self.response_status=None
+        self.assertEqual((await self.activate())['status'],'completed')
+        self.assertEqual(self.requests[-1]['messages'][:len(wire)],wire)
+        self.assertEqual(retry_seconds(self.provider),0)
+        self.assertEqual(self.st.reflection.health_snapshot('bot_shared')['newCompleteRounds'],1)
+
     async def test_scheduled_private_reply_passes_native_guard_only_with_exact_reservation(self):
         await self.scheduled_private_reply()
 

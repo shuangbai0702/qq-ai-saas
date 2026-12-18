@@ -64,7 +64,7 @@ def service_failure(error):
     code = getattr(error, 'status_code', None)
     return (isinstance(error, (TimeoutError, ConnectionError, APIConnectionError, httpx.NetworkError,
                                httpx.TimeoutException, httpx.RemoteProtocolError))
-            or isinstance(code, int) and (code in (408, 429) or 500 <= code < 600))
+            or isinstance(code, int) and (code in (404, 408, 429) or 500 <= code < 600))
 
 
 def stream_rejected(error):

@@ -22,7 +22,7 @@ class ActivationCheckpoint(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c['kind'] for c in claims],['bot_statement'])
         self.assertEqual(claims[0]['delivery'],'observed')
 
-    def append(self,start,count):
+    def append(self,start,count,*,failed=None):
         from activation_rounds import record
         from context_protocol import SOURCE,model_json
         from readonly_journal import Prepared,ReadonlyJournal
@@ -34,13 +34,30 @@ class ActivationCheckpoint(unittest.IsolatedAsyncioTestCase):
             record(db,fixture.SCOPE,event,event,source_scope=fixture.SCOPE,subject='90000000')
             user={'role':'user','content':SOURCE+model_json({'scope':fixture.SCOPE,'sender_id':'90000000','event_id':event,'kind':'platform_service_not_user'})+'\nPlatform activation '+str(i)}
             assistant={'role':'assistant','content':'[NO_REPLY]' if i%2 else 'Actual internal observation '+str(i)}
-            native.extend([user,assistant]);remember(db,fixture.SCOPE,snapshots([user,assistant],fixture.SCOPE))
+            messages=[user] if i==failed else [user,assistant]
+            native.extend(messages);remember(db,fixture.SCOPE,snapshots(messages,fixture.SCOPE))
         db.commit()
         journal=ReadonlyJournal(db,fixture.SCOPE);journal.serial+=1
         if journal.last:native=copy.deepcopy(journal.last.base)+native[1:]
         prepared=Prepared(journal.serial,None,copy.deepcopy(native),copy.deepcopy(native),{},1,time.time(),'initial')
         prepared.main_conversation=True
         self.assertTrue(journal.commit(prepared));self.store.model_journals[fixture.SCOPE]=journal
+
+    async def test_failed_first_call_retains_history_without_triggering_early_compression(self):
+        self.append(1,30,failed=30)
+        db=self.store.db
+        with db:
+            db.execute("""UPDATE pipeline_events SET status='blocked',reason='model_request_failed:NotFoundError',
+                attempted=0,confirmed=0,result=? WHERE event='activation-30'""",
+                (json.dumps({'usage':{'modelCalls':1,'toolCalls':0}}),))
+        r=self.store.reflection
+        self.assertEqual(r.health_snapshot(fixture.SCOPE)['newCompleteRounds'],29)
+        self.assertIsNone(r._select_due_job(time.time(),30,None)[0])
+        self.append(31,1)
+        self.assertEqual(len(r._select_due_job(time.time(),30,None)[1]),31)
+        await self.summarize()
+        self.assertEqual(db.execute('SELECT round_count FROM memory_reconstruction_checkpoints').fetchall(),[(30,)])
+        self.assertEqual(db.execute('SELECT count(*) FROM memory_rounds').fetchone()[0],0)
 
     async def test_29_30_31_and_two_legal_checkpoints(self):
         import contextvars

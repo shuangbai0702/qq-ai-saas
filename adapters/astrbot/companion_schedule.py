@@ -45,7 +45,7 @@ class Planner:
             with auxiliary_scope(provider,'owner_contact',None,scope):
                 token=event_var.set(None);limit_token=autonomy.decision_token_limit.set(autonomy.OWNER_DECISION_OUTPUT_TOKENS)
                 started=time.monotonic()
-                from main_model import availability,service_failure
+                from main_model import FIRST_SECONDS,availability,service_failure
                 state_model=availability(provider) if cfg.get('auxiliaryModel') in (None,'',cfg.get('model')) else None
                 ticket=state_model.begin() if state_model else None
                 def result_record(status):
@@ -76,7 +76,15 @@ class Planner:
                     # Background owner checks are not time-sensitive group admission.
                     # Allow the configured chat provider to finish; real conversation
                     # or configuration changes still invalidate the result below.
-                    result=await asyncio.wait_for(provider.text_chat(**decision_request({'owner_id':owner,'persona':str(cfg.get('systemPrompt') or ''),'scope':scope,'companion':companion_state.context(self.db,cfg,scope,now),'owner_memory':memory,'conversation_timing':timing,'cooldown_base_seconds':autonomy.cooldown_base(cfg,scope,'owner'),'messages':contact_messages(self.db,scope),'current_time':datetime.fromtimestamp(now,timezone(timedelta(hours=8))).isoformat()},autonomy.OWNER_SYSTEM+autonomy.COOLDOWN_SYSTEM,reference_first=True),func_tool=None,max_tokens=autonomy.OWNER_DECISION_OUTPUT_TOKENS,request_max_retries=1),60)
+                    request=decision_request({
+                        'owner_id':owner,'persona':str(cfg.get('systemPrompt') or ''),'scope':scope,
+                        'companion':companion_state.context(self.db,cfg,scope,now),'owner_memory':memory,
+                        'conversation_timing':timing,'cooldown_base_seconds':autonomy.cooldown_base(cfg,scope,'owner'),
+                        'messages':contact_messages(self.db,scope),
+                        'current_time':datetime.fromtimestamp(now,timezone(timedelta(hours=8))).isoformat(),
+                    },autonomy.OWNER_SYSTEM+autonomy.COOLDOWN_SYSTEM,reference_first=True)
+                    result=await asyncio.wait_for(provider.text_chat(**request,func_tool=None,
+                        max_tokens=autonomy.OWNER_DECISION_OUTPUT_TOKENS,request_max_retries=1),FIRST_SECONDS)
                     if self.closed or not current():discarded('runtime_replaced');return
                     if state_model:state_model.settle(ticket,True)
                     metrics['lastOwnerUsage']={'at':time.time(),**usage_evidence(result)}

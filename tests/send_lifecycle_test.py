@@ -129,6 +129,8 @@ async def run():
   # Exercise the installed send path, including OutputPlan and actual receipt
   # counters. No network, media upload or model request is involved.
   cases=[('normal',[Plain('正常中英文 reply')],None),
+         ('marker-suffix',[Plain('晚安[NO_'),Plain('REPLY]')],None),
+         ('marker-bubble',[Plain('晚安\n\n[NO_REPLY]')],None),
          ('planning',[Plain('**Planning**\nThe update is ready.')],None),
          ('marker',[Plain('[NO_REPLY]')],'model_no_reply_marker'),
          ('empty',[],'empty_visible_text'),
@@ -152,6 +154,7 @@ async def run():
     saved=st.db.execute('SELECT answer FROM memory_rounds WHERE scope=? AND event=?',(JOURNAL_SCOPE,event_key({'scope':'private:12345678','event_id':'output-'+name}))).fetchone()
     assert saved is not None,(name,'confirmed business round was lost')
     if name=='planning':assert saved[0]=='**Planning**\nThe update is ready.'
+    if name in ('marker-suffix','marker-bubble'):assert saved[0]=='晚安',saved
     if name in ('image','voice','marker-image'):assert '平台已确认发送非文本消息' in saved[0]
   print('PASS actual output path: exact silence, normal Planning prose, image/voice receipts and completed-round counting')
   print('PASS model failure with delivered sanitized notice remains error and preserves actual receipt')

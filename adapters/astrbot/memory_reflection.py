@@ -3,6 +3,7 @@ Formal thirty-round checkpoints with source/revision fencing.
 Summaries are conversation evidence, never verified profile facts or instructions.
 """
 from model_cache import auxiliary_scope,adopted,discarded as record_discarded
+from activation_rounds import effective_count
 import asyncio,json,logging,time,hashlib,inspect,re
 from pathlib import Path
 import message_provenance
@@ -155,7 +156,7 @@ async def prepare_owner_migration_summary(db,payload,provider,cfg,*,live=lambda:
     system+=' 本次为所有者授权的一次性Journal迁移提炼。保持真实来源、时间、人物归属、工具和发送状态。未知回执保持未知；缺失材料只能依据现存片段，不补造缺失正文。previous_summaries是已有持久化认知，本次成功发布后由唯一共享摘要替代。请在同一summary融合仍有价值的历史认知、人物关系、Claims、约定和未完事项与本批新材料，必要认知必须自足，不依赖旧摘要继续可见。结构化旧Claims由程序按原来源继承，约定真实状态沿用原账本。'
     system+=' 同一个JSON可含evidence数组，每项event逐字复制turns.event，who为user或bot，quote为该说话人必要原话。可含commitments数组，每项event、topic、quote、who及stage，stage为proposed、accepted、unknown、executed或canceled，状态须有原文支持。observed_requests中的native_outputs及input_settlement区分真实模型原稿与发送回执。目标和执行责任由原工具账本维护，本次仅提炼必要认知。'
     system+=' '+CONTINUITY_SYSTEM+' '+summary_product_limits()
-    request=dict(prompt=memory_json(memory_projection(prompt)),system_prompt=system,contexts=[],func_tool=None,request_max_retries=0,**({'image_urls':images} if images else {}))
+    request=dict(prompt=memory_json(memory_projection(prompt)),system_prompt=system,contexts=[],func_tool=None,request_max_retries=1,**({'image_urls':images} if images else {}))
     epoch=db.execute('SELECT epoch FROM memory_reflection_control WHERE id=1').fetchone()[0]
     from summary_response import summary_request_digest,summary_model_output
     request_digest=summary_request_digest(request,provider,epoch,'owner_migration',{'dependency':dependency,'materials':material_digest})
@@ -755,7 +756,7 @@ class Reflection:
 
     def record_capacity_wait(self,scope,capacity):
         progress=self.db.execute('SELECT summary_watermark FROM memory_reflection_progress WHERE scope=?',(scope,)).fetchone()
-        completed=self.db.execute('SELECT count(*) FROM memory_rounds WHERE scope=? AND id>?',(scope,progress[0] if progress else 0)).fetchone()[0]
+        completed=effective_count(self.db,scope,progress[0] if progress else 0)
         committed=self.db.execute("SELECT 1 FROM memory_semantic_batches WHERE scope=? AND state='committed' LIMIT 1",(scope,)).fetchone()
         blocked=completed<DEFAULT_SUMMARY_ROUNDS and not committed
         detail={'completedRounds':completed,'requiredRounds':DEFAULT_SUMMARY_ROUNDS,'capacity':capacity,
@@ -785,7 +786,7 @@ class Reflection:
         """
         progress=self.db.execute('SELECT summary_watermark FROM memory_reflection_progress WHERE scope=?',(scope,)).fetchone()
         watermark=progress[0] if progress else 0
-        new_complete=self.db.execute('SELECT count(*) FROM memory_rounds WHERE scope=? AND id>?',(scope,watermark)).fetchone()[0]
+        new_complete=effective_count(self.db,scope,watermark)
         states={}
         for state,count in self.db.execute('SELECT state,count(*) FROM memory_reconstruction_checkpoints WHERE scope=? GROUP BY state',(scope,)):
             states[str(state)]=count
@@ -856,7 +857,9 @@ class Reflection:
             if _manual is not None and _manual['summary_done']:continue
             progress=self.db.execute('SELECT summary_watermark,insight_watermark FROM memory_reflection_progress WHERE scope=?',(candidate,)).fetchone() or (0,0)
             batch=self.db.execute('SELECT id,subject,event,question,answer,at FROM memory_rounds WHERE scope=? AND id>? ORDER BY id',(candidate,progress[0])).fetchall()
-            if len(batch)>=summary_rounds or (batch and _manual is not None and _manual['allow_partial']):
+            if not batch:continue
+            count=effective_count(self.db,candidate,progress[0],batch[-1][0])
+            if count>=summary_rounds or (count and _manual is not None and _manual['allow_partial']):
                 return candidate,batch,progress[0]
         return None,[],None
 
@@ -1007,15 +1010,16 @@ class Reflection:
             self.db.execute("UPDATE memory_reconstruction_checkpoints SET summary_id=?,state=CASE WHEN state='pending_merge' THEN 'available' ELSE state END WHERE summary_id IN ("+marks+')',(identifier,*replaced_product_ids))
             self.db.execute('DELETE FROM memory_summaries WHERE id IN ('+marks+')',replaced_product_ids)
         new_rows=[r for r in rows if r[0]>summary_from]
-        admin_partial=bool(_manual is not None and _manual['allow_partial'] and 0<len(new_rows)<DEFAULT_SUMMARY_ROUNDS)
-        if not (summary_rounds==DEFAULT_SUMMARY_ROUNDS and (len(new_rows)>=DEFAULT_SUMMARY_ROUNDS or admin_partial)):
+        count=effective_count(self.db,scope,summary_from,rows[-1][0])
+        admin_partial=bool(_manual is not None and _manual['allow_partial'] and 0<count<DEFAULT_SUMMARY_ROUNDS)
+        if not (summary_rounds==DEFAULT_SUMMARY_ROUNDS and (count>=DEFAULT_SUMMARY_ROUNDS or admin_partial)):
             raise RuntimeError('semantic_batch_requires_legal_rounds')
         if not all(valid_round(self.db,scope,r) for r in new_rows):
             raise RuntimeError('semantic_batch_incomplete_business_round')
         self.db.execute('UPDATE memory_reflection_progress SET summary_watermark=?,insight_watermark=? WHERE scope=?',(rows[-1][0],rows[-1][0],scope))
         from conversation_continuity import view as continuity_view
         prior_continuity=continuity_view(self.db,scope) if degraded else None
-        self.db.execute('INSERT INTO memory_reconstruction_checkpoints(scope,through_round_id,round_count,epoch,state,created,summary_id,pending_events) VALUES(?,?,?,?,?,?,?,NULL)',(scope,rows[-1][0],len(new_rows),epoch,'available',time.time(),identifier))
+        self.db.execute('INSERT INTO memory_reconstruction_checkpoints(scope,through_round_id,round_count,epoch,state,created,summary_id,pending_events) VALUES(?,?,?,?,?,?,?,NULL)',(scope,rows[-1][0],count,epoch,'available',time.time(),identifier))
         checkpoint_id=self.db.execute('SELECT last_insert_rowid()').fetchone()[0]
         open_agreements=self.db.execute("SELECT count(*) FROM memory_agreements WHERE status IN ('proposed','accepted','uncertain')").fetchone()[0]
         if open_agreements>agreement_state.MAX_OPEN or self.db.execute("SELECT 1 FROM memory_checkpoint_issues WHERE scope=? AND checkpoint_id=0 AND kind='agreement_capacity'",(scope,)).fetchone():
@@ -1210,7 +1214,7 @@ class Reflection:
                         operation_audit.input_coverage(prompt)
                         if self._active_summary:self._active_summary['operation_audit']=operation_audit
                     live=lambda:not self.closed and is_current() and self.epoch()==epoch
-                    request=dict(prompt=memory_json(prompt),system_prompt=system,contexts=[],func_tool=None,request_max_retries=0,**({'image_urls':ctx['summary_images']} if ctx['summary_images'] else {}))
+                    request=dict(prompt=memory_json(prompt),system_prompt=system,contexts=[],func_tool=None,request_max_retries=1,**({'image_urls':ctx['summary_images']} if ctx['summary_images'] else {}))
                     from summary_response import SummaryResponseSlot,summary_request_digest,summary_model_output
                     digest=summary_request_digest(request,provider,epoch,job,{'scope':scope,'throughRound':rows[-1][0] if rows else None,'sourceDependency':ctx['previous_dependency'],'materialsSha':hashlib.sha256(model_json(ctx['materials']).encode()).hexdigest(),'journalProof':ctx['journal_proof'],'discardStamp':ctx['discard_stamp'],'learningEpoch':ctx['learning_epoch']})
                     failure_phase='request'

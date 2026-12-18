@@ -6,6 +6,37 @@ import json
 import time
 
 
+def effective_count(db, scope, watermark, through=None):
+    """Count business rounds without changing custody of the submitted prefix.
+
+    An activation is staged before HTTP. Only a proven first-call failure
+    without tools or dispatch is empty. Keep silence, partial work, unknown
+    outcomes and every staged row for normal checkpoint validation/retirement.
+    """
+    sql = 'SELECT count(*) FROM memory_rounds r WHERE r.scope=? AND r.id>?'
+    params = [scope, watermark]
+    if through is not None:
+        sql += ' AND r.id<=?'
+        params.append(through)
+    # Read-only statistics can run before the pipeline schema is installed.
+    if db.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('memory_message_sources','pipeline_events')").fetchone()[0] == 2:
+        sql += """
+          AND NOT EXISTS (
+            SELECT 1 FROM memory_message_sources s
+            JOIN pipeline_events p ON p.scope=json_extract(s.data,'$.source_scope')
+                AND p.event=json_extract(s.data,'$.owner_work')
+            WHERE s.scope=r.scope AND s.event=r.event AND s.direction='activation'
+              AND r.question='' AND r.answer='' AND json_valid(s.data)
+              AND json_extract(s.data,'$.round_kind')='autonomous_activation'
+              AND p.source='autonomous' AND p.status='blocked'
+              AND p.attempted=0 AND p.confirmed=0 AND json_valid(p.result)
+              AND ((p.reason GLOB 'model_request_failed:*' AND json_extract(p.result,'$.usage.modelCalls')=1)
+                OR (p.reason GLOB 'model_request_not_sent:*' AND json_extract(p.result,'$.usage.modelCalls')=0))
+              AND json_extract(p.result,'$.usage.toolCalls')=0
+          )"""
+    return db.execute(sql, params).fetchone()[0]
+
+
 def metadata(db, scope, event):
     row = db.execute("SELECT data FROM memory_message_sources WHERE scope=? AND event=? AND direction='activation'", (scope, str(event))).fetchone()
     return json.loads(row[0]) if row else None

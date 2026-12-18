@@ -8,7 +8,7 @@ import uuid
 from threading import Lock
 from collections import OrderedDict
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import asynccontextmanager,contextmanager
 from contextvars import ContextVar
 from urllib.parse import urlsplit
 
@@ -27,6 +27,16 @@ SUMMARY_READ_IDLE_SECONDS=300
 _diagnostic_lock=Lock()
 
 class AppendOnlyWireViolation(RuntimeError):pass
+
+
+@asynccontextmanager
+async def preparation_phase(event,stage):
+    started=time.monotonic()
+    try:yield
+    finally:
+        elapsed=round((time.monotonic()-started)*1000)
+        if event and elapsed>=1000:
+            record_diagnostic(event.get_extra('_hosted_lease'),{'kind':'request_preparation','stage':stage,'durationMs':elapsed})
 
 
 def loaded_build():
@@ -65,13 +75,16 @@ def loaded_build():
                 expected=next(value for value in expected.co_consts if isinstance(value,types.CodeType) and value.co_name==part)
             def fingerprint(value):
                 value=value.replace(co_filename='',co_consts=tuple(fingerprint_code(item) for item in value.co_consts))
-                return hashlib.sha256(marshal.dumps(value)).hexdigest()
+                # v3+ encodes incidental object sharing differently for cached
+                # bytecode and a fresh compile, even with identical constants.
+                return hashlib.sha256(marshal.dumps(value,2)).hexdigest()
             def fingerprint_code(value):
                 if isinstance(value,types.CodeType):
                     return value.replace(co_filename='',co_consts=tuple(fingerprint_code(item) for item in value.co_consts))
                 return value
-            rows[key]={'sourceSha':hashlib.sha256(source).hexdigest(),'loadedCodeSha':fingerprint(code),
-                        'sourceMatchesLoaded':fingerprint(code)==fingerprint(expected)}
+            loaded=fingerprint(code)
+            rows[key]={'sourceSha':hashlib.sha256(source).hexdigest(),'loadedCodeSha':loaded,
+                        'sourceMatchesLoaded':loaded==fingerprint(expected)}
         except (OSError,ValueError,StopIteration,TypeError):
             rows[key]={'sourceMatchesLoaded':False}
     return rows

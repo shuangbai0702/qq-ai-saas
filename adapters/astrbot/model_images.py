@@ -1,6 +1,6 @@
 """Bounded model copies with trusted ownership records for batch originals."""
 import asyncio,base64,io,json,os,re,tempfile,time,warnings
-from contextlib import contextmanager
+from contextlib import asynccontextmanager,contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from image_codec import POLICY,MAX_EDGE,target_edge,limit_data_url,_limited,_run_codec
@@ -29,6 +29,40 @@ def request_memo(event):
     return memo
 
 
+@asynccontextmanager
+async def protocol_previews(event,live,store):
+    """Feed SDK preprocessing the exact verified model copy, never a QQ cache path."""
+    from astrbot.core.message.components import Image
+    from model_cache import preparation_phase
+    from semantic_media import collect_protocol_originals
+    parts=event.message_obj.message
+    previews={}
+    async with preparation_phase(event,'protocol_images'):
+        await collect_protocol_originals(event,live,store.db,shared=store.shared_context,previews=previews)
+    if not live():raise asyncio.CancelledError('stale_protocol_image_request')
+    if not previews:
+        yield
+        return
+    with tempfile.TemporaryDirectory(prefix='fishbot-preview-') as folder:
+        replaced=[]
+        try:
+            for index,part in enumerate(parts):
+                if not isinstance(part,Image) or part.file not in previews:continue
+                url,value,animated=previews[part.file]
+                if (part.url or '')!=url:continue
+                header,encoded=value.split(',',1)
+                path=Path(folder)/f"{index}.{header.split('/')[1].split(';')[0]}"
+                path.write_bytes(base64.b64decode(encoded))
+                preview=Image.fromFileSystem(path)
+                request_memo(event)[value]=(value,animated)
+                replaced.append((index,part,preview))
+                parts[index]=preview
+            yield
+        finally:
+            for index,part,preview in replaced:
+                if index<len(parts) and parts[index] is preview:parts[index]=part
+
+
 def install_sdk_preparation():
     """Apply source tiers before the SDK loses original sizes or animation."""
     from astrbot.core.utils import image_input
@@ -48,7 +82,9 @@ def install_sdk_preparation():
                 from PIL import Image
                 with Image.open(io.BytesIO(raw)) as image:mime=Image.MIME.get(image.format,'')
                 value='data:'+mime+';base64,'+base64.b64encode(raw).decode('ascii');details={}
-                limited=await _limited(value,details)
+                cached=request_memo(event).get(value)
+                if cached is None:limited=await _limited(value,details)
+                else:limited,details['animated']=cached
                 original_path=str(source.path)
                 # Only resolver-owned cleanup paths grant deletion authority.
                 # Borrowed local files, persistent stickers and path notices do

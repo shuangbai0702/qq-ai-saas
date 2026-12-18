@@ -94,6 +94,19 @@ def clean(text: str) -> str:
     return text.strip()
 
 
+def clean_reply(text):
+    """Keep the silence signal for settlement, never as a chat suffix."""
+    text=clean(text)
+    if not text or '[NO_REPLY]' not in text:return text
+    chunks=[];start=0
+    for match in _CODE.finditer(text):
+        chunks.extend((text[start:match.start()].replace('[NO_REPLY]',''),match.group()))
+        start=match.end()
+    chunks.append(text[start:].replace('[NO_REPLY]',''))
+    reply=''.join(chunks).strip()
+    return reply if without_boundaries(reply) else '[NO_REPLY]'
+
+
 def prepare_history(messages: list) -> list:
     """History is immutable. New outputs are sanitized before SDK admission."""
     return copy.deepcopy(messages)

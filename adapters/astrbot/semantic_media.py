@@ -163,7 +163,7 @@ def owned_record(file,root,images,*,nested=False):
             'images':list(dict.fromkeys(image_key(value) for value in images))}
 
 
-async def collect_protocol_originals(event,live,db=None,*,shared=False):
+async def collect_protocol_originals(event,live,db=None,*,shared=False,previews=None):
     """Ask this event's real OneBot for its raw image IDs, without DB awaits.
 
     Both managed OneBot implementations return QQNT cache paths. Only the
@@ -242,13 +242,16 @@ async def collect_protocol_originals(event,live,db=None,*,shared=False):
                 with db:register_owned(db,[record],[{'scope':scope,'event':identifier,'images':[value]}])
             remaining=deadline-time.monotonic()
             if remaining<=0:raise TimeoutError('protocol_image_preparation_deadline')
-            limited=await asyncio.wait_for(_limited(value),remaining)
+            details={}
+            limited=await asyncio.wait_for(_limited(value,details),remaining)
             if not live():raise asyncio.CancelledError('stale_protocol_image_request')
             record=owned_record(path,root,[value,limited],nested=True)
             # Do not bind a replacement that arrived during decoding.
             if json.loads(record['identity'])[-1]!=hashlib.sha256(raw_bytes).hexdigest():
                 raise ValueError('protocol_image_replaced')
             record['protocol_file']=key;originals.append(record)
+            if previews is not None and segment['type']=='image':
+                previews[file]=(data.get('url') or '',limited,details.get('animated',False))
         except asyncio.CancelledError:raise
         except Exception as error:issues.append({'file':key,'reason':str(error)[:120] if isinstance(error,ValueError) else type(error).__name__})
     event.set_extra('_hosted_media_originals',originals)

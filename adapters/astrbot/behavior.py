@@ -11,7 +11,7 @@ import context_foundation
 from social import SocialStore,requests_meme
 from pathlib import Path
 from datetime import datetime,timezone,timedelta
-from output_clean import clean as clean_internal,normalize_image_markers,without_image_markers
+from output_clean import clean_reply,normalize_image_markers,without_image_markers
 from message_layout import without_boundaries
 from runtime_care import Ambient,RuntimeCare
 from chat_rhythm import typing_delay,conversational_typo,poke
@@ -51,7 +51,7 @@ def _install_runtime(core,settings,bindings):
     bind=bindings.bind
     from tenant_tools import install as install_tool_guards
     install_tool_guards(settings,bind)
-    from model_images import install_sdk_preparation
+    from model_images import install_sdk_preparation,protocol_previews
     install_sdk_preparation()
     from astrbot.core.pipeline.scheduler import PipelineScheduler
     from astrbot.core.pipeline.waking_check.stage import WakingCheckStage
@@ -209,7 +209,7 @@ def _install_runtime(core,settings,bindings):
             event.set_extra('_hosted_output_regeneration',True)
             try:
                 response=await provider.text_chat(prompt=None,contexts=copy.deepcopy(journal.last.base),
-                    system_prompt=s['config'].get('systemPrompt',''),func_tool=None,request_max_retries=0)
+                    system_prompt=s['config'].get('systemPrompt',''),func_tool=None,request_max_retries=1)
                 if not delivery_current(event):return None
                 if getattr(response,'role',None)=='err' or getattr(response,'tools_call_name',None):break
                 text=response.completion_text or ''
@@ -247,7 +247,7 @@ def _install_runtime(core,settings,bindings):
                 request=group_freshness.review_request(payload,s['config'].get('systemPrompt',''),(s['config'].get('behavior') or {}).get('ownerUin'),event.get_self_id(),group=is_group)
                 from model_cache import decision_scope
                 with decision_scope(provider,s,'group_freshness',work.event_id):
-                    response=await provider.text_chat(**request,func_tool=None,request_max_retries=0)
+                    response=await provider.text_chat(**request,func_tool=None,request_max_retries=1)
                 usage=getattr(response,'usage',None)
                 from model_cache import usage_evidence
                 m['lastGroupFreshnessUsage']={'at':time.time(),**usage_evidence(response)}
@@ -862,6 +862,9 @@ def _install_runtime(core,settings,bindings):
                 if not current(event):return
                 event.set_extra('provider_request',ProviderRequest(conversation=conversation,prompt=json.dumps({'event':'mention','text':'','sender_id':subject,'self_id':str(event.get_self_id()),'meaning':'本轮是协议确认的空艾特事件，没有用户正文。结合当前对话自行决定是否回应；没有值得回应的内容就只输出[NO_REPLY]，不假设对方提出了任务。'},ensure_ascii=False),system_prompt=''))
             bot_pipeline.stage(event,'model_tools')
+            if any(isinstance(part,Image) for part in event.get_messages()):
+                async with protocol_previews(event,lambda:delivery_current(event),st):
+                    return await original_execute(self,event)
             return await original_execute(self,event)
         finally:st.active-=1;st.slot_changed.set();care.stamp(s['root'])
     async def send(self,message):
@@ -919,7 +922,7 @@ def _install_runtime(core,settings,bindings):
             'diagnosticDetail':json.dumps({'components':[type(c).__name__ for c in message.chain],
                 'continuation':bool(self.get_extra('_hosted_scope_continuation')),'freshness_rendering':bool(self.get_extra('_hosted_freshness_rendering'))})})
         social=store(id,s).social
-        raw=normalize_image_markers(clean_internal(''.join(x.text for x in message.chain if isinstance(x,Plain))))
+        raw=normalize_image_markers(clean_reply(''.join(x.text for x in message.chain if isinstance(x,Plain))))
         voice_catalog=reply_voice.load(s) if not self.get_extra('_hosted_internal_work') and not self.get_extra('_hosted_model_error',False) else None
         voiced_text,voice_choice=reply_voice.render(voice_catalog,raw)
         voice_bytes=reply_voice.materialize(voice_catalog,voice_choice) if voice_choice else None

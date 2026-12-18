@@ -1,13 +1,12 @@
-import importlib.util
+import sys
 import json
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 
-spec = importlib.util.spec_from_file_location('console_statistics', Path(__file__).resolve().parents[1] / 'adapters/astrbot/console_statistics.py')
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'adapters/astrbot'))
+import console_statistics as module
 
 
 class StatisticsTest(unittest.TestCase):
