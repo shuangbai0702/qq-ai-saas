@@ -12,22 +12,42 @@ from journal_storage import read_snapshot
 from memory_policy import origin
 
 
+def has_unreplied_dynamic_tail(db,scope):
+    """Read-only check: does the ready Journal contain dynamic source messages
+    after the last assistant turn (or after the base zone if no assistant turn)?"""
+    snapshot=read_snapshot(db,model_json(scope),ready=True)
+    if not snapshot or not isinstance(snapshot.get('wire'),list):return False
+    wire=snapshot['wire']
+    head=system_head(wire)
+    last_assistant=max((i for i,m in enumerate(wire) if i>=head and isinstance(m,dict) and m.get('role')=='assistant'),default=head-1)
+    return any(source(m) for m in wire[last_assistant+1:])
+
+
 def read(db,scope,rows,*,include_unreplied_tail=False):
     key=model_json(scope)
     snapshot=read_snapshot(db,key,ready=True)
     if not snapshot or not isinstance(snapshot.get('wire'),list):
         raise ValueError('semantic_journal_context_unavailable')
     wire=snapshot['wire']
-    anchors={origin(scope,row[2]) for row in rows}
-    positions=[i for i,message in enumerate(wire) if (o:=source(message)) and
-               (o['scope'],str(o['event_id'])) in anchors]
-    present={(o['scope'],str(o['event_id'])) for message in wire if (o:=source(message))}
-    if not anchors or not anchors<=present:raise ValueError('semantic_journal_completed_round_missing')
-    # New work can already have durable custody after this batch's last round.
-    # Its tail is retained by the original Journal, not retired or summarized.
-    end=next((i for i in range(max(positions)+1,len(wire)) if source(wire[i])),len(wire))
-    if include_unreplied_tail and end<len(wire) and not any(isinstance(m,dict) and m.get('role')=='assistant' for m in wire[end:]):
+    if not rows:
+        if not include_unreplied_tail:raise ValueError('semantic_journal_completed_round_missing')
+        head=system_head(wire)
+        if any(isinstance(m,dict) and m.get('role')=='assistant' for m in wire[head:]):
+            raise ValueError('semantic_journal_completed_round_missing')
+        if not any(source(m) for m in wire[head:]):
+            raise ValueError('semantic_journal_completed_round_missing')
         end=len(wire)
+    else:
+        anchors={origin(scope,row[2]) for row in rows}
+        positions=[i for i,message in enumerate(wire) if (o:=source(message)) and
+                   (o['scope'],str(o['event_id'])) in anchors]
+        present={(o['scope'],str(o['event_id'])) for message in wire if (o:=source(message))}
+        if not anchors or not anchors<=present:raise ValueError('semantic_journal_completed_round_missing')
+        # New work can already have durable custody after this batch's last round.
+        # Its tail is retained by the original Journal, not retired or summarized.
+        end=next((i for i in range(max(positions)+1,len(wire)) if source(wire[i])),len(wire))
+        if include_unreplied_tail and end<len(wire) and not any(isinstance(m,dict) and m.get('role')=='assistant' for m in wire[end:]):
+            end=len(wire)
     sealed=end<len(wire)
     wire=copy.deepcopy(wire[:end])
     from summary_material import snapshots
@@ -120,10 +140,11 @@ def redact_unreplied_tail(messages,images=None):
     compression copy, preserving all completed conversation turns and live Journal."""
     result=copy.deepcopy(messages)
     last_assistant=max((i for i,m in enumerate(result) if isinstance(m,dict) and m.get('role')=='assistant'),default=-1)
-    if last_assistant<0 or last_assistant>=len(result)-1:
+    start=last_assistant+1 if last_assistant>=0 else 0
+    if start>=len(result):
         return result,list(images or []),False
     changed=False
-    for i in range(last_assistant+1,len(result)):
+    for i in range(start,len(result)):
         msg=result[i]
         if not isinstance(msg,dict) or msg.get('role')!='user':continue
         content=msg.get('content')

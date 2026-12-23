@@ -36,7 +36,11 @@ def context(db,scope,rows,*,include_unreplied_tail=False):
             discarded.append({'event':row[2],'source_scope':channel,'sender_ids':[],
                               'missing':'incomplete_original','available_text':[],
                               'available_reply':[],'available_observations':[],'images':[]})
-    if rows:discarded.extend(cleanup_inputs(db,scope,rows[-1][5],known=set(materials)|{item['event'] for item in discarded}))
+    cutoffs=[r[5] for r in rows if isinstance(r[5],(int,float))]
+    if include_unreplied_tail and journal:
+        cutoffs.extend(item['at'] for item in journal.get('payload',[]) if isinstance(item.get('at'),(int,float)))
+    if cutoffs:
+        discarded.extend(cleanup_inputs(db,scope,max(cutoffs),known=set(materials)|{item['event'] for item in discarded},include_shared_inputs=include_unreplied_tail))
     return {'previous_products':[],'previous_dependency':None,'replaced_product_ids':[],
             'payload':[],'author_payload':[],'before':None,'materials':materials,
             'learning_batches':[],'learning_epoch':None,'prior_claims':[],
@@ -45,7 +49,9 @@ def context(db,scope,rows,*,include_unreplied_tail=False):
             'degraded':True}
 
 
-def product(rows,*,content_filter=False):
+def product(rows,*,content_filter=False,unreplied_only=False):
+    if unreplied_only:
+        return {'summary':'本批无已完成对话轮次，因未回复消息触发上游内容安全审核导致上下文阻塞，经主人/管理员确认已清理阻塞尾部并重建上下文；既有长期记忆保持原状。'}
     if content_filter:
         return {'summary':f'本批{len(rows)}个已完成业务轮在强制压缩时因上游内容安全审核拦截，经主人/管理员确认执行了有损检查点以恢复对话；本批新增经历未完成语义提炼，细节未保留。既有长期记忆保持原状；外部操作是否完成仍以真实回执账本为准。'}
     return {'summary':f'本批{len(rows)}个已完成业务轮压缩发生故障，已执行有损检查点；本批新增经历未完成语义提炼，细节未保留。既有认知保持原状；外部操作是否完成仍以真实回执账本为准。'}

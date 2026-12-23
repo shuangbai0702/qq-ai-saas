@@ -244,6 +244,109 @@ class OwnerForceCompressTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 store.close()
 
+    async def test_owner_force_compress_zero_completed_rounds_with_failed_self_rounds(self):
+        import tempfile, hashlib, journal_storage, semantic_async
+        from behavior_store import BehaviorStore
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BehaviorStore(str(Path(tmp) / 'behavior.sqlite'))
+            try:
+                db = store.db
+                reflection = store.reflection
+                reflection.shared_context = True
+                store.shared_context = True
+                store.model_journals['bot_shared'] = ReadonlyJournal(db, 'bot_shared')
+
+                ev_self = json.dumps(['self', 'act-1'], separators=(',', ':'))
+                msg_sys = {'role': 'system', 'content': 'System'}
+                msg_poison = {'role': 'user', 'content': [{'type': 'text', 'text': SOURCE + model_json({'scope': 'group:200002', 'sender_id': '300003', 'event_id': 'g99', 'at': 105.0}) + '\n触发审核词'}]}
+                msg_self = {'role': 'user', 'content': [{'type': 'text', 'text': SOURCE + model_json({'scope': 'self', 'sender_id': '999999', 'event_id': 'act-1', 'at': 110.0, 'kind': 'platform_service_not_user'}) + '\n{"kind":"autonomous_activation"}'}]}
+                wire = [msg_sys, msg_poison, msg_self]
+                snap = {'scope': '"bot_shared"', 'base': wire, 'wire': wire, 'state': {}, 'turns': 1, 'at': 110.0, 'group_turn': None, 'base_chars': 100, 'detail': '', 'usage': {}, 'authority': None, 'retirement': '', 'main_conversation': True}
+                payload, _ = journal_storage.encode(snap)
+                sha = hashlib.sha256(payload.encode()).hexdigest()
+                db.execute("INSERT INTO fishbot_readonly_journals(scope,version,state,payload,sha,updated) VALUES(?,?,?,?,?,?)", ('"bot_shared"', 2, 'ready', payload, sha, 110.0))
+                db.execute("CREATE TABLE IF NOT EXISTS fishbot_shared_inputs(id INTEGER PRIMARY KEY AUTOINCREMENT,scope TEXT,event TEXT,message TEXT,created REAL,UNIQUE(scope,event))")
+                db.execute("INSERT INTO fishbot_shared_inputs(scope,event,message,created) VALUES(?,?,?,?)", ('group:200002', 'g99', json.dumps(msg_poison, ensure_ascii=False), 105.0))
+                # Record a failed autonomous activation round whose effective_count == 0
+                db.execute("INSERT INTO pipeline_events(scope,event,source,subject,stage,status,reason,attempted,confirmed,result,at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                           ('self', 'act-1', 'autonomous', '999999', 'commit', 'blocked', 'model_request_failed:BadRequestError', 0, 0, json.dumps({'usage': {'modelCalls': 1, 'toolCalls': 0}}), 110.0))
+                import activation_rounds
+                activation_rounds.record(db, 'bot_shared', ev_self, 'act-1', source_scope='self', subject='999999', at=110.0)
+                db.commit()
+
+                self.assertEqual(activation_rounds.effective_count(db, 'bot_shared', 0), 0)
+
+                calls = []
+                class ShouldNotCallProvider:
+                    async def text_chat_stream(self, **kwargs):
+                        calls.append(kwargs)
+                        raise AssertionError('Should not call LLM for 0-round unreplied tail reset')
+                        yield  # pragma: no cover
+
+                cfg = {'memorySummary': True, 'ownerUin': '100001', 'selfDevelopment': False, 'styleLearning': False, '_persona': 'test'}
+                metrics = {}
+                from contextvars import ContextVar
+                event_var = ContextVar('ev', default=None)
+                reflection.binding = (cfg, ShouldNotCallProvider(), lambda: True, metrics, event_var)
+                reflection.checkpoint_callback = lambda scope: semantic_async.finish(store, cfg, scope)
+
+                care = NS(track=lambda st, t: None)
+                job, task = compression_admin.start_owner_force_compress(store, '100001', care)
+                self.assertTrue(job['started'], job)
+                res = await task
+                self.assertTrue(res['ok'], res)
+                self.assertTrue(res.get('unrepliedTailOnly'))
+                self.assertEqual(len(calls), 0)
+                # Verify Journal rebuilt without poison and fishbot_shared_inputs cleaned
+                self.assertEqual(db.execute("SELECT count(*) FROM fishbot_shared_inputs WHERE event='g99'").fetchone()[0], 0)
+                rebuilt = journal_storage.read_snapshot(db, '"bot_shared"', ready=True)
+                self.assertNotIn('触发审核词', json.dumps(rebuilt['wire'], ensure_ascii=False))
+            finally:
+                store.close()
+
+    async def test_owner_force_compress_zero_rounds_at_all_resets_unreplied_tail(self):
+        import tempfile, hashlib, journal_storage, semantic_async
+        from behavior_store import BehaviorStore
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BehaviorStore(str(Path(tmp) / 'behavior.sqlite'))
+            try:
+                db = store.db
+                reflection = store.reflection
+                reflection.shared_context = True
+                store.shared_context = True
+                store.model_journals['bot_shared'] = ReadonlyJournal(db, 'bot_shared')
+
+                msg_sys = {'role': 'system', 'content': 'System'}
+                msg_poison = {'role': 'user', 'content': [{'type': 'text', 'text': SOURCE + model_json({'scope': 'group:200002', 'sender_id': '300003', 'event_id': 'g100', 'at': 205.0}) + '\n空轮次触发审核词'}]}
+                wire = [msg_sys, msg_poison]
+                snap = {'scope': '"bot_shared"', 'base': wire, 'wire': wire, 'state': {}, 'turns': 1, 'at': 205.0, 'group_turn': None, 'base_chars': 100, 'detail': '', 'usage': {}, 'authority': None, 'retirement': '', 'main_conversation': True}
+                payload, _ = journal_storage.encode(snap)
+                sha = hashlib.sha256(payload.encode()).hexdigest()
+                db.execute("INSERT INTO fishbot_readonly_journals(scope,version,state,payload,sha,updated) VALUES(?,?,?,?,?,?)", ('"bot_shared"', 2, 'ready', payload, sha, 205.0))
+                db.execute("CREATE TABLE IF NOT EXISTS fishbot_shared_inputs(id INTEGER PRIMARY KEY AUTOINCREMENT,scope TEXT,event TEXT,message TEXT,created REAL,UNIQUE(scope,event))")
+                db.execute("INSERT INTO fishbot_shared_inputs(scope,event,message,created) VALUES(?,?,?,?)", ('group:200002', 'g100', json.dumps(msg_poison, ensure_ascii=False), 205.0))
+                db.commit()
+
+                cfg = {'memorySummary': True, 'ownerUin': '100001', 'selfDevelopment': False, 'styleLearning': False, '_persona': 'test'}
+                metrics = {}
+                from contextvars import ContextVar
+                event_var = ContextVar('ev', default=None)
+                reflection.binding = (cfg, NS(), lambda: True, metrics, event_var)
+                reflection.tail_reset_callback = lambda scope: semantic_async.reset_unreplied_tail(store, cfg, scope)
+
+                care = NS(track=lambda st, t: None)
+                job, task = compression_admin.start_owner_force_compress(store, '100001', care)
+                self.assertTrue(job['started'], job)
+                res = await task
+                self.assertTrue(res['ok'], res)
+                self.assertEqual(res['reason'], 'unreplied_tail_reset')
+                self.assertTrue(res.get('unrepliedTailOnly'))
+                self.assertEqual(db.execute("SELECT count(*) FROM fishbot_shared_inputs WHERE event='g100'").fetchone()[0], 0)
+                rebuilt = journal_storage.read_snapshot(db, '"bot_shared"', ready=True)
+                self.assertNotIn('空轮次触发审核词', json.dumps(rebuilt['wire'], ensure_ascii=False))
+            finally:
+                store.close()
+
 
 if __name__ == '__main__':
     unittest.main()

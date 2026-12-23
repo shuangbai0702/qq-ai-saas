@@ -64,7 +64,7 @@ def _snapshot(store):
     value.db=None
     for helper in (value.reflection,value.memory,value.participation,value.pipeline,value.system_contract):helper.db=None
     value.reflection.memory=value.memory
-    for name in ('task','binding','admission','recapture','checkpoint_callback'):
+    for name in ('task','binding','admission','recapture','checkpoint_callback','tail_reset_callback'):
         setattr(value.reflection,name,None)
     return value
 
@@ -107,6 +107,45 @@ async def finish(store,cfg,scope,is_current=lambda:True):
             for key in scopes:store.model_journals[key]=ReadonlyJournal(store.db,key)
             _prune_hot_memory(store)
             store.semantic_retirement_status=result
+        if cancelled:raise asyncio.CancelledError
+        return result
+    finally:
+        if getattr(store,'semantic_worker',None) is task:store.semantic_worker=None
+
+
+def _reset_tail(snapshot,path,cfg,scope,journal_scopes):
+    from readonly_journal import ReadonlyJournal
+    from semantic_runtime import reset_unreplied_journal_tail
+    with closing(sqlite3.connect(path,timeout=30)) as db:
+        snapshot.db=db
+        for helper in (snapshot.reflection,snapshot.memory,snapshot.participation,snapshot.pipeline,snapshot.system_contract):helper.db=db
+        snapshot.reflection.memory=snapshot.memory
+        snapshot.model_journals={key:ReadonlyJournal(db,key) for key in journal_scopes}
+        result=reset_unreplied_journal_tail(snapshot,cfg,scope)
+        scopes=tuple(snapshot.model_journals)
+        return result,scopes
+
+
+async def reset_unreplied_tail(store,cfg,scope,is_current=lambda:True):
+    from readonly_journal import ReadonlyJournal
+    from semantic_runtime import _prune_hot_memory
+    if busy(store):raise RuntimeError('semantic_retirement_already_running')
+    if store.db.in_transaction:return {'ok':False,'reason':'transaction_busy'}
+    if any(j.has_staged for j in store.model_journals.values()):return {'ok':False,'reason':'journal_busy'}
+    path=store.db.execute('PRAGMA database_list').fetchone()[2]
+    if not path:raise ValueError('semantic_retirement_requires_file_database')
+    snapshot=_snapshot(store)
+    task=track_worker(store,asyncio.create_task(asyncio.to_thread(_reset_tail,snapshot,path,copy.deepcopy(cfg),scope,tuple(store.model_journals))))
+    store.semantic_worker=task
+    cancelled=False
+    try:
+        try:result,scopes=await settled(task)
+        except asyncio.CancelledError:
+            cancelled=True
+            result,scopes=task.result()
+        if not getattr(store,'closing',False) and is_current():
+            for key in scopes:store.model_journals[key]=ReadonlyJournal(store.db,key)
+            _prune_hot_memory(store)
         if cancelled:raise asyncio.CancelledError
         return result
     finally:

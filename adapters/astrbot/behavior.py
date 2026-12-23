@@ -326,6 +326,13 @@ def _install_runtime(core,settings,bindings):
                 result=await finish(st,cfg,scope,lambda:settings.get(id) is s and stores.get(id) is st)
                 if settings.get(id) is s and stores.get(id) is st:metrics.setdefault(id,{})['semanticRetirement']=result
         stores[id].reflection.checkpoint_callback=learned_checkpoint
+        async def reset_unreplied_tail(scope):
+            st=stores[id];cfg={**(s['config'].get('behavior') or {}),'_persona':s['config'].get('systemPrompt','')}
+            if settings.get(id) is s:
+                from semantic_async import reset_unreplied_tail as run_reset_tail
+                return await run_reset_tail(st,cfg,scope,lambda:settings.get(id) is s and stores.get(id) is st)
+            return {'ok':False,'reason':'stale_configuration'}
+        stores[id].reflection.tail_reset_callback=reset_unreplied_tail
         if provider is not None:
             from model_cache import bind_system_contract
             bind_system_contract(provider,stores[id].system_contract,s)
@@ -621,7 +628,9 @@ def _install_runtime(core,settings,bindings):
                                     compression_admin.refresh_completion(st,st.compression_jobs[req_id])
                                 if not delivery_current(event):return
                                 if isinstance(res,dict) and res.get('ok') is True:
-                                    if res.get('lossy'):
+                                    if res.get('unrepliedTailOnly'):
+                                        done_text='强制压缩已完成（本轮无新增已完成对话，已清理触发审核的阻塞消息并重建上下文，既有长期记忆保持原状），现在可以继续正常聊天了。'
+                                    elif res.get('lossy'):
                                         done_text='强制压缩已完成（原上下文触发上游安全审核无法完整语义提炼，已保留既有长期记忆并重置卡死上下文），现在可以继续正常聊天了。'
                                     elif res.get('contentFilterRedactedTail'):
                                         done_text='强制压缩已完成（已整理此前正常对话记忆并清理触发审核的未回复消息），上下文已重建，现在可以继续正常聊天了。'

@@ -1052,6 +1052,34 @@ class ReadonlyJournal:
         if not self.stage_candidate(candidate,on_stage=retire):return False
         return self._accept_staged(candidate)
 
+    def reset_unreplied_tail(self,scope,authority,state,members,*,retirement=None,persona=None,system_contract=None,on_stage=None):
+        """Owner/admin-authorized reset of an unreplied dynamic tail when zero
+        completed business rounds exist after the last checkpoint."""
+        if self.last is None or self._staged is not None or self.recovery_error or self.retired_reason:return False
+        if self.db is None or getattr(authority,'db',None) is not self.db:return False
+        if scope!=json.loads(self.scope_key):raise ContextPrefixViolation('semantic_batch_scope_changed')
+        from context_foundation import checkpoint_authority,checkpoint_state,execution_view
+        from context_protocol import system_head
+        head=system_head(self.last.wire)
+        if any(isinstance(m,dict) and m.get('role')=='assistant' for m in self.last.wire[head:]):
+            raise ValueError('unreplied_tail_reset_has_assistant_reply')
+        permit={'kind':'unreplied_tail_reset','scope':scope,'semanticBatch':True,'batchMembers':list(members)}
+        base=semantic_retire_projection(self.last.base,permit)
+        state=execution_view(checkpoint_state(copy.deepcopy(state)))
+        messages=base+[{'role':'user','content':READONLY_CURRENT+'\n'+model_json(state)}]
+        wire=reading_baseline(messages,state);usage=history_usage(wire)
+        self.serial+=1
+        stored_authority=checkpoint_authority(None,state)
+        if stored_authority is None and self.last.authority is not None:
+            from context_transport import EVENT_CONTEXT_CURRENT
+            stored_authority={'role':'user','content':EVENT_CONTEXT_CURRENT+'\n'+model_json({
+                'authority':{},'policy':{},'currentGuidance':'','meaning':'已清理阻塞的未回复尾部；下一真实平台事件提供当前身份与现场。'})}
+        candidate=Prepared(self.serial,self.last.stamp,base,wire,state,1,time.time(),'unreplied_tail_reset',
+            None,usage['textChars'],'',usage,stored_authority,retirement,None,authority)
+        candidate.main_conversation=self.last.main_conversation
+        if not self.stage_candidate(candidate,on_stage=on_stage):return False
+        return self._accept_staged(candidate)
+
     def commit(self,prepared):
         if prepared.serial!=self.serial:
             self._settle(prepared,False);return False

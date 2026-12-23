@@ -269,6 +269,7 @@ class Reflection:
         # committed journal wire. Never fabricates evidence; digest-bound.
         self.recapture=None;self._recapture_at={}
         self.checkpoint_callback=None
+        self.tail_reset_callback=None
         import semantic_batch
         semantic_batch.initialize(db)
         from memory_operation_audit import initialize as initialize_audit
@@ -857,10 +858,21 @@ class Reflection:
             if _manual is not None and _manual['summary_done']:continue
             progress=self.db.execute('SELECT summary_watermark,insight_watermark FROM memory_reflection_progress WHERE scope=?',(candidate,)).fetchone() or (0,0)
             batch=self.db.execute('SELECT id,subject,event,question,answer,at FROM memory_rounds WHERE scope=? AND id>? ORDER BY id',(candidate,progress[0])).fetchall()
-            if not batch:continue
+            if not batch:
+                if _manual is not None and _manual.get('allow_partial') and _manual.get('content_filter_recovery'):
+                    from summary_context import has_unreplied_dynamic_tail
+                    if has_unreplied_dynamic_tail(self.db,candidate):
+                        _manual['unreplied_tail_only']=True
+                        return candidate,[],progress[0]
+                continue
             count=effective_count(self.db,candidate,progress[0],batch[-1][0])
             if count>=summary_rounds or (count and _manual is not None and _manual['allow_partial']):
                 return candidate,batch,progress[0]
+            if count==0 and _manual is not None and _manual.get('allow_partial') and _manual.get('content_filter_recovery'):
+                from summary_context import has_unreplied_dynamic_tail
+                if has_unreplied_dynamic_tail(self.db,candidate):
+                    _manual['unreplied_tail_only']=True
+                    return candidate,batch,progress[0]
         return None,[],None
 
     def _build_summary_request(self,scope,rows,cfg,insight_enabled,*,include_unreplied_tail=False):
@@ -877,7 +889,10 @@ class Reflection:
         previous_products=previous_summaries(self.db,scope=None if scope=='bot_shared' else scope)
         previous_dependency=self.context_dependency([p['id'] for p in previous_products],scope)
         replaced_product_ids=[p['id'] for p in previous_products]
-        discarded=cleanup_inputs(self.db,scope,rows[-1][5],known=materials)
+        cutoffs=[rows[-1][5]]
+        if include_unreplied_tail:
+            cutoffs.extend(item['at'] for item in payload if isinstance(item.get('at'),(int,float)))
+        discarded=cleanup_inputs(self.db,scope,max(cutoffs),known=materials,include_shared_inputs=include_unreplied_tail)
         discard_stamp=None
         dialogue_payload,_=split_material(self.db,scope,payload)
         author_payload=summary_author_witnesses(scope,dialogue_payload)
@@ -1012,7 +1027,8 @@ class Reflection:
         new_rows=[r for r in rows if r[0]>summary_from]
         count=effective_count(self.db,scope,summary_from,rows[-1][0])
         admin_partial=bool(_manual is not None and _manual['allow_partial'] and 0<count<DEFAULT_SUMMARY_ROUNDS)
-        if not (summary_rounds==DEFAULT_SUMMARY_ROUNDS and (count>=DEFAULT_SUMMARY_ROUNDS or admin_partial)):
+        admin_tail_reset=bool(_manual is not None and _manual.get('allow_partial') and _manual.get('content_filter_recovery') and _manual.get('unreplied_tail_only') and count==0 and degraded)
+        if not (summary_rounds==DEFAULT_SUMMARY_ROUNDS and (count>=DEFAULT_SUMMARY_ROUNDS or admin_partial or admin_tail_reset)):
             raise RuntimeError('semantic_batch_requires_legal_rounds')
         if not all(valid_round(self.db,scope,r) for r in new_rows):
             raise RuntimeError('semantic_batch_incomplete_business_round')
@@ -1038,14 +1054,14 @@ class Reflection:
         metrics['summariesSaved']=metrics.get('summariesSaved',0)+1
         return identifier,checkpoint_id
 
-    async def _degraded_checkpoint(self,scope,rows,summary_from,summary_rounds,epoch,cfg,core_before,metrics,error,_manual,is_current,*,allow_authorized_lossy=False):
+    async def _degraded_checkpoint(self,scope,rows,summary_from,summary_rounds,epoch,cfg,core_before,metrics,error,_manual,is_current,*,allow_authorized_lossy=False,unreplied_only=False):
         """A failed semantic request cannot veto the due thirty-round cut."""
         from summary_fallback import LOSSY_FALLBACK_ENABLED
         if not (LOSSY_FALLBACK_ENABLED or allow_authorized_lossy):raise RuntimeError('semantic_summary_lossy_fallback_disabled')
         from summary_fallback import context,product
         from memory_operation_audit import Audit
         content_filter_fallback=bool(allow_authorized_lossy and _manual and _manual.get('content_filter_recovery'))
-        data=product(rows,content_filter=content_filter_fallback)
+        data=product(rows,content_filter=content_filter_fallback,unreplied_only=unreplied_only)
         audit=Audit(scope,epoch,'summary',data,decode_status='degraded_local',through_round_id=rows[-1][0])
         detail={'mode':'lossy_local','cause_type':type(error).__name__,
                 'cause':'content_filter' if content_filter_fallback else (str(error)[:160] if str(error).startswith(('semantic_','summary_')) else type(error).__name__),
@@ -1176,6 +1192,24 @@ class Reflection:
                 operation_audit=None;audit_committed=False;ctx=None;failure_phase='prepare'
                 try:
                     if self.closed or not is_current() or self.epoch()!=epoch:return {'ok':False,'reason':'stale_configuration'}
+                    if _manual and _manual.get('content_filter_recovery') and _manual.get('unreplied_tail_only'):
+                        if rows:
+                            degraded_id=await self._degraded_checkpoint(scope,rows,summary_from,summary_rounds,epoch,cfg,core_before,metrics,RuntimeError('content_filter_unreplied_tail_reset'),_manual,is_current,allow_authorized_lossy=True,unreplied_only=True)
+                            if degraded_id:
+                                return {'ok':True,'reason':'degraded_checkpoint','lossy':True,'contentFilterFallback':True,'unrepliedTailOnly':True,**({'checkpointId':degraded_id} if type(degraded_id) is int else {})}
+                            return {'ok':False,'reason':'unreplied_tail_reset_failed'}
+                        if callable(self.tail_reset_callback):
+                            reset_outcome=self.tail_reset_callback(scope)
+                            if inspect.isawaitable(reset_outcome):reset_outcome=await reset_outcome
+                            if isinstance(reset_outcome,dict) and reset_outcome.get('ok'):
+                                with self.db:
+                                    self.checkpoint_issue(scope,0,'failure_summary',{},resolved=True)
+                                    self.checkpoint_issue(scope,0,'owner_force_compress_offer',{'recoveredByTailReset':True},resolved=True)
+                                    self.db.execute('DELETE FROM memory_reflection_retry WHERE scope=?',(scope,))
+                                _manual['summary_done']=True
+                                return {'ok':True,'reason':'unreplied_tail_reset','unrepliedTailOnly':True,'cleared':reset_outcome.get('cleared',0)}
+                            return {'ok':False,'reason':(reset_outcome or {}).get('reason','unreplied_tail_reset_failed') if isinstance(reset_outcome,dict) else 'unreplied_tail_reset_failed'}
+                        return {'ok':False,'reason':'tail_reset_unavailable'}
                     if LOSSY_FALLBACK_ENABLED and deadline is not None and time.time()>=deadline:raise RuntimeError('semantic_summary_deadline_exceeded')
                     if not callable(getattr(provider,'text_chat_stream',None)):
                         raise RuntimeError('semantic_summary_provider_unavailable')

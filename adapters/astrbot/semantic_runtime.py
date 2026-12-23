@@ -246,3 +246,56 @@ def _native_source(content):
     scope=value.get('scope');event=value.get('event_id')
     if not isinstance(scope,str) or not scope.startswith(('private:','group:')) or not isinstance(event,str) or not event:return None
     return {'scope':scope,'event_id':event}
+
+
+def reset_unreplied_journal_tail(st,cfg,scope):
+    """Clear only unreplied dynamic tail + queued ambient inputs when 0 rounds exist."""
+    if st.db.in_transaction:return {'ok':False,'reason':'transaction_busy'}
+    if _journals_busy(st):return {'ok':False,'reason':'journal_busy'}
+    from summary_context import read as read_context
+    from memory_policy import origin
+    from input_reconciliation import retire_checkpoint_inputs
+    import bot_pipeline
+    journal=st.model_journals.get(scope)
+    if journal is None:
+        journal=ReadonlyJournal(st.db,scope)
+        if journal.last is not None:st.model_journals[scope]=journal
+    if journal.last is None or journal.has_staged or journal.recovery_error or journal.retired_reason:
+        return {'ok':False,'reason':'journal_unavailable'}
+    ctx=read_context(st.db,scope,[],include_unreplied_tail=True)
+    materials=ctx['materials']
+    cutoffs=[item['at'] for item in ctx.get('payload',[]) if isinstance(item.get('at'),(int,float))]
+    cutoff=max(cutoffs) if cutoffs else time.time()
+    discarded=semantic_batch.cleanup_inputs(st.db,scope,cutoff,known=set(materials),include_shared_inputs=True)
+    events=set(materials)|{item['event'] for item in discarded}
+    members=sorted(semantic_batch.event_key(scope,event) for event in events)
+    identities=sorted({origin(scope,event) for event in events})
+    subject=scope[8:] if scope.startswith('private:') else str(cfg.get('ownerUin') or '0')
+    permit={'scope':scope,'semanticBatch':True,'batchMembers':members}
+    previous=st.model_journals.get(scope)
+    st.model_journals[scope]=SimpleNamespace(last=replace(journal.last,base=semantic_retire_projection(journal.last.base,permit)))
+    try:
+        shared=bot_pipeline.conversation_context(st,cfg,scope,subject,'',time.time())
+        for field in ('completed_experience','execution_experience'):
+            shared['memory_foundation'].pop(field,None)
+        from memory_reflection import summary_foundation
+        shared['memory_foundation']['conversation_summaries']=summary_foundation(st.db,scope,str(cfg.get('ownerUin') or ''))
+        from conversation_continuity import view as continuity_view
+        continuity=continuity_view(st.db,scope)
+        shared['memory_foundation'].pop('conversation_continuity',None)
+        if continuity:shared['memory_foundation']['conversation_continuity']=continuity
+        state=copy.deepcopy(filter_retired_context(st,scope,shared))
+    finally:
+        if previous is None:st.model_journals.pop(scope,None)
+        else:st.model_journals[scope]=previous
+    def cleanup():
+        tables={r[0] for r in st.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if 'pipeline_work_inputs' in tables and identities:
+            retire_checkpoint_inputs(st.db,identities)
+        for table,col in (('fishbot_shared_inputs','event'),('memory_pending','event'),('social_samples','event')):
+            if table in tables and identities:
+                st.db.executemany(f'DELETE FROM {table} WHERE scope=? AND {col}=?',identities)
+    replaced=journal.reset_unreplied_tail(scope,st.reflection,state,members,retirement=st.reflection.reconstruction_stamp(scope),persona=cfg.get('_persona'),system_contract=st.system_contract,on_stage=cleanup)
+    if not replaced:return {'ok':False,'reason':'journal_replace_refused'}
+    _prune_hot_memory(st)
+    return {'ok':True,'reason':'unreplied_tail_reset','cleared':len(events)}

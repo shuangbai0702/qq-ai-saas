@@ -170,7 +170,7 @@ def semantic_claims(claims):
     return result
 
 
-def cleanup_inputs(db,scope,cutoff,known=()):
+def cleanup_inputs(db,scope,cutoff,known=(),*,include_shared_inputs=False):
     """Unadopted hot-copy identities, never model text or new business rounds.
 
     Read only identity/time columns. Existing Work/input/effect ownership is
@@ -199,6 +199,8 @@ def cleanup_inputs(db,scope,cutoff,known=()):
     pools=(('memory_pending','subject','at'),('social_samples','subject','created'),
            ('relation_evidence','subject','at'),('relation_events','subject','at'),
            ('dialogue_feedback','subject','at'),('companion_seen',None,'at'),('companion_signals',None,'at'))
+    if include_shared_inputs and scope=='bot_shared':
+        pools=(*pools,('fishbot_shared_inputs',None,'created'))
     for table,person,clock in pools:
         if table not in tables:continue
         for channel,event,subject,at in db.execute('SELECT scope,event,'+(person or 'NULL')+','+clock+' FROM '+table+' WHERE '+clock+'<=?',(cutoff,)):

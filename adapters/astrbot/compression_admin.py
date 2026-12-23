@@ -161,6 +161,8 @@ def manage(store,data,care):
         error=done.exception()
         if error:job['state']='failed';job['reason']=type(error).__name__;return
         value=done.result()
+        if isinstance(value,dict) and value.get('ok') is True and value.get('reason')=='unreplied_tail_reset':
+            job['state']='completed';job['result']=value;return
         job['state']='pending_cleanup' if isinstance(value,dict) and value.get('ok') is True else 'failed'
         if not isinstance(value,dict):job['reason']='completion_unconfirmed'
         if isinstance(value,dict):job['result']=value
