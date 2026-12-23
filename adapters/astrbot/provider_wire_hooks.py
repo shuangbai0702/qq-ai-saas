@@ -70,6 +70,9 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
                 elif not material_current:
                     journal.abort_candidate(prepared)
                 else:journal.abort_candidate(prepared)
+        if success and retained and owned is not None:
+            from compression_admin import clear_force_compress_offer
+            clear_force_compress_offer(owned,key,reason='foreground_succeeded')
         record_diagnostic(event.get_extra('_hosted_lease'),{'kind':'context_result','phase':'inner_execution' if event.get_extra('_hosted_internal_work') else 'foreground',
             'status':settled_state if retained else ('not_retained' if success else settled_state),
             'reason':None if retained and success else 'request_submitted_unknown' if retained else 'candidate_or_size_boundary' if success and valid and material_current else 'request_failed' if valid and material_current else 'summary_changed_during_request' if valid else 'authority_changed',
@@ -220,7 +223,7 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
             raise
 
     def record_provider_failure(error):
-        from model_cache import finish_attempt,record_error_site,AppendOnlyWireViolation
+        from model_cache import finish_attempt,record_error_site,context_rejection_category,AppendOnlyWireViolation
         from readonly_journal import ContextPrefixViolation,ContextReconstructionDenied,ContextRecoveryUnavailable
         from context_protocol import SystemContractViolation
         finish_attempt('failed',reason=type(error).__name__)
@@ -231,6 +234,14 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
             metric['lastFailure']={'time':time.time(),'type':type(error).__name__}
             e.set_extra('_hosted_model_error',True)
             e.set_extra('_hosted_model_error_type',type(error).__name__)
+            rejection=context_rejection_category(error)
+            if rejection:
+                e.set_extra('_hosted_model_error_category',rejection)
+                owned=stores.get(e.get_platform_id())
+                if owned is not None:
+                    from compression_admin import record_force_compress_offer
+                    jscope='bot_shared' if owned.shared_context else bot_pipeline.delivery_scope(e)
+                    record_force_compress_offer(owned,jscope,rejection,work_id=getattr(e.get_extra('_hosted_pipeline'),'event_id',None))
             if isinstance(error,(ContextPrefixViolation,ContextReconstructionDenied,ContextRecoveryUnavailable,SystemContractViolation,AppendOnlyWireViolation)):
                 e.set_extra('_hosted_context_guard_error',type(error).__name__)
                 bot_pipeline.stop(e,'context_integrity:'+type(error).__name__,'error')

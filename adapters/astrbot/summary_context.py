@@ -12,7 +12,7 @@ from journal_storage import read_snapshot
 from memory_policy import origin
 
 
-def read(db,scope,rows):
+def read(db,scope,rows,*,include_unreplied_tail=False):
     key=model_json(scope)
     snapshot=read_snapshot(db,key,ready=True)
     if not snapshot or not isinstance(snapshot.get('wire'),list):
@@ -26,6 +26,8 @@ def read(db,scope,rows):
     # New work can already have durable custody after this batch's last round.
     # Its tail is retained by the original Journal, not retired or summarized.
     end=next((i for i in range(max(positions)+1,len(wire)) if source(wire[i])),len(wire))
+    if include_unreplied_tail and end<len(wire) and not any(isinstance(m,dict) and m.get('role')=='assistant' for m in wire[end:]):
+        end=len(wire)
     sealed=end<len(wire)
     wire=copy.deepcopy(wire[:end])
     from summary_material import snapshots
@@ -88,6 +90,71 @@ def model_view(wire,scope):
                       **({'image_url':{k:v for k,v in part['image_url'].items() if k!='url'}} if len(part['image_url'])>1 else {}),
                       **({k:v for k,v in part.items() if k not in ('type','image_url')})}
     return messages,images
+
+
+_REDACTED_TAIL_NOTE='[该未获回复消息因触发上游内容安全审核，压缩时已脱敏省略]'
+
+
+def _redact_source_text(text):
+    from context_protocol import SOURCE
+    if not isinstance(text,str):return text,False
+    if text.startswith(SOURCE):
+        header,sep,body=text.partition('\n')
+        try:
+            meta=json.loads(header[len(SOURCE):])
+        except Exception:
+            meta=None
+        if isinstance(meta,dict):
+            if meta.get('kind')=='platform_service_not_user':return text,False
+            if isinstance(meta.get('reply_to'),dict) and 'text' in meta['reply_to']:
+                meta['reply_to']={**meta['reply_to'],'text':_REDACTED_TAIL_NOTE}
+            new_text=SOURCE+model_json(meta)+'\n'+_REDACTED_TAIL_NOTE
+            return new_text,new_text!=text
+        new_text=header+sep+_REDACTED_TAIL_NOTE if sep else _REDACTED_TAIL_NOTE
+        return new_text,new_text!=text
+    return text,False
+
+
+def redact_unreplied_tail(messages,images=None):
+    """Redact only unreplied user messages after the last assistant turn on the
+    compression copy, preserving all completed conversation turns and live Journal."""
+    result=copy.deepcopy(messages)
+    last_assistant=max((i for i,m in enumerate(result) if isinstance(m,dict) and m.get('role')=='assistant'),default=-1)
+    if last_assistant<0 or last_assistant>=len(result)-1:
+        return result,list(images or []),False
+    changed=False
+    for i in range(last_assistant+1,len(result)):
+        msg=result[i]
+        if not isinstance(msg,dict) or msg.get('role')!='user':continue
+        content=msg.get('content')
+        if isinstance(content,str):
+            redacted,mod=_redact_source_text(content)
+            if mod:msg['content']=redacted;changed=True
+        elif isinstance(content,list):
+            new_parts=[]
+            for part in content:
+                if not isinstance(part,dict):new_parts.append(part);continue
+                if part.get('type')=='image_ref':changed=True;continue
+                if part.get('type')=='text':
+                    redacted,mod=_redact_source_text(part.get('text'))
+                    if mod:part={**part,'text':redacted};changed=True
+                new_parts.append(part)
+            msg['content']=new_parts
+    old_images=list(images or [])
+    if not old_images:return result,[],changed
+    kept_images=[];mapping={}
+    for msg in result:
+        parts=msg.get('content') if isinstance(msg,dict) else None
+        if not isinstance(parts,list):continue
+        for part in parts:
+            if not isinstance(part,dict) or part.get('type')!='image_ref':continue
+            pos=part.get('position')
+            if type(pos) is int and 1<=pos<=len(old_images):
+                if pos not in mapping:
+                    kept_images.append(old_images[pos-1])
+                    mapping[pos]=len(kept_images)
+                part['position']=mapping[pos]
+    return result,kept_images,changed
 
 
 def _supplement(row,shown,keys,aliases=None):

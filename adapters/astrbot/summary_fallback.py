@@ -11,7 +11,7 @@ from memory_policy import origin
 LOSSY_FALLBACK_ENABLED=False
 
 
-def context(db,scope,rows):
+def context(db,scope,rows,*,include_unreplied_tail=False):
     """Fence each real completed input, even when semantic preparation failed.
 
     Unreadable/conflicting material is declared missing, never made complete.
@@ -21,7 +21,7 @@ def context(db,scope,rows):
     from semantic_batch import load,cleanup_inputs
     from summary_context import read
     try:
-        journal=read(db,scope,rows)
+        journal=read(db,scope,rows,include_unreplied_tail=include_unreplied_tail)
     except (ValueError,TypeError,KeyError,json.JSONDecodeError):
         journal=None
     materials=dict(journal['materials']) if journal else {};discarded=[]
@@ -45,5 +45,7 @@ def context(db,scope,rows):
             'degraded':True}
 
 
-def product(rows):
+def product(rows,*,content_filter=False):
+    if content_filter:
+        return {'summary':f'本批{len(rows)}个已完成业务轮在强制压缩时因上游内容安全审核拦截，经主人/管理员确认执行了有损检查点以恢复对话；本批新增经历未完成语义提炼，细节未保留。既有长期记忆保持原状；外部操作是否完成仍以真实回执账本为准。'}
     return {'summary':f'本批{len(rows)}个已完成业务轮压缩发生故障，已执行有损检查点；本批新增经历未完成语义提炼，细节未保留。既有认知保持原状；外部操作是否完成仍以真实回执账本为准。'}

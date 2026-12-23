@@ -585,6 +585,54 @@ def _install_runtime(core,settings,bindings):
         internal=event.get_extra('_hosted_initiative',False);deferred=event.get_extra('_hosted_deferred_group');now=time.time()
         if deferred and (event.get_extra('_hosted_scheduled_generation')!=s.get('generation') or not st.presence.pending_current(deferred,cfg,lambda:current(event))):return
         continuation=bool(event.get_extra('_hosted_scope_continuation'))
+        if not internal and not deferred and not continuation and not poke_context:
+            owner_uin=str((cfg.get('behavior') or {}).get('ownerUin') or '')
+            cmd_text=''.join(c.text for c in event.get_messages() if isinstance(c,Plain))
+            cmd_addressed=(not group) or bot_pipeline.addressed_to_self(event)
+            if owner_uin and subject==owner_uin and cmd_addressed:
+                import compression_admin
+                if compression_admin.is_force_compress_command(cmd_text):
+                    jscope='bot_shared' if st.shared_context else scope
+                    if compression_admin.can_owner_force_compress(st,jscope,metrics.get(id)):
+                        st.pipeline.settle_refused_input(scope,str(getattr(event.message_obj,'message_id','') or ''),'owner_force_compress')
+                        job,comp_task=compression_admin.start_owner_force_compress(st,owner_uin,care)
+                        from astrbot.core.message.message_event_result import MessageChain
+                        if job.get('started'):
+                            ack='已收到，正在为你执行强制压缩并重建上下文，完成后会通知你，请稍候…'
+                        elif job.get('reason')=='already_running':
+                            ack='当前已有上下文压缩任务正在执行中，完成后即可继续聊天，请稍候。'
+                        elif job.get('reason')=='no_eligible_material':
+                            ack='当前没有待压缩的已完成对话轮次；如果对话仍持续报错，请联系管理员检查。'
+                        else:
+                            ack='当前暂时无法启动强制压缩，请稍后再试或联系管理员检查。'
+                        if delivery_current(event):
+                            try:await original_send(event,MessageChain(chain=[Plain(ack)]))
+                            except Exception:pass
+                        if comp_task is not None:
+                            req_id=job.get('requestId')
+                            async def _notify_owner_compress():
+                                try:
+                                    res=await asyncio.shield(comp_task)
+                                except asyncio.CancelledError:
+                                    return
+                                except Exception:
+                                    res=None
+                                if req_id and isinstance(getattr(st,'compression_jobs',None),dict) and req_id in st.compression_jobs:
+                                    compression_admin.refresh_completion(st,st.compression_jobs[req_id])
+                                if not delivery_current(event):return
+                                if isinstance(res,dict) and res.get('ok') is True:
+                                    if res.get('lossy'):
+                                        done_text='强制压缩已完成（原上下文触发上游安全审核无法完整语义提炼，已保留既有长期记忆并重置卡死上下文），现在可以继续正常聊天了。'
+                                    elif res.get('contentFilterRedactedTail'):
+                                        done_text='强制压缩已完成（已整理此前正常对话记忆并清理触发审核的未回复消息），上下文已重建，现在可以继续正常聊天了。'
+                                    else:
+                                        done_text='强制压缩已完成，记忆已整理并重建上下文，现在可以继续正常聊天了。'
+                                else:
+                                    done_text='强制压缩未能完成，请稍后重试或联系管理员检查。'
+                                try:await original_send(event,MessageChain(chain=[Plain(done_text)]))
+                                except Exception:pass
+                            care.track(st,asyncio.create_task(_notify_owner_compress()))
+                        return
         if not internal and not deferred and not continuation:
             # Resolve only protocol-bound forwards, before staging NEW Journal
             # input. Quoted authors never become this Work's sender/authority.
@@ -895,9 +943,13 @@ def _install_runtime(core,settings,bindings):
                 bot_pipeline.stop(self,'model_error','error');return
             from qq_diagnostics import failure_notice
             work=self.get_extra('_hosted_pipeline')
+            owner_uin=str((s['config'].get('behavior') or {}).get('ownerUin') or '')
+            is_owner=bool(owner_uin and str(self.get_sender_id())==owner_uin and not self.get_extra('_hosted_initiative',False))
+            error_cat=self.get_extra('_hosted_compression_failure') or self.get_extra('_hosted_model_error_category')
+            offer_fc=bool(not guard_error and is_owner and self.get_extra('_hosted_model_error_category') in ('content_filter','context_capacity','bad_request'))
             text=failure_notice(guard_error or self.get_extra('_hosted_model_error_type'),
                 stage='context' if guard_error else 'model',reference=getattr(work,'event_id',''),
-                partial=bool(getattr(work,'confirmed',0)),failure_category=self.get_extra('_hosted_compression_failure'))
+                partial=bool(getattr(work,'confirmed',0)),failure_category=error_cat,offer_force_compress=offer_fc)
             self.set_extra('_hosted_platform_notice',True)
             message=copy.copy(message);message.chain=[Plain(text)]
             bot_pipeline.stop(self,'model_error','error')

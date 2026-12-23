@@ -796,7 +796,7 @@ class Reflection:
                 **({'lastFailure':json.loads(failure[0])} if failure else {}),
                 'openCheckpointIssues':self.db.execute("SELECT count(*) FROM memory_checkpoint_issues WHERE scope=? AND status='open'",(scope,)).fetchone()[0]}
 
-    def force_compress_once(self,scope='bot_shared',*,allow_partial=False,administrator=None,request_id=None,discard_unavailable=False):
+    def force_compress_once(self,scope='bot_shared',*,allow_partial=False,administrator=None,request_id=None,discard_unavailable=False,content_filter_recovery=False):
         """Trusted maintenance caller only; never forge business rounds.
 
         The API authenticates the administrator. A partial checkpoint records
@@ -818,7 +818,7 @@ class Reflection:
             health=self.health_snapshot(scope)
             if health['newCompleteRounds']<DEFAULT_SUMMARY_ROUNDS:
                 return {'started':False,'reason':'checkpoint_not_due','completedRounds':health['newCompleteRounds'],'requiredRounds':DEFAULT_SUMMARY_ROUNDS}
-        manual={'scope':scope,'allow_partial':allow_partial,'administrator':administrator,'request_id':request_id,'summary_done':False,'discard_unavailable':bool(discard_unavailable),'legacy_due':legacy_due}
+        manual={'scope':scope,'allow_partial':allow_partial,'administrator':administrator,'request_id':request_id,'summary_done':False,'discard_unavailable':bool(discard_unavailable),'legacy_due':legacy_due,'content_filter_recovery':bool(content_filter_recovery)}
         if self.task and not self.task.done():
             previous=self.task
             async def queued():
@@ -863,11 +863,11 @@ class Reflection:
                 return candidate,batch,progress[0]
         return None,[],None
 
-    def _build_summary_request(self,scope,rows,cfg,insight_enabled):
+    def _build_summary_request(self,scope,rows,cfg,insight_enabled,*,include_unreplied_tail=False):
         from semantic_batch import cleanup_inputs
         from summary_material import summary_claims,protected_claim,claim_view
         from summary_context import read,model_view,cognition_view
-        journal=read(self.db,scope,rows)
+        journal=read(self.db,scope,rows,include_unreplied_tail=include_unreplied_tail)
         payload=journal['payload'];materials=journal['materials']
         context,summary_images=model_view(journal['wire'],scope)
         # Service Works address a recipient, but their input is spoken by the
@@ -1038,16 +1038,17 @@ class Reflection:
         metrics['summariesSaved']=metrics.get('summariesSaved',0)+1
         return identifier,checkpoint_id
 
-    async def _degraded_checkpoint(self,scope,rows,summary_from,summary_rounds,epoch,cfg,core_before,metrics,error,_manual,is_current):
+    async def _degraded_checkpoint(self,scope,rows,summary_from,summary_rounds,epoch,cfg,core_before,metrics,error,_manual,is_current,*,allow_authorized_lossy=False):
         """A failed semantic request cannot veto the due thirty-round cut."""
         from summary_fallback import LOSSY_FALLBACK_ENABLED
-        if not LOSSY_FALLBACK_ENABLED:raise RuntimeError('semantic_summary_lossy_fallback_disabled')
+        if not (LOSSY_FALLBACK_ENABLED or allow_authorized_lossy):raise RuntimeError('semantic_summary_lossy_fallback_disabled')
         from summary_fallback import context,product
         from memory_operation_audit import Audit
-        data=product(rows)
+        content_filter_fallback=bool(allow_authorized_lossy and _manual and _manual.get('content_filter_recovery'))
+        data=product(rows,content_filter=content_filter_fallback)
         audit=Audit(scope,epoch,'summary',data,decode_status='degraded_local',through_round_id=rows[-1][0])
         detail={'mode':'lossy_local','cause_type':type(error).__name__,
-                'cause':str(error)[:160] if str(error).startswith(('semantic_','summary_')) else type(error).__name__,
+                'cause':'content_filter' if content_filter_fallback else (str(error)[:160] if str(error).startswith(('semantic_','summary_')) else type(error).__name__),
                 'rounds':len(rows),'loss':'new_semantic_learning_and_visual_detail',
                 'external_operations_replayed':False}
         from summary_response import SummaryValidationError
@@ -1058,7 +1059,7 @@ class Reflection:
         audit.counts['degradation']=detail
         # A late Journal append invalidates prepared semantics, not the due
         # checkpoint. Re-read its current authority for honest lossy retirement.
-        ctx=context(self.db,scope,rows)
+        ctx=context(self.db,scope,rows,include_unreplied_tail=content_filter_fallback)
         detail['material_members']=len(ctx['materials']) if ctx else 0
         detail['cleanup_only_members']=sum(item['missing']=='not_adopted' for item in ctx['discarded'])
         detail['images_not_interpreted']=len({image for item in [*ctx['materials'].values(),*ctx['discarded']] for image in item.get('images',[])}) if ctx else 0
@@ -1070,14 +1071,16 @@ class Reflection:
             audit.persist(self.db,'committed','degraded_checkpoint',checkpoint_id=checkpoint_id,summary_id=identifier)
             self.checkpoint_issue(scope,checkpoint_id or 0,'compression_degradation',detail)
             self.checkpoint_issue(scope,0,'failure_summary',{},resolved=True)
+            self.checkpoint_issue(scope,0,'owner_force_compress_offer',{'recoveredByCheckpoint':checkpoint_id},resolved=True)
             self.db.execute('DELETE FROM memory_reflection_retry WHERE scope=?',(scope,))
         metrics['summaryDegradedCheckpoints']=metrics.get('summaryDegradedCheckpoints',0)+1
         if callable(self.checkpoint_callback):
             outcome=self.checkpoint_callback(scope)
             if inspect.isawaitable(outcome):await outcome
-        if not self.closed and is_current() and self.epoch()==epoch:
+        if _manual is not None:_manual['summary_done']=True
+        elif not self.closed and is_current() and self.epoch()==epoch:
             asyncio.get_running_loop().call_soon(self.retry)
-        return True
+        return checkpoint_id or True
 
     def retry(self,_inline=False,_manual=None,_retirement_done=False):
         if not self.binding:return False
@@ -1176,7 +1179,7 @@ class Reflection:
                     if LOSSY_FALLBACK_ENABLED and deadline is not None and time.time()>=deadline:raise RuntimeError('semantic_summary_deadline_exceeded')
                     if not callable(getattr(provider,'text_chat_stream',None)):
                         raise RuntimeError('semantic_summary_provider_unavailable')
-                    ctx=self._build_summary_request(scope,rows,cfg,insight_enabled)
+                    ctx=self._build_summary_request(scope,rows,cfg,insight_enabled,include_unreplied_tail=bool(_manual and _manual.get('content_filter_recovery')))
                     prompt=ctx['prompt'];system=ctx['system'];author_payload=ctx['author_payload']
                     before=ctx['before'];discarded=ctx['discarded']
                     from output_clean import memory_projection
@@ -1224,7 +1227,23 @@ class Reflection:
                         slot=SummaryResponseSlot(self.db,scope,attempts,epoch,digest)
                         def request_starting():
                             slot.dispatch();starting()
-                        result=await summary_model_output(provider,request,live,metrics,1500,decoded,request_starting,slot.save,slot.recover(),slot.record_validation,reads=self.summary_reads)
+                        try:
+                            result=await summary_model_output(provider,request,live,metrics,1500,decoded,request_starting,slot.save,slot.recover(),slot.record_validation,reads=self.summary_reads)
+                        except Exception as first_error:
+                            from model_cache import context_rejection_category
+                            if not (_manual and _manual.get('content_filter_recovery') and context_rejection_category(first_error)=='content_filter'):
+                                raise
+                            from summary_context import redact_unreplied_tail
+                            redacted_ctx,redacted_imgs,changed=redact_unreplied_tail(prompt.get('context',[]),ctx.get('summary_images'))
+                            if not changed:raise
+                            redacted_prompt={**prompt,'context':redacted_ctx}
+                            redacted_request=dict(prompt=memory_json(redacted_prompt),system_prompt=system,contexts=[],func_tool=None,request_max_retries=1,**({'image_urls':redacted_imgs} if redacted_imgs else {}))
+                            redacted_digest=summary_request_digest(redacted_request,provider,epoch,job,{'scope':scope,'throughRound':rows[-1][0] if rows else None,'sourceDependency':ctx['previous_dependency'],'materialsSha':hashlib.sha256(model_json(ctx['materials']).encode()).hexdigest(),'journalProof':ctx['journal_proof'],'discardStamp':ctx['discard_stamp'],'learningEpoch':ctx['learning_epoch'],'contentFilterRedactedTail':True})
+                            slot=SummaryResponseSlot(self.db,scope,attempts,epoch,redacted_digest)
+                            def redacted_starting():
+                                slot.dispatch();starting()
+                            result=await summary_model_output(provider,redacted_request,live,metrics,1500,decoded,redacted_starting,slot.save,slot.recover(),slot.record_validation,reads=self.summary_reads)
+                            _manual['content_filter_redacted_tail']=True
                         if result is None:return {'ok':False,'reason':'stale_configuration'}
                         response,data,text=result
                     failure_phase='commit'
@@ -1258,7 +1277,9 @@ class Reflection:
                         except Exception:metrics['checkpointCallbackFailures']=metrics.get('checkpointCallbackFailures',0)+1
                         if self.closed or not is_current():return
                     adopted('summary_committed')
-                    self.checkpoint_issue(scope,0,'failure_'+job,{},resolved=True);self.db.commit()
+                    self.checkpoint_issue(scope,0,'failure_'+job,{},resolved=True)
+                    self.checkpoint_issue(scope,0,'owner_force_compress_offer',{'recoveredByCheckpoint':checkpoint_id},resolved=True)
+                    self.db.commit()
                     metrics['memoryHealth']={scope:self.health_snapshot(scope,summary_rounds)}
                     try:self.prune_summaries()
                     except Exception:pass
@@ -1268,6 +1289,7 @@ class Reflection:
                         checkpoint=self.db.execute('SELECT id,round_count,state FROM memory_reconstruction_checkpoints WHERE scope=? AND epoch=? ORDER BY through_round_id DESC LIMIT 1',(_manual['scope'],epoch)).fetchone()
                         health=self.health_snapshot(_manual['scope'])
                         return {'ok':True,'reason':'summary_committed','checkpoint':dict(zip(('id','roundCount','state'),checkpoint)) if checkpoint else None,'discarded':_manual.get('discarded',{}),
+                                'contentFilterRedactedTail':bool(_manual.get('content_filter_redacted_tail')),
                                 'remainingCompleteRounds':health['newCompleteRounds'],
                                 'allCompletedRoundsSummarized':health['newCompleteRounds']==0}
                 except asyncio.CancelledError:
@@ -1299,10 +1321,13 @@ class Reflection:
                         'raise_site':{'module':Path(frame.filename).name,'line':frame.lineno,'symbol':frame.name} if frame else None}
                     self.checkpoint_issue(scope,0,'failure_'+job,detail);self.db.commit()
                     stale_snapshot=reason in ('semantic_cognition_snapshot_changed','semantic_product_snapshot_changed','semantic_agreement_snapshot_changed','semantic_core_note_snapshot_changed','semantic_batch_material_changed','semantic_discard_material_changed','semantic_journal_snapshot_changed','summary_checkpoint_stale','summary_prior_products_changed')
-                    if LOSSY_FALLBACK_ENABLED and not audit_committed and not stale_snapshot and not self.closed and is_current() and self.epoch()==epoch:
+                    from model_cache import context_rejection_category
+                    authorized_content_filter_lossy=bool(_manual and _manual.get('content_filter_recovery') and context_rejection_category(error)=='content_filter')
+                    if (LOSSY_FALLBACK_ENABLED or authorized_content_filter_lossy) and not audit_committed and not stale_snapshot and not self.closed and is_current() and self.epoch()==epoch:
                         try:
-                            if await self._degraded_checkpoint(scope,rows,summary_from,summary_rounds,epoch,cfg,core_before,metrics,error,_manual,is_current):
-                                return {'ok':True,'reason':'degraded_checkpoint','lossy':True}
+                            degraded_id=await self._degraded_checkpoint(scope,rows,summary_from,summary_rounds,epoch,cfg,core_before,metrics,error,_manual,is_current,allow_authorized_lossy=authorized_content_filter_lossy)
+                            if degraded_id:
+                                return {'ok':True,'reason':'degraded_checkpoint','lossy':True,'contentFilterFallback':authorized_content_filter_lossy,**({'checkpointId':degraded_id} if type(degraded_id) is int else {})}
                         except asyncio.CancelledError:raise
                         except Exception as fallback_error:
                             # Storage/ownership changes require a fresh legal

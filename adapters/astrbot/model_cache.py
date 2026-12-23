@@ -666,17 +666,20 @@ def error_site_metadata(error):
             import re
             for name in ('code','type'):
                 value=body.get(name)
-                if isinstance(value,str) and re.fullmatch(r'[a-z][a-z0-9_]{0,63}',value):detail[name]=value
+                if isinstance(value,str) and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}',value):detail[name]=value
             param=body.get('param')
             if isinstance(param,str) and re.fullmatch(r'(?:max_tokens|max_completion_tokens|temperature|top_p|model|stream|tools|tool_choice|messages)(?:\[\d{1,6}\]|\.(?:role|content|name|function|arguments|tool_calls|tool_call_id))*',param):detail['param']=param
             message=str(body.get('message') or '').lower()
             categories={'context_capacity':('context_length_exceeded','maximum context length','context window'),
+                        'content_filter':('inappropriate','security reasons','content_filter','content_policy','content management policy','data_inspection_failed','moderation','sensitive','prohibited_content','safety','unsafe'),
                         'output_limit':('max_tokens','max_completion_tokens','max output tokens'),
                         'unsupported_parameter':('unsupported parameter','unsupported value'),
                         'tool_contract':('tool_call_id','tool_calls','function.arguments'),
                         'rate_limit':('rate limit','rate_limit'),
                         'quota':('insufficient_quota','insufficient quota')}
             matched=[name for name,terms in categories.items() if any(term in message for term in terms)]
+            if detail.get('httpStatus')==400 and detail.get('type')=='invalid_request_error' and detail.get('code')=='18' and 'content_filter' not in matched:
+                matched.append('content_filter')
             if matched:detail['categories']=matched
     causes=[];seen={id(error)};current=error
     for _ in range(4):
@@ -690,6 +693,16 @@ def error_site_metadata(error):
         causes.append(item)
     if causes:detail['causes']=causes
     return detail
+
+
+def context_rejection_category(error,metadata=None):
+    """Classify provider 400 / content-filter / context-capacity rejections without leaking prose."""
+    meta=metadata if isinstance(metadata,dict) else error_site_metadata(error)
+    categories=meta.get('categories') or []
+    if 'content_filter' in categories:return 'content_filter'
+    if 'context_capacity' in categories:return 'context_capacity'
+    if meta.get('httpStatus')==400 or type(error).__name__=='BadRequestError':return 'bad_request'
+    return None
 
 
 def record_error_site(error):
