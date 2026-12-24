@@ -60,7 +60,7 @@ export function monitorMediaResources(parent:AbortSignal,guardRoot:string,cgroup
  },1000);timer.unref();
  return{signal,close:()=>{closed=true;clearInterval(timer)}};
 }
-export async function managedProcess(executable:string,args:string[],options:{cwd:string;signal:AbortSignal;timeoutMs:number;cgroupRoot?:string;jobId?:string;maxOutput?:number;recoveryRoot?:string}){
+export async function managedProcess(executable:string,args:string[],options:{cwd:string;signal:AbortSignal;timeoutMs:number;cgroupRoot?:string;jobId?:string;maxOutput?:number;recoveryRoot?:string;closeGraceMs?:number}){
  if(options.signal.aborted)throw options.signal.reason;
  if(process.platform==='linux'&&(!options.cgroupRoot||!options.jobId))throw new BiliError('media_cgroup_required','媒体任务缺少专属进程归属，拒绝启动');
  let ownedGroup:string|undefined,claim:string|undefined;
@@ -80,19 +80,43 @@ export async function managedProcess(executable:string,args:string[],options:{cw
  if(!['linux','win32'].includes(process.platform))throw new BiliError('media_platform_unsupported','媒体任务不支持当前平台');
  const command=process.platform==='linux'?process.execPath:path.resolve(process.env.ASTRBOT_PYTHON||'references/astrbot/.venv/Scripts/python.exe');
  const argv=process.platform==='linux'?[process.env.FISHBOT_MEDIA_LAUNCHER||path.resolve('scripts/media-launcher.mjs'),options.cgroupRoot!,options.jobId!,executable,...args]:['-B',path.resolve('scripts/media-windows-job.py'),path.resolve(executable),...args];
+ const closeGraceMs=options.closeGraceMs??3000;
  const signal=AbortSignal.any([options.signal,AbortSignal.timeout(options.timeoutMs)]),child=spawn(command,argv,{cwd:options.cwd,detached:process.platform==='linux',windowsHide:true,stdio:['pipe','pipe','pipe'],env:{PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,PYTHONIOENCODING:'utf-8'}});
  child.stdin.on('error',()=>{});
- let output='',errors='',closed=false,overflow=false,killer:NodeJS.Timeout|undefined;
- const kill=()=>{if(closed||!child.pid)return;if(process.platform==='win32')child.stdin.end();else{try{process.kill(-child.pid,'SIGTERM')}catch{}}killer??=setTimeout(()=>{if(!closed&&child.pid)try{if(process.platform==='win32')child.kill('SIGKILL');else process.kill(-child.pid,'SIGKILL')}catch{}},2000);killer.unref()};
+ let output='',errors='',closed=false,overflow=false,killer:NodeJS.Timeout|undefined,closeGuard:NodeJS.Timeout|undefined,exitCode:number|null=null;
+ let forceClose:(()=>void)|undefined;
+ const armCloseGuard=(ms:number)=>{
+  if(closed||closeGuard)return;
+  closeGuard=setTimeout(()=>{
+   if(closed)return;
+   child.stdin.destroy();child.stdout.destroy();child.stderr.destroy();
+   forceClose?.();
+  },ms);
+  closeGuard.unref();
+ };
+ const kill=()=>{
+  if(closed||!child.pid)return;
+  if(process.platform==='win32')child.stdin.end();else{try{process.kill(-child.pid,'SIGTERM')}catch{}}
+  killer??=setTimeout(()=>{if(!closed&&child.pid)try{if(process.platform==='win32')child.kill('SIGKILL');else process.kill(-child.pid,'SIGKILL')}catch{}},2000);
+  killer.unref();
+  armCloseGuard(2000+closeGraceMs);
+ };
  const max=options.maxOutput??65536;
  child.stdout.on('data',chunk=>{if(Buffer.byteLength(output)+chunk.length>max){overflow=true;kill();return}output+=chunk.toString('utf8')});
  child.stderr.on('data',chunk=>{errors=(errors+chunk.toString('utf8')).slice(-16384)});
+ child.once('exit',code=>{exitCode=code;armCloseGuard(closeGraceMs)});
  signal.addEventListener('abort',kill,{once:true});if(signal.aborted)kill();
  try{
-  const code=await new Promise<number|null>((resolve,reject)=>{child.once('error',reject);child.once('close',resolve)});closed=true;
+  const code=await new Promise<number|null>((resolve,reject)=>{
+   let settled=false;
+   const done=(fn:()=>void)=>{if(settled)return;settled=true;fn()};
+   forceClose=()=>done(()=>resolve(exitCode));
+   child.once('error',error=>done(()=>reject(error)));
+   child.once('close',value=>done(()=>resolve(value)));
+  });closed=true;
   if(signal.aborted)throw signal.reason;if(overflow||code!==0)throw new BiliError('media_process_failed','媒体子进程失败或输出过大；未生成已确认内容');return{stdout:output,stderr:errors,pid:child.pid};
  }finally{
-  closed=true;signal.removeEventListener('abort',kill);if(killer)clearTimeout(killer);
+  closed=true;signal.removeEventListener('abort',kill);if(killer)clearTimeout(killer);if(closeGuard)clearTimeout(closeGuard);
   if(ownedGroup){
    const group=ownedGroup;
    // Only our unique job cgroup is eligible. Never kill a fleet/tenant parent.

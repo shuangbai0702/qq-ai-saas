@@ -45,7 +45,13 @@ export async function updateSharedWorkers(agent,{release,heartbeat,apply,rollbac
   if(autonomy.active)active.push('autonomy.active');
   if(autonomy.heartbeatTask)active.push('autonomy.heartbeatTask');
   if(bili.busy)active.push('bilibili.busy');
-  if(bili.mediaBusy)active.push('bilibili.mediaBusy');
+  if(bili.mediaBusy){
+   const info=bili.mediaActive;
+   if(info&&typeof info==='object'){
+    const age=Number.isFinite(info.startedAt)?Math.max(0,Math.round((Date.now()-info.startedAt)/1000)):null;
+    active.push(`bilibili.mediaBusy(stage=${info.stage||'unknown'}${age!==null?`,age=${age}s`:''})`);
+   }else active.push('bilibili.mediaBusy');
+  }
   if(favorites.job)active.push('favorites.job');
   if(agent.dsh?.running?.size)active.push(`dsh.running(${agent.dsh.running.size})`);
   return active;

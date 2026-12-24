@@ -24,3 +24,55 @@ test('real FFmpeg seeks a late clip through bounded DNS-pinned Range bridge with
  console.log(JSON.stringify({kind:'range-fixture',sourceBytes:bytes.length,downloadBytes:budget.received,requests,paidModelCalls:0}));
  await assert.rejects(()=>rangeSource('https://test.bilivideo.com/video.mp4',{remaining:100,received:0},new AbortController().signal,url=>fetch(url).then(r=>r.text()),{...io,lookup:async()=>[{address:'127.0.0.1',family:4}]}),(e:any)=>e.code==='private_media_address');
 });
+
+test('rangeSource exits cleanly even when an upstream lookup or socket hangs during teardown',{timeout:10000},async()=>{
+ let destroyed=0;
+ const neverLookup=()=>new Promise<any>(()=>{});
+ const started=Date.now();
+ const value=await rangeSource(
+  'https://test.bilivideo.com/hung.mp4',
+  {remaining:1048576,received:0},
+  new AbortController().signal,
+  async url=>{
+   // Kick off a local request whose upstream DNS never resolves, then close client immediately
+   const ac=new AbortController();
+   const pending=fetch(url,{headers:{Range:'bytes=0-1023'},signal:ac.signal}).catch(()=>{});
+   await new Promise(r=>setTimeout(r,30));
+   ac.abort();
+   await pending;
+   return 'frames-ready';
+  },
+  {lookup:neverLookup as any,closeTimeoutMs:150,requestTimeoutMs:200}
+ );
+ assert.equal(value,'frames-ready');
+ assert.ok(Date.now()-started<2000,'teardown must remain bounded even if upstream DNS hangs');
+
+ const hungReqStarted=Date.now();
+ const value2=await rangeSource(
+  'https://test.bilivideo.com/hung-req.mp4',
+  {remaining:1048576,received:0},
+  new AbortController().signal,
+  async url=>{
+   const ac=new AbortController();
+   const pending=fetch(url,{headers:{Range:'bytes=0-1023'},signal:ac.signal}).catch(()=>{});
+   await new Promise(r=>setTimeout(r,30));
+   ac.abort();
+   await pending;
+   return 'frames-ready-2';
+  },
+  {
+   lookup:async()=>[{address:'8.8.8.8',family:4}] as any,
+   request:(()=>{
+    const fake:any={
+     on(){return fake},once(){return fake},end(){},destroy(){destroyed++}
+    };
+    return fake;
+   }) as any,
+   closeTimeoutMs:150,
+   requestTimeoutMs:200,
+  }
+ );
+ assert.equal(value2,'frames-ready-2');
+ assert.ok(destroyed>=1,'hanging upstream request must be destroyed on abort/teardown');
+ assert.ok(Date.now()-hungReqStarted<2000,'teardown must remain bounded even if upstream socket never emits close/error');
+});
