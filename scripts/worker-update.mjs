@@ -36,12 +36,34 @@ export async function updateSharedWorkers(agent,{release,heartbeat,apply,rollbac
   assert.ok(!agent.closed,'Agent is closing');if(!recovering)signal?.throwIfAborted();
   if(pulseError&&!recovering)throw pulseError;
  };
- const wait=async(predicate,label,recovering=false)=>{
+ const drainBlockers=()=>{
+  const active=[];
+  if(agent.busy)active.push('agent.busy');
+  if(agent.operations?.size)active.push(`agent.operations(${agent.operations.size})`);
+  if(agent.healthTask)active.push('agent.healthTask');
+  if(autonomy.busy)active.push('autonomy.busy');
+  if(autonomy.active)active.push('autonomy.active');
+  if(autonomy.heartbeatTask)active.push('autonomy.heartbeatTask');
+  if(bili.busy)active.push('bilibili.busy');
+  if(bili.mediaBusy)active.push('bilibili.mediaBusy');
+  if(favorites.job)active.push('favorites.job');
+  if(agent.dsh?.running?.size)active.push(`dsh.running(${agent.dsh.running.size})`);
+  return active;
+ };
+ const wait=async(predicate,label,recovering=false,inspect=null)=>{
   const deadline=Date.now()+timeoutMs;let lastReport=0;
   for(;;){check(recovering);const done=await predicate();check(recovering);
-   if(Date.now()>=deadline)throw Error('Worker update timed out: '+label);
+   if(Date.now()>=deadline){
+    const detail=inspect?inspect():null;
+    const suffix=Array.isArray(detail)&&detail.length?` [blockers: ${detail.join(', ')}]`:'';
+    throw Error('Worker update timed out: '+label+suffix);
+   }
    if(done)return;
-   if(Date.now()-lastReport>=5000){lastReport=Date.now();await report(owner.phase,{waitingFor:label,deadline})}
+   if(Date.now()-lastReport>=5000){
+    lastReport=Date.now();
+    const detail=inspect?inspect():null;
+    await report(owner.phase,{waitingFor:label,deadline,...(Array.isArray(detail)&&detail.length?{blockers:detail}:{})});
+   }
    await delay(Math.min(50,Math.max(1,deadline-Date.now())),undefined,{signal:recovering?undefined:signal});
   }
  };
@@ -97,7 +119,7 @@ export async function updateSharedWorkers(agent,{release,heartbeat,apply,rollbac
   },500);pulse.unref();
   // External tasks may still need this Worker's receipt/lease RPCs to settle.
   // Join them before fencing those routes; never wait on them behind a fence.
-  await wait(()=>agent.controlIdle()&&!autonomy.busy&&!autonomy.active&&!autonomy.heartbeatTask&&!bili.busy&&!bili.mediaBusy&&!favorites.job&&!agent.dsh?.running?.size,'Agent control, autonomous and external Work');
+  await wait(()=>agent.controlIdle()&&!autonomy.busy&&!autonomy.active&&!autonomy.heartbeatTask&&!bili.busy&&!bili.mediaBusy&&!favorites.job&&!agent.dsh?.running?.size,'Agent control, autonomous and external Work',false,drainBlockers);
   const running=await agent.db.query("SELECT * FROM bots WHERE desired_state='running' AND deleted_at IS NULL ORDER BY id");check();
   assert.ok(running.length&&running.every(bot=>bot.runtime_mode==='shared'&&bot.group_id),'Expected shared Worker members');
   for(const bot of running){const record=await agent.host.record(bot.id,'protocol');assert.ok(record);protocols.set(bot.id,record)}
