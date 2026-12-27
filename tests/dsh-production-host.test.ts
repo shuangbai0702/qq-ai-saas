@@ -96,7 +96,7 @@ test('production host uses original model security transport, returns final only
   }}assert.equal(finals,1);assert.equal(text,expected+'\n\n'+DSH_MAIN_REPLY_REMINDER);assert.equal(text.split(DSH_MAIN_REPLY_REMINDER).length-1,1);
  }assert.equal(modelCalls,2);
  const foreign=await response({...followup,parent:{...parent,origin_scope:'group:54321'}});
- assert.deepEqual(JSON.parse((await foreign.text()).trim()),{type:'error',error:'dsh_delegation_failed'});assert.equal(modelCalls,2);
+ assert.deepEqual(JSON.parse((await foreign.text()).trim()),{type:'error',error:'dsh_continue_session_missing'});assert.equal(modelCalls,2);
  assert(manifest.capabilities.includes('image_analysis'));
  const vision=await fetch(manifest.url,{method:'POST',headers:{Authorization:'Bearer '+manifest.token,'Content-Type':'application/json'},body:JSON.stringify({...payload,delegationId:'image-call',imageAnalysis:true})});
  assert.equal(vision.status,200);let buffer='',visionFinal='';

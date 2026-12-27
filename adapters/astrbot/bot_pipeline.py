@@ -974,7 +974,7 @@ class BotPipeline:
             self.db.execute("UPDATE pipeline_handoffs SET state=?,receipt=? WHERE id=? AND epoch=? AND state='pending'",(receipt['status'],json.dumps(receipt,ensure_ascii=False),id,epoch))
         return {'ok':True}
 
-    def request_reply(self,identity,goal_id,source,action_id=None,reserve=False,current_lease=None,tool_action=None):
+    def request_reply(self,identity,goal_id,source,action_id=None,reserve=False,current_lease=None,tool_action=None,*,allow_owner_research=False,owner_uin=None):
         """A reply belongs to one accepted real request, not proactive contact.
 
         The original Work supplied identity; neither model text nor a contact
@@ -990,7 +990,9 @@ class BotPipeline:
             if not row:return None
             data=json.loads(row[1]);receipt=json.loads(row[2] or '{}')
             if data.get('origin')=='model' or source.get('origin')=='model':return None
-            if tool_action and (data.get('kind')!='message' or data.get('scope')!='private:'+str(data.get('senderId'))):return None
+            owner_research=bool(allow_owner_research and owner_uin and data.get('kind')=='research'
+                and str(data.get('senderId'))==str(owner_uin) and data.get('scope')=='private:'+str(owner_uin))
+            if tool_action and (not (data.get('kind')=='message' or owner_research) or data.get('scope')!='private:'+str(data.get('senderId'))):return None
             if data.get('agreement'):
                 import agreement_state
                 if not agreement_state.task_current(self.db,data['agreement']):return None
@@ -1013,7 +1015,8 @@ class BotPipeline:
             if any(data.get(k)!=source.get(k) for k in ('eventId','scope','senderId')):return None
             now=time.time()*1000
             due=data['at']+data['delaySeconds']*1000
-            if not due<=now<=due+604800000:return None
+            start=data['at'] if owner_research else due
+            if not start<=now<=due+604800000:return None
             previous=receipt.get('replyActionId')
             if previous and previous!=action_id:
                 result=self.internal_result(previous)
@@ -1023,18 +1026,22 @@ class BotPipeline:
                 if not action_id:raise ValueError('reply_action_required')
                 receipt['replyActionId']=action_id
                 if tool_action:receipt['replyToolActionId']=tool_action
+                if owner_research:receipt['replyOwnerResearch']=True
                 self.db.execute('UPDATE pipeline_handoffs SET receipt=? WHERE id=?',(json.dumps(receipt),goal_id))
             return data
 
     def reserved_tool_reply(self,identity,tool_action,scope,current_lease):
         """Validate the exact durable tool reservation at native dispatch."""
         if not isinstance(identity,dict) or not tool_action:return False
+        owner_uin=str(((current_lease or {}).get('config') or {}).get('behavior',{}).get('ownerUin') or '')
         for goal_id,data,receipt in self.db.execute("SELECT id,data,receipt FROM pipeline_handoffs WHERE state='accepted'"):
             value=json.loads(receipt or '{}')
             if value.get('replyActionId')!=identity.get('id') or value.get('replyToolActionId')!=tool_action:continue
             source={**json.loads(data),'handoffId':goal_id}
+            allow_owner_research=bool(value.get('replyOwnerResearch') and owner_uin and scope=='private:'+owner_uin)
             return bool(source.get('scope')==scope and self.request_reply(identity,goal_id,source,
-                identity['id'],current_lease=current_lease,tool_action=tool_action))
+                identity['id'],current_lease=current_lease,tool_action=tool_action,
+                allow_owner_research=allow_owner_research,owner_uin=owner_uin))
         return False
 
     def bind_internal(self,event,lease,identity,scope,objective):

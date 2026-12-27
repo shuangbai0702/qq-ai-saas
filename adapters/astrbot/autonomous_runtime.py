@@ -481,7 +481,7 @@ class AutonomousRuntime:
                 except ValueError:return json.dumps({'status':'rejected','reason':'task_not_owned_or_not_available'})
         tools=[Continue(name='continue_background_task',description='另立后续步骤，至少5分钟后执行。原目标改期用update_autonomous_goal。DSH会回传，通常无需另建核对任务。research用于当前授权内的内部工具任务，最终文字不自动发QQ；message仅选当前允许联系人。每个父动作最多一个，同项重试不重复创建。pending仍须平台确认。可以结束或放下目标；无需继续时不调用，不把放下伪称完成。',parameters={'type':'object','properties':{'objective':{'type':'string','minLength':1,'maxLength':1000},'delay_seconds':{'type':'integer','minimum':300,'maximum':604800},'kind':{'type':'string','enum':['research','message']},'target':{'type':'string','description':'message须选当前allowedContacts完整scope；research留空'}},'required':['objective'],'additionalProperties':False}),Manage(name='manage_autonomous_tasks',description='查看或取消本机器人服务身份创建的后续目标，不能管理人类委托。省略request_id查看；提供真实ID取消。改期更新原目标即可，已发生和未知动作不能撤销。',parameters={'type':'object','properties':{'request_id':{'type':'string','maxLength':36}},'additionalProperties':False})]
         if (event.get_extra('_hosted_autonomous_action') or {}).get('autonomousMoment') and self.policies[id]['config'].get('activityEnabled',True):
-            tools.append(Rest(name='rest_until_next_activity',description='自主决定休息及下一次通用活动间隔。不会取消已有目标，不阻止正常聊天或到期任务。',parameters={'type':'object','properties':{'seconds':{'type':'integer','minimum':minimum,'maximum':self.policies[id]['config']['maxSleepSeconds']}},'required':['seconds'],'additionalProperties':False}))
+            tools.append(Rest(name='rest_until_next_activity',description='自主决定休息及下一次通用活动间隔。不会取消已有目标，不阻止正常聊天或到期任务。主人交代的目标（owner_request）受阻、工具失败或刷不到时，不要用休息回避沉默，先简短如实汇报或更新目标状态。',parameters={'type':'object','properties':{'seconds':{'type':'integer','minimum':minimum,'maximum':self.policies[id]['config']['maxSleepSeconds']}},'required':['seconds'],'additionalProperties':False}))
         return tools
 
     def make_event(self,id,identity,scope,objective,self_id):
@@ -574,7 +574,7 @@ class AutonomousRuntime:
             system='' if main_activation else s['config'].get('systemPrompt','')
             prompt=json.dumps({'kind':'autonomous_activation' if moment else 'autonomous_tool_continuation','activationId':identity['id'],
                 **({'continuation':action['continuation']} if action.get('continuation') and not action['continuation'].get('dsh') else {}),
-                'meaning':'平台激活，不是用户消息。结合原主对话、人格、目标和真实回执自主行动、修订目标或休息，不必制造任务；最终文字仅记录当前思考，不代表已发QQ。'+('到期目标按进展结算或改期。' if action.get('dueGoal') else '')},ensure_ascii=False,separators=(',',':'))
+                'meaning':'平台激活，不是用户消息。结合原主对话、人格、目标和真实回执自主行动、修订目标或休息，不必制造任务；最终文字仅记录当前思考，不代表已发QQ。若主人交代的目标（origin=owner_request）受阻、工具失败或查/刷不到，不要靠rest拖延沉默，在非安静时段用hosted_qq_group_send（填主人private_user_id与该goalId作request_id）简短如实汇报卡点，并更新目标状态。'+('到期目标按进展结算或改期。' if action.get('dueGoal') else '')},ensure_ascii=False,separators=(',',':'))
             completed=action.get('continuation') or {}
             if completed.get('dshResult'):
                 from tool_completion import dsh_prompt

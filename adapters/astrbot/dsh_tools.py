@@ -76,6 +76,11 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
                             'tokens':control.tokens,'output_tokens':control.output_tokens}
                 from group_actions import tool_action_id
                 from dsh_work import admit
+                import pipeline_tools as tasks
+                if continue_task is not None:
+                    prior=tasks.row(db,tasks.key(settings['botId'],record['work_id'],continue_task))
+                    if not prior or not (prior.get('request') or {}).get('operation')=='dsh_delegate':
+                        raise ValueError('dsh_continue_session_missing')
                 job=admit(db,settings,record,tool_action_id.get(),inputs,self_id=event.get_self_id(),
                           journal_scope=event.get_extra('_hosted_journal_scope') or record['origin_scope'],
                           internal=({**{k:internal[k] for k in ('id','cycleId','epoch','generation','revision','botId','tenantId','principal','budget','_model_origin','_continuation','_autonomous_moment') if k in internal},
@@ -89,8 +94,10 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
                 if isinstance(error,(WorkStopped,WorkBudgetExceeded)):raise
                 from model_cache import record_diagnostic
                 from qq_diagnostics import failure_notice
-                record_diagnostic(settings,{'kind':'dsh_delegation_error','workId':getattr(event.get_extra('_hosted_pipeline'),'event_id',''),'reason':type(error).__name__})
-                return failure_notice(type(error).__name__,stage='delegation')
+                safe_codes={'dsh_continue_session_missing','invalid_dsh_task_continuation','invalid_delegation_goal','invalid_dsh_image_selection','dsh_image_not_authorized'}
+                reason=str(error) if isinstance(error,ValueError) and str(error) in safe_codes else type(error).__name__
+                record_diagnostic(settings,{'kind':'dsh_delegation_error','workId':getattr(event.get_extra('_hosted_pipeline'),'event_id',''),'reason':reason})
+                return failure_notice(reason,stage='delegation')
         async def run(self,context,goal,background='',constraints=None,_completion=None,*,image=None,continue_task=None):
             if context.context.event is not event or not current():raise asyncio.CancelledError('stale DSH Work')
             if not bridge_current(settings,bridge):raise ValueError('dsh_configuration_changed')
@@ -136,9 +143,16 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
                 payload.pop('input')
                 payload['completion']={'id':_completion['id'],'owner':_completion['owner']}
             final=None;reservation_error=None
+            host_errors={'dsh_continue_session_missing','dsh_already_running','dsh_invalid_continuation','dsh_delegation_failed'}
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None),trust_env=False) as client,budget_scope(control) as budget:
                 async with client.post(bridge['url'],json=payload,headers={'Authorization':'Bearer '+bridge['token']},allow_redirects=False) as response:
-                    if response.status!=200:raise ValueError('dsh_delegation_failed')
+                    if response.status!=200:
+                        code='dsh_delegation_failed'
+                        try:
+                            body=await response.json(content_type=None)
+                            if isinstance(body,dict) and body.get('error') in host_errors:code=body['error']
+                        except Exception:pass
+                        raise ValueError(code)
                     async for line in response.content:
                         if len(line)>131072:raise ValueError('dsh_result_too_large')
                         frame=json.loads(line)
@@ -157,6 +171,9 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
                             if reservation_error is not None:raise reservation_error
                             if final is not None or not isinstance(frame.get('text'),str) or not frame['text'].strip():raise ValueError('dsh_final_contract_invalid')
                             final=frame['text'];continue
+                        if frame.get('type')=='error':
+                            code=frame.get('error') if frame.get('error') in host_errors else 'dsh_delegation_failed'
+                            raise ValueError(code)
                         if frame.get('type')!='tool' or final is not None:raise ValueError('dsh_delegation_failed')
                         ack={'id':frame['id'],'ok':False}
                         try:
@@ -225,11 +242,11 @@ def tools(settings,event,current,db,bridge,social=None,*,effect_current=None):
     rows+=bridge.get('introductions',[])
     abilities=introduction(rows)
     description=('将以下已配置能力委托DSH：'+abilities+'。' if abilities else '将获授权的任务委托DSH。')
-    description+='需要上述能力时实际调用本工具。只交代目标、必要背景和约束，由DSH自行查询和操作；受理后后台执行，主线可正常回复，完成后返回最终结果。工具调用已记录委托，不重复复述参数或轮询进度，未完成不得宣称成功。'
-    description+='同一Work的任务追问可用continue_task引用此前dsh_delegate调用ID，复用原对话；省略则创建独立任务。'
+    description+='需要上述能力时实际调用本工具；DSH只具备上述列出的能力（例如文本联网检索/网页阅读等，不含未列出的按图搜图等能力）。只交代目标、必要背景和约束，由DSH自行查询和操作；受理后后台执行，主线可正常回复，完成后返回最终结果。工具调用已记录委托，不重复复述参数或轮询进度，未完成不得宣称成功。'
+    description+='continue_task 仅限同一条消息（同一次 Work）内追问刚刚发起的 dsh_delegate 调用；用户发来新消息时（哪怕话题连续）必须省略 continue_task，直接发起新的独立委托。若返回续接或参数错误，只表示本次调用参数无效，不代表 DSH 或联网功能故障，请按报错提示修正参数后重试。'
     properties={
-        'continue_task':{'type':'string','minLength':1,'maxLength':256},
-        'goal':{'type':'string','maxLength':12000},'background':{'type':'string','maxLength':16000},'constraints':{'type':'array','maxItems':32,'items':{'type':'string','maxLength':2000}}}
+        'continue_task':{'type':'string','minLength':1,'maxLength':256,'description':'可选，仅限同一条消息/同一次 Work 内续接刚调用的 dsh_delegate ID；跨新消息必须省略，不能与 image 同时使用。'},
+        'goal':{'type':'string','maxLength':12000,'description':'本次委托要完成的清晰目标。'},'background':{'type':'string','maxLength':16000,'description':'完成该目标所需的必要上下文或线索。'},'constraints':{'type':'array','maxItems':32,'items':{'type':'string','maxLength':2000},'description':'可选的额外限制条件。'}}
     if vision_enabled and not event.get_extra('_hosted_internal_work'):
         description+='用户明确要求识图、读取图中文字或查看细节，或主线无法读取当前图片时，使用 image 委托原图分析后再答复；普通图片闲聊由主线直接理解。image={}分析当前消息；图片在前一条消息时填写其真实event_id，仅使用当前会话仍有效的图片。委托也失败时如实说明限制，不把接口不支持或未读取图片说成原图模糊，不凭旧记忆断定本次图片不可读。'
         properties['image']={'type':'object','additionalProperties':False,'properties':{

@@ -28,6 +28,16 @@ def failure_notice(error_type=None, *, stage='model', reference='', partial=Fals
     elif error_type in ('AuthenticationError','PermissionDeniedError'):detail='模型服务拒绝了当前认证或权限，需要管理员检查配置。'
     elif failure_category=='content_filter':detail='上游模型触发了内容安全审核拦截，本次未能生成回复。'
     elif failure_category=='context_capacity':detail='当前上下文超出了上游模型容量限制，本次未能生成回复。'
+    elif stage=='delegation' and error_type=='dsh_continue_session_missing':
+        detail='未在当前消息的同一轮次中找到可续接的原委托会话（continue_task 仅限同一条消息内续接刚发起的委托，新消息请省略 continue_task 直接发起新委托；DSH 与联网能力本身正常）。'
+    elif stage=='delegation' and error_type in ('invalid_dsh_task_continuation','dsh_invalid_continuation'):
+        detail='continue_task 参数无效（不能与 image 同时使用或为空/超长）；DSH 本身正常，请省略 continue_task 重新发起委托。'
+    elif stage=='delegation' and error_type=='invalid_delegation_goal':
+        detail='委托目标 goal 为空或超长，请填写明确的查询或操作目标后重新调用。'
+    elif stage=='delegation' and error_type=='invalid_dsh_image_selection':
+        detail='image 参数格式无效（仅支持当前会话的 event_id 与从 1 开始的 positions）；若不需要识图请省略 image 参数。'
+    elif stage=='delegation' and error_type=='dsh_image_not_authorized':
+        detail='当前模式或配置不支持委托识图（image 仅在前台聊天且已启用识图能力时可用）；文本联网或普通任务请省略 image 参数。'
     elif stage=='context':detail='现有上下文尚未能安全接续，已保留历史，需要管理员检查恢复状态。'
     else:detail='没有正常完成，当前没有可确认的完整结果。'
     text=phase+'未完成。'+detail

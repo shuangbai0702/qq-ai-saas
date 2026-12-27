@@ -43,6 +43,7 @@ def error_code(error):
         'dsh_task_identity_mismatch','dsh_tool_unavailable','dsh_callback_rejected',
         'dsh_delegation_failed','dsh_bridge_unavailable','dsh_final_missing','dsh_final_contract_invalid',
         'dsh_configuration_changed','dsh_parent_changed','dsh_callback_invalid',
+        'dsh_continue_session_missing','dsh_already_running','dsh_invalid_continuation','invalid_dsh_task_continuation',
     }:return str(error)
     return type(error).__name__
 
@@ -52,6 +53,12 @@ def failure(code):
     # QQ/Bilibili dispatch receipts remain with their original executor.
     if code in ('model_budget_exhausted','model_token_budget_exhausted','model_daily_budget_exhausted','request_token_budget','token_budget','model_call_budget','tool_call_budget'):
         detail='委托达到'+('当日' if code=='model_daily_budget_exhausted' else '本次')+'执行预算，未取得完整结论。沿用已有依据，仅在必要时缩小范围补查。'
+    elif code=='dsh_continue_session_missing':
+        detail='未找到可续接的原委托会话（continue_task 仅在同一条消息的同一次 Work 内有效，跨新消息不能续接旧任务）。DSH 和联网能力本身正常，请省略 continue_task 参数直接发起新的独立委托。'
+    elif code=='dsh_already_running':
+        detail='同一委托任务仍在后台执行中，无需重复发起。'
+    elif code in ('dsh_invalid_continuation','invalid_dsh_task_continuation'):
+        detail='continue_task 参数无效（不能与当前调用 ID 相同，也不能与 image 参数同时使用）。DSH 本身正常，如需新查请省略 continue_task 重新发起委托。'
     else:detail='委托未能完整结束（'+code+'）。'
     return {'execution':'failed','receipt':{'status':'not_applicable'},'error':{'code':code,'retry':'never'},
             'text':detail+'已确认操作以原回执为准，未确认操作不能认定未执行，也不会自动重放。'}
