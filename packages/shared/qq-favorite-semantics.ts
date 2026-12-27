@@ -5,8 +5,6 @@ import path from 'node:path';
 import {z} from 'zod';
 import type {Sql} from '../database/index.js';
 import {decrypt} from './security.js';
-import {resolvePlatformModel} from './platform-model.js';
-import {BotConfigSchema} from '../contracts/index.js';
 import {modelHttp} from './model-http.js';
 import {observeModel} from './model-diagnostics.js';
 
@@ -77,7 +75,7 @@ export function createFavoriteCaptioner(db:Sql,key:Buffer,root:string,transport=
     if(Number(/MemAvailable:\s+(\d+)/.exec(mem)?.[1]||0)<576*1024||Number(/^full avg10=([\d.]+)/m.exec(psi)?.[1]||0)>5)throw new Error('favorite_annotation_pressure');
    }
    const [b]=await db.query('SELECT b.*,q.qq_uin,c.config,s.ciphertext FROM bots b JOIN qq_bindings q ON q.bot_id=b.id JOIN bot_config_revisions c ON c.bot_id=b.id AND c.revision=b.revision LEFT JOIN secrets s ON s.bot_id=b.id AND s.tenant_id=b.tenant_id WHERE b.id=$1 AND b.deleted_at IS NULL',[bot.id]);
-   if(!b||b.generation!==bot.generation||b.qq_uin!==bot.qq_uin||(!b.config.platformModel&&(!b.config.baseUrl||!b.config.model)))throw new Error('favorite_model_unavailable');
+   if(!b||b.generation!==bot.generation||b.qq_uin!==bot.qq_uin||!b.config.baseUrl||!b.config.model||b.config.model==='platform')throw new Error('favorite_model_unavailable');
    // Annotation is independent of chat/Journal execution. A busy-chat veto can
    // starve the very picture being requested. The owner bounds concurrency;
    // memory pressure, cancellation and identity checks still apply here.
@@ -86,8 +84,8 @@ export function createFavoriteCaptioner(db:Sql,key:Buffer,root:string,transport=
     const image=path.join(folder,'preview.jpg');await preview(file,image,signal);
     if((await stat(image)).size>131072)throw new Error('favorite_preview_too_large');
     const bytes=await readFile(image);signal.throwIfAborted();
-    const connection=b.config.platformModel?resolvePlatformModel(BotConfigSchema.parse(b.config),key,b):{config:b.config,apiKey:b.ciphertext?decrypt(key,`${b.tenant_id}:${b.id}`,b.ciphertext):''};
-    const {apiKey,config}=connection,model=config.favoriteModel||config.model;
+    const config=b.config,apiKey=b.ciphertext?decrypt(key,`${b.tenant_id}:${b.id}`,b.ciphertext):'';
+    const model=config.favoriteModel||config.model;
     if(!apiKey)throw new Error('favorite_model_unavailable');
     // Reasoning tokens share the completion cap on several providers. Keep a
     // bounded output allowance and retry only malformed/incomplete output, with

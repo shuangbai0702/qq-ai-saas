@@ -4,7 +4,6 @@ import type { AiRuntimeContext, BotConfig, ProtocolAdapter, ProtocolContext, Pro
 import { BotConfigSchema } from '../../../packages/contracts/index.js';
 import type { Sql } from '../../../packages/database/index.js';
 import { decrypt } from '../../../packages/shared/security.js';
-import { resolvePlatformModel } from '../../../packages/shared/platform-model.js';
 import { runtimeIpc } from '../../../packages/shared/runtime-ipc.js';
 
 interface MockProtocolPort extends ProtocolAdapter {
@@ -81,34 +80,24 @@ export function createExternalRuntimeControl(db: Sql, _root: string, key: Buffer
     );
     if (!revision) throw Object.assign(new Error('配置版本不存在'), { statusCode: 404 });
     const config = BotConfigSchema.parse(revision.config);
-    const model = config.platformModel
-      ? resolvePlatformModel(config, key, bot)
-      : {
-          config,
-          apiKey:
-            revision.ciphertext &&
-            revision.current_config.baseUrl === revision.config.baseUrl &&
-            (revision.current_config.behavior?.embeddingBaseUrl || '') === (revision.config.behavior?.embeddingBaseUrl || '')
-              ? decrypt(key, bot.tenant_id + ':' + bot.id, revision.ciphertext)
-              : '',
-        };
-    return { config: model.config, apiKey: model.config.model.trim() ? model.apiKey : '' };
+    const apiKey =
+      revision.ciphertext &&
+      revision.current_config.baseUrl === revision.config.baseUrl &&
+      (revision.current_config.behavior?.embeddingBaseUrl || '') === (revision.config.behavior?.embeddingBaseUrl || '')
+        ? decrypt(key, bot.tenant_id + ':' + bot.id, revision.ciphertext)
+        : '';
+    return { config: { ...config, platformModel: false }, apiKey: config.model.trim() && config.model !== 'platform' ? apiKey : '' };
   }
 
   async function logSecrets(bot: any) {
     const [instance] = await db.query('SELECT token FROM instances WHERE bot_id=$1', [bot.id]);
     const [row] = await db.query(
-      `SELECT r.config,s.ciphertext FROM bots b
-       JOIN bot_config_revisions r ON r.bot_id=b.id AND r.revision=b.revision
+      `SELECT s.ciphertext FROM bots b
        LEFT JOIN secrets s ON s.bot_id=b.id AND s.tenant_id=b.tenant_id
        WHERE b.id=$1 AND b.tenant_id=$2 AND b.deleted_at IS NULL`,
       [bot.id, bot.tenant_id],
     );
-    let apiKey = row?.ciphertext ? decrypt(key, bot.tenant_id + ':' + bot.id, row.ciphertext) : '';
-    if (row?.config) {
-      const config = BotConfigSchema.parse(row.config);
-      if (config.platformModel) apiKey = resolvePlatformModel(config, key, bot).apiKey;
-    }
+    const apiKey = row?.ciphertext ? decrypt(key, bot.tenant_id + ':' + bot.id, row.ciphertext) : '';
     return { apiKey, token: instance?.token || '' };
   }
 

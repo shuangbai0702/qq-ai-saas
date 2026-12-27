@@ -335,7 +335,7 @@ export class DshHost{
    if(!Array.isArray(selection.sources)||!selection.sources.length||selection.sources.length>32)throw Error('invalid_video_sources');
    const ctx=await this.agent.context(bot);await assertCurrent();
    const keyEnv='FISHBOT_DSH_KEY_'+randomUUID().replaceAll('-',''),token=randomUUID();process.env[keyEnv]=token;
-   const video={model:ctx.config.delegationModel||ctx.config.model,platform:ctx.config.platformModel===true};
+   const video={model:ctx.config.delegationModel||ctx.config.model,platform:false};
    this.modelRoutes.set(task,{baseUrl:ctx.config.baseUrl,apiKey:ctx.apiKey,token,signal,assertCurrent,video});
    try{
     const descriptions=[];

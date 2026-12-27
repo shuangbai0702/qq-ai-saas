@@ -1,7 +1,6 @@
 import {toolConfigValue,withoutToolConfig} from '../../../packages/shared/tool-config.js';
 import {registerCharacterCardLibrary} from './character-card-library.js';
 import {CharacterCardsSchema} from '../../../packages/contracts/character-cards.js';
-import {registerActivities} from './activities.js';
 import {isDeepStrictEqual} from 'node:util';
 import {edgeIngressHost,proxyClientIp} from './proxy-client.js';
 import {lockOwnedBot,revokeLoginSessions} from './bot-access.js';
@@ -26,20 +25,16 @@ import {registerQQFavorites} from './qq-favorites.js';
 import {createFavoriteCaptioner} from '../../../packages/shared/qq-favorite-semantics.js';
 import {registerInvitations} from './invitations.js';
 import {registerModelCatalog} from './model-catalog.js';
-import {creditBalance,grantReferral,referralInput,referralInvitationId,registerReferrals} from './referrals.js';
-import {loadPlatformModelSecret,registerPlatformModel} from './platform-model.js';
-import {createPlatformModels} from './platform-models-admin.js';
 import {modelCredentialDestination} from '../../../packages/shared/model-http.js';
-import {platformModelPath} from '../../../packages/shared/platform-model.js';
 import Fastify from 'fastify';import cookie from '@fastify/cookie';import rateLimit from '@fastify/rate-limit';import serveStatic from '@fastify/static';import {z} from 'zod';
 import {randomBytes,randomUUID} from 'node:crypto';import path from 'node:path';import os from 'node:os';import {mkdir,access,open,readFile,rm} from 'node:fs/promises';import QRCode from 'qrcode';
-import {openDatabase,configuredDatabaseUrl,hasEncryptedSecrets,platformCreditAvailableSql,type Sql} from '../../../packages/database/index.js';import {hashPassword,verifyPassword,digest,loadKey,encrypt,redact,safeSubprocessEnv} from '../../../packages/shared/security.js';import {defaultConfig,BotConfigSchema,ProtocolSchema,personas,terminalLogin,hasManagedQQLogin} from '../../../packages/contracts/index.js';import type {NodeAgent} from '../../node-agent/src/agent.js';
+import {openDatabase,configuredDatabaseUrl,hasEncryptedSecrets,type Sql} from '../../../packages/database/index.js';import {hashPassword,verifyPassword,digest,loadKey,encrypt,redact,safeSubprocessEnv} from '../../../packages/shared/security.js';import {defaultConfig,BotConfigSchema,ProtocolSchema,personas,terminalLogin,hasManagedQQLogin} from '../../../packages/contracts/index.js';import type {NodeAgent} from '../../node-agent/src/agent.js';
 import {createEmbeddedRuntimeControl,createExternalRuntimeControl} from './bot-runtime-reader.js';
 import {httpError,mockProtocolAllowed,requireAdmin} from './http-guards.js';
 declare module 'fastify'{interface FastifyRequest{user?:{id:string;email:string;name:string;is_admin:boolean;tenant_id:string}}}
 const modelKeyInput=z.string().trim().max(4096).regex(/^[^\s\x00-\x1f\x7f]*$/,'Key 不能包含空格或控制字符').optional();
 const provisionJournal=promisify(execFile);
-export async function createApp(options:{root?:string;databaseUrl?:string;agent?:boolean;externalAgent?:boolean;logger?:import('fastify').FastifyServerOptions['logger'];platformModelTransport?:Parameters<typeof registerPlatformModel>[4]}={}){
+export async function createApp(options:{root?:string;databaseUrl?:string;agent?:boolean;externalAgent?:boolean;logger?:import('fastify').FastifyServerOptions['logger']}={}){
  const root=path.resolve(options.root||process.env.DATA_ROOT||'.local');await mkdir(root,{recursive:true});
  const databaseUrl=options.databaseUrl??await configuredDatabaseUrl();const db=await openDatabase(root,databaseUrl);let key:Buffer;try{key=await loadKey(root,{createIfMissing:!(await hasEncryptedSecrets(db))})}catch(error){await db.close();throw error}
  const externalAgent=options.externalAgent??false;
@@ -67,7 +62,7 @@ export async function createApp(options:{root?:string;databaseUrl?:string;agent?
    if(!route?.startsWith('/v1/')&&!req.url.startsWith('/v1/'))return;
    const origin=req.headers.origin;const allowed=new Set([process.env.APP_ORIGIN||'http://127.0.0.1:5173',`http://127.0.0.1:${process.env.PORT||8787}`]);
    if(!['GET','HEAD','OPTIONS'].includes(req.method)){if((Number(req.headers['content-length'])>0||req.headers['transfer-encoding'])&&!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']||''))throw Object.assign(new Error('仅支持 JSON 请求体'),{statusCode:415});let source=origin;const referer=req.headers.referer;if(!source&&referer)try{source=new URL(referer).origin}catch{source='invalid'}if((source&&!allowed.has(source))||req.headers['sec-fetch-site']==='cross-site')throw Object.assign(new Error('请求来源无效'),{statusCode:403})}
-   if(['/v1/auth/register','/v1/auth/login','/v1/health',platformModelPath+'/chat/completions'].includes(route??''))return;
+   if(['/v1/auth/register','/v1/auth/login','/v1/health'].includes(route??''))return;
    const token=req.cookies.fish_session;if(!token)throw Object.assign(new Error('请先登录'),{statusCode:401});
    const [user]=await db.query('SELECT u.id,u.email,u.name,u.is_admin,m.tenant_id FROM sessions s JOIN users u ON u.id=s.user_id JOIN memberships m ON m.user_id=u.id WHERE s.id=$1 AND s.expires_at>now()',[digest(token)]);if(!user)throw Object.assign(new Error('登录已失效'),{statusCode:401});req.user=user;
  };
@@ -93,36 +88,25 @@ export async function createApp(options:{root?:string;databaseUrl?:string;agent?
   if(!operation)return;const keys=[`${operation}:user:${req.user.id}`,`${operation}:tenant:${req.user.tenant_id}`];let id=route==='/v1/model-catalog'?(req.body as any)?.botId:(req.params as any)?.id;if(route.startsWith('/v1/login-sessions/:id')){if(!z.uuid().safeParse(id).success)fail('登录会话不存在',404);const [login]=await db.query('SELECT bot_id FROM login_sessions WHERE id=$1',[id]);if(!login)fail('登录会话不存在',404);id=login.bot_id}if((route.startsWith('/v1/bots/:id')||route.startsWith('/v1/login-sessions/:id')||route==='/v1/model-catalog')&&id){await owned(req,id);keys.push(`${operation}:bot:${id}`)}const release=budget.acquire(keys,max,concurrency);requestReleases.set(req,release);
  });
  async function session(reply:any,userId:string){const token=randomBytes(32).toString('base64url');await db.query('INSERT INTO sessions(id,user_id,expires_at) VALUES($1,$2,$3)',[digest(token),userId,new Date(Date.now()+7*86400000)]);reply.setCookie('fish_session',token,{path:'/',httpOnly:true,sameSite:'lax',secure:process.env.COOKIE_SECURE==='true',maxAge:7*86400});}
- let platformSecret:Awaited<ReturnType<typeof loadPlatformModelSecret>>='';
- try{platformSecret=await loadPlatformModelSecret(root,key)}catch{
-  app.log.error('platform-model credential unreadable; platform model and referral rewards disabled');
- }
- const platformModels=await createPlatformModels(db,key,platformSecret,options.platformModelTransport);
- platformModels.register(app);
- registerPlatformModel(app,db,key,platformModels,options.platformModelTransport);
- registerReferrals(app,db,platformModels.available,key);
- registerActivities(app,db,platformModels.available);
- async function requirePlatformCredit(config:z.infer<typeof BotConfigSchema>,tenantId:string,tx:Sql,alreadyPlatform=false){
-  if(config.platformModel&&(!await platformModels.available(tx)||(!alreadyPlatform&&!(await creditBalance(tx,tenantId)).available)))fail('当前工作区暂无平台模型额度，请前往活动专区领取或查看邀请奖励',403);
+ function rejectPlatformModel(config:z.infer<typeof BotConfigSchema>){
+  if(config.platformModel)fail('平台已停止提供平台模型服务，请配置自备模型接口和 Key',400);
  }
  // Frequent successful probes must not evict useful operational history.
  app.get('/v1/health',{logLevel:'warn',onResponse:async(req,reply)=>{
   if(reply.statusCode>=400||reply.elapsedTime>=2000)req.log.warn({route:'/v1/health',statusCode:reply.statusCode,responseTime:reply.elapsedTime},'Health probe degraded');
  }},async()=>{await db.query('SELECT 1');return{ok:true,publicOrigin:process.env.APP_ORIGIN||''}});
  app.post('/v1/auth/register',{config:{rateLimit:{max:10,timeWindow:'1 minute'}}},async(req,reply)=>{
-   const value=z.object({email:z.email().max(254),password:z.string().min(8).max(128),name:z.string().min(1).max(60),inviteCode:z.string({error:'请输入激活码'}).trim().min(1,'请输入激活码').max(100),referralCode:referralInput}).parse(req.body);const id=randomUUID(),tenant=randomUUID();const hash=await hashPassword(value.password);if(value.referralCode&&!await platformModels.available())fail('邀请活动暂不可用',503);
-   const lookup=value.referralCode?'id':'code_hash';
-   const activation=value.referralCode?referralInvitationId(key,value.referralCode,value.inviteCode):digest(value.inviteCode);
+   const value=z.object({email:z.email().max(254),password:z.string().min(8).max(128),name:z.string().min(1).max(60),inviteCode:z.string({error:'请输入激活码'}).trim().min(1,'请输入激活码').max(100)}).parse(req.body);const id=randomUUID(),tenant=randomUUID();const hash=await hashPassword(value.password);
+   const activation=digest(value.inviteCode);
    try{
     await db.transaction(async tx=>{
      const [invite]=await tx.query(`UPDATE invitations SET used_count=used_count+1
-      WHERE ${lookup}=$1 AND revoked_at IS NULL AND used_count<max_uses RETURNING id,bot_limit`,[activation]);
+      WHERE code_hash=$1 AND revoked_at IS NULL AND used_count<max_uses RETURNING id,bot_limit`,[activation]);
      if(!invite)fail('激活码无效、已撤销或已用完');
      await tx.query('INSERT INTO users(id,email,password_hash,name,is_admin) VALUES($1,$2,$3,$4,$5)',[id,value.email.toLowerCase(),hash,value.name,false]);
      await tx.query('INSERT INTO tenants(id,name,bot_limit) VALUES($1,$2,$3)',[tenant,`${value.name}的工作区`,invite.bot_limit]);
      await tx.query('INSERT INTO memberships(user_id,tenant_id) VALUES($1,$2)',[id,tenant]);
      await tx.query('INSERT INTO invitation_redemptions(invitation_id,user_id) VALUES($1,$2)',[invite.id,id]);
-     if(value.referralCode)await grantReferral(tx,value.referralCode,id,tenant);
     });
    }catch(e:any){if(e.code==='23505')fail('此邮箱已注册',409);throw e}
    await session(reply,id);return{user:{id,name:value.name,email:value.email}};
@@ -133,12 +117,12 @@ export async function createApp(options:{root?:string;databaseUrl?:string;agent?
  registerInvitations(app,db);
  registerCharacterCardLibrary(app,db);
  registerModelCatalog(app,runtime,owned);
- app.get('/v1/bots',async req=>({items:await db.query(`SELECT b.*,q.qq_uin,r.config->>'personaId' AS persona_id,CASE WHEN r.config->>'platformModel'='true' THEN 'platform' ELSE r.config->>'model' END AS model_id,(CASE WHEN r.config->>'platformModel'='true' THEN ((${platformCreditAvailableSql('b.tenant_id')}) OR (EXISTS(SELECT 1 FROM secrets s WHERE s.bot_id=b.id AND s.tenant_id=b.tenant_id) AND coalesce(r.config->>'baseUrl','')<>'' AND coalesce(r.config->>'model','')<>'' AND r.config->>'model'<>'platform')) ELSE EXISTS(SELECT 1 FROM secrets s WHERE s.bot_id=b.id AND s.tenant_id=b.tenant_id) END) IS TRUE AS has_key FROM bots b LEFT JOIN qq_bindings q ON q.bot_id=b.id LEFT JOIN bot_config_revisions r ON r.bot_id=b.id AND r.revision=b.revision WHERE b.tenant_id=$1 AND b.deleted_at IS NULL ORDER BY b.created_at DESC`,[req.user!.tenant_id]),quota:await getBotQuota(db,req.user!.tenant_id)}));
- app.post('/v1/bots',{config:{rateLimit:{max:10,timeWindow:'1 minute'}}},async(req,reply)=>{const v=z.object({name:z.string().trim().min(1).max(80),protocol:ProtocolSchema.default('napcat'),runtimeMode:z.enum(['dedicated','shared']).default('shared'),expectedUin:z.string().regex(/^\d{5,20}$|^$/).default(''),config:BotConfigSchema.default(defaultConfig),apiKey:modelKeyInput}).parse(req.body);if(v.protocol==='mock'&&!mockProtocolAllowed())fail('生产环境已禁用模拟协议',400);const id=randomUUID();
+ app.get('/v1/bots',async req=>({items:await db.query(`SELECT b.*,q.qq_uin,r.config->>'personaId' AS persona_id,CASE WHEN r.config->>'model'='platform' THEN '' ELSE coalesce(r.config->>'model','') END AS model_id,EXISTS(SELECT 1 FROM secrets s WHERE s.bot_id=b.id AND s.tenant_id=b.tenant_id) AS has_key FROM bots b LEFT JOIN qq_bindings q ON q.bot_id=b.id LEFT JOIN bot_config_revisions r ON r.bot_id=b.id AND r.revision=b.revision WHERE b.tenant_id=$1 AND b.deleted_at IS NULL ORDER BY b.created_at DESC`,[req.user!.tenant_id]),quota:await getBotQuota(db,req.user!.tenant_id)}));
+ app.post('/v1/bots',{config:{rateLimit:{max:10,timeWindow:'1 minute'}}},async(req,reply)=>{const v=z.object({name:z.string().trim().min(1).max(80),protocol:ProtocolSchema.default('napcat'),runtimeMode:z.enum(['dedicated','shared']).default('shared'),expectedUin:z.string().regex(/^\d{5,20}$|^$/).default(''),config:BotConfigSchema.default(defaultConfig),apiKey:modelKeyInput}).parse(req.body);if(v.protocol==='mock'&&!mockProtocolAllowed())fail('生产环境已禁用模拟协议',400);rejectPlatformModel(v.config);const id=randomUUID();
    v.config.behavior.groupParticipationGroups=v.config.behavior.groupParticipationGroups.filter(group=>v.config.groups.includes(group));
    if(!v.config.groups.length)v.config.behavior.groupParticipationEnabled=false;
    v.config.baseUrl=await validateModelSelection(v.config,v.apiKey||'',(req.body as any)?.config?.baseUrl??v.config.baseUrl);
-   await db.transaction(async tx=>{await requirePlatformCredit(v.config,req.user!.tenant_id,tx);const quota=await getBotQuota(tx,req.user!.tenant_id,true);if(!quota.canCreate)fail('机器人名额已用完（'+quota.used+'/'+quota.limit+'）。请先删除现有机器人，删除完成后再创建；停止运行不会释放名额。',409);
+   await db.transaction(async tx=>{const quota=await getBotQuota(tx,req.user!.tenant_id,true);if(!quota.canCreate)fail('机器人名额已用完（'+quota.used+'/'+quota.limit+'）。请先删除现有机器人，删除完成后再创建；停止运行不会释放名额。',409);
    await tx.query('INSERT INTO bots(id,tenant_id,name,protocol,expected_uin,runtime_mode) VALUES($1,$2,$3,$4,$5,$6)',[id,req.user!.tenant_id,v.name,v.protocol,v.expectedUin,v.runtimeMode]);await tx.query('INSERT INTO bot_config_revisions(bot_id,revision,config) VALUES($1,1,$2)',[id,JSON.stringify(v.config)]);
    if(v.config.proactive)await new AutonomyRepository(db).enableProactive(req.user!.tenant_id,id,tx);
    await tx.query('LOCK TABLE instances IN SHARE ROW EXCLUSIVE MODE');
@@ -152,11 +136,11 @@ export async function createApp(options:{root?:string;databaseUrl?:string;agent?
    catch(error){await db.transaction(async tx=>{await tx.query('DELETE FROM autonomy_settings WHERE bot_id=$1',[id]);await tx.query('DELETE FROM secrets WHERE bot_id=$1',[id]);await tx.query('DELETE FROM instances WHERE bot_id=$1',[id]);await tx.query('DELETE FROM bot_config_revisions WHERE bot_id=$1',[id]);await tx.query('DELETE FROM bots WHERE id=$1',[id])}).catch(()=>{});await rm(path.join(root,'bots',id),{recursive:true,force:true}).catch(()=>{});throw error}
    await audit(req,'bot.created',id);reply.code(201);return{id};
  });
- app.get<{Params:{id:string}}>('/v1/bots/:id',async req=>{const bot=await owned(req,req.params.id);const [revision]=await db.query('SELECT config FROM bot_config_revisions WHERE bot_id=$1 AND revision=$2',[bot.id,bot.revision]);const secret=(await db.query('SELECT id FROM secrets WHERE bot_id=$1 AND tenant_id=$2',[bot.id,req.user!.tenant_id])).length>0;const personalReady=secret&&Boolean(revision.config?.baseUrl?.trim()&&revision.config?.model?.trim()&&revision.config?.model!=='platform');const hasKey=revision.config.platformModel?((await platformModels.available()&&(await creditBalance(db,req.user!.tenant_id)).available>0)||personalReady):secret;return{bot,config:revision.config,hasKey,hasPersonalKey:secret,capabilities:runtime.protocolCapabilities(bot.protocol),commands:await db.query('SELECT id,kind,status,error,created_at,idempotency_key FROM commands WHERE bot_id=$1 ORDER BY created_at DESC LIMIT 10',[bot.id])}});
+ app.get<{Params:{id:string}}>('/v1/bots/:id',async req=>{const bot=await owned(req,req.params.id);const [revision]=await db.query('SELECT config FROM bot_config_revisions WHERE bot_id=$1 AND revision=$2',[bot.id,bot.revision]);const secret=(await db.query('SELECT id FROM secrets WHERE bot_id=$1 AND tenant_id=$2',[bot.id,req.user!.tenant_id])).length>0;return{bot,config:{...revision.config,platformModel:false},hasKey:secret,hasPersonalKey:secret,capabilities:runtime.protocolCapabilities(bot.protocol),commands:await db.query('SELECT id,kind,status,error,created_at,idempotency_key FROM commands WHERE bot_id=$1 ORDER BY created_at DESC LIMIT 10',[bot.id])}});
  async function saveConfig(req:any,cardsOnly=false){
   let body=req.body;
-  if(cardsOnly){const value=z.object({expectedRevision:z.number().int(),characterCards:CharacterCardsSchema}).strict().parse(body);const bot=await owned(req,req.params.id);const [row]=await db.query('SELECT config FROM bot_config_revisions WHERE bot_id=$1 AND revision=$2',[bot.id,bot.revision]);body={expectedRevision:value.expectedRevision,name:bot.name,expectedUin:bot.expected_uin||'',config:{...row.config,characterCards:value.characterCards}};}
-  const v=z.object({expectedRevision:z.number().int(),config:BotConfigSchema,name:z.string().trim().min(1).max(80),expectedUin:z.string().regex(/^\d{5,20}$|^$/).default(''),apiKey:modelKeyInput,clearKey:z.boolean().optional()}).parse(body);let revision=0,personaOnly=false,toolsOnly=false,cardsChanged=false,cardsOnlyChange=false,unchanged=false;
+  if(cardsOnly){const value=z.object({expectedRevision:z.number().int(),characterCards:CharacterCardsSchema}).strict().parse(body);const bot=await owned(req,req.params.id);const [row]=await db.query('SELECT config FROM bot_config_revisions WHERE bot_id=$1 AND revision=$2',[bot.id,bot.revision]);body={expectedRevision:value.expectedRevision,name:bot.name,expectedUin:bot.expected_uin||'',config:{...row.config,platformModel:false,characterCards:value.characterCards}};}
+  const v=z.object({expectedRevision:z.number().int(),config:BotConfigSchema,name:z.string().trim().min(1).max(80),expectedUin:z.string().regex(/^\d{5,20}$|^$/).default(''),apiKey:modelKeyInput,clearKey:z.boolean().optional()}).parse(body);if(!cardsOnly)rejectPlatformModel(v.config);let revision=0,personaOnly=false,toolsOnly=false,cardsChanged=false,cardsOnlyChange=false,unchanged=false;
    const existingBot=await owned(req,req.params.id);
    if(!cardsOnly){const allowedGroups=new Set(v.config.groups);
    v.config.behavior.groupParticipationGroups=v.config.behavior.groupParticipationGroups.filter(group=>allowedGroups.has(group));
@@ -164,7 +148,7 @@ export async function createApp(options:{root?:string;databaseUrl?:string;agent?
    if(!cardsOnly){
     if(existingBot.revision!==v.expectedRevision)fail('配置已被其他操作修改，请刷新后重试',409);
     const [saved]=await db.query('SELECT config FROM bot_config_revisions WHERE bot_id=$1 AND revision=$2',[existingBot.id,existingBot.revision]);
-    if(!v.config.platformModel&&(v.apiKey||modelSelectionChanged(saved.config,v.config))){
+    if(v.apiKey||modelSelectionChanged(saved.config,v.config)){
      let credential=v.clearKey?'':v.apiKey||'';
      if(!credential&&!v.clearKey){const connection=await runtime.personalModelConnection(existingBot);if(connection.apiKey&&modelCredentialDestination(connection.baseUrl)!==modelCredentialDestination(v.config.baseUrl))fail('模型服务地址已更改，请输入对应的 API Key');credential=connection.apiKey;}
      v.config.baseUrl=await validateModelSelection(v.config,credential,(req.body as any).config.baseUrl);
@@ -188,7 +172,6 @@ export async function createApp(options:{root?:string;databaseUrl?:string;agent?
      cardsChanged=!isDeepStrictEqual(prior.config.characterCards,v.config.characterCards);
      const withoutCards=(config:any)=>Object.fromEntries(Object.entries(config).filter(([key])=>key!=='characterCards'));
      cardsOnlyChange=cardsChanged&&!v.apiKey&&!v.clearKey&&isDeepStrictEqual(withoutCards(prior.config),withoutCards(v.config));
-     if(!cardsOnlyChange)await requirePlatformCredit(v.config,req.user!.tenant_id,tx,Boolean(prior?.config?.platformModel));
      const withoutPersona=(config:any)=>Object.fromEntries(Object.entries(config).filter(([key])=>key!=='systemPrompt'));
      personaOnly=prior?.config?.systemPrompt!==v.config.systemPrompt&&!v.apiKey&&!v.clearKey&&isDeepStrictEqual(withoutPersona(prior.config),withoutPersona(v.config));
      toolsOnly=!!prior&&!v.apiKey&&!v.clearKey&&v.expectedUin===(bot.expected_uin||'')&&!isDeepStrictEqual(toolConfigValue(prior.config),toolConfigValue(v.config))&&isDeepStrictEqual(withoutToolConfig(prior.config),withoutToolConfig(v.config));
@@ -217,7 +200,7 @@ export async function createApp(options:{root?:string;databaseUrl?:string;agent?
   });await audit(req,'qq.account.changed',req.params.id);return result;
  });
  app.put<{Params:{id:string}}>('/v1/bots/:id/runtime',async req=>{const v=z.object({mode:z.enum(['dedicated','shared']),expectedRevision:z.number().int()}).parse(req.body);await db.transaction(async tx=>{const bot=await lockOwnedBot(tx,owned,req,req.params.id);if(bot.desired_state!=='stopped'||bot.health?.ai?.alive)fail('请先停止机器人，再切换运行模式',409);if(bot.revision!==v.expectedRevision)fail('配置版本冲突',409);if(bot.runtime_mode!==v.mode){await tx.query('DELETE FROM group_members WHERE bot_id=$1',[bot.id]);await tx.query('UPDATE bots SET group_id=NULL WHERE id=$1',[bot.id]);await tx.query('UPDATE bots SET runtime_mode=$2,generation=generation+1 WHERE id=$1',[bot.id,v.mode]);}});return{mode:v.mode}});
- app.post<{Params:{id:string}}>('/v1/bots/:id/model-probe',{config:{rateLimit:{max:2,timeWindow:'1 minute'}}},async req=>{const value=z.object({extended:z.boolean().default(false)}).parse(req.body??{});const bot=await owned(req,req.params.id);const ctx=await runtime.modelProbeContext(bot);if(!ctx.apiKey)fail('请先保存模型Key');if(ctx.config.platformModel)return{platform:true,configured:await platformModels.available(),...await creditBalance(db,bot.tenant_id)};return probeModel(ctx.config.baseUrl,ctx.config.model,ctx.apiKey,value.extended,{root,botId:bot.id,tenantId:bot.tenant_id,generation:bot.generation,revision:bot.revision})});
+ app.post<{Params:{id:string}}>('/v1/bots/:id/model-probe',{config:{rateLimit:{max:2,timeWindow:'1 minute'}}},async req=>{const value=z.object({extended:z.boolean().default(false)}).parse(req.body??{});const bot=await owned(req,req.params.id);const ctx=await runtime.modelProbeContext(bot);if(!ctx.apiKey)fail('请先保存模型Key');return probeModel(ctx.config.baseUrl,ctx.config.model,ctx.apiKey,value.extended,{root,botId:bot.id,tenantId:bot.tenant_id,generation:bot.generation,revision:bot.revision})});
  app.post<{Params:{id:string}}>('/v1/bots/:id/actions',async req=>{const v=z.object({action:z.enum(['start','stop','restart']),idempotencyKey:z.string().min(1).max(150)}).parse(req.body);return db.transaction(async tx=>{const bot=await owned(req,req.params.id,tx);await tx.query('SELECT id FROM bots WHERE id=$1 FOR UPDATE',[bot.id]);const [old]=await tx.query('SELECT id,status FROM commands WHERE bot_id=$1 AND idempotency_key=$2',[bot.id,v.idempotencyKey]);if(old)return old;
     const [fresh]=await tx.query('SELECT * FROM bots WHERE id=$1',[bot.id]);if(fresh.deleted_at||fresh.desired_state==='deleting')fail('机器人正在删除',409);
     if((await tx.query("SELECT id FROM commands WHERE bot_id=$1 AND kind='switch-protocol' AND status IN ('pending','processing')",[bot.id])).length)fail('QQ协议切换尚未完成，请等待完成后再操作',409);

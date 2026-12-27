@@ -15,9 +15,6 @@ test('no model is preselected, and actual catalogue membership governs all selec
  const transport=async()=>{gets++;return Response.json({data:[{id:'real-model'},{id:'real-aux'}]})};
  assert.equal(await validateModelSelection(defaultConfig,'',undefined,transport),'https://api.deepseek.com/v1');
  assert.equal(gets,0,'unconfigured draft makes no model request');
- assert.equal(await validateModelSelection({...defaultConfig,platformModel:true,model:'saved-personal-model'},'',undefined,transport),defaultConfig.baseUrl);
- assert.equal(gets,0,'platform selection does not validate dormant personal fields');
- assert.equal(modelSelectionChanged({...defaultConfig,platformModel:true},defaultConfig),true);
  await assert.rejects(()=>validateModelSelection({...defaultConfig,model:'deepseek-chat'},'key',undefined,transport),/不在.*列表/);
  await assert.rejects(()=>validateModelSelection({...defaultConfig,model:'real-model'},'',undefined,transport),/API Key/);
  await assert.rejects(()=>validateModelSelection({...defaultConfig,auxiliaryModel:'real-aux'},'key',undefined,transport),/主模型/);

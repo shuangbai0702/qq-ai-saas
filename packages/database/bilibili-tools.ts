@@ -1,4 +1,4 @@
-import {PLATFORM_CREDIT_AVAILABLE_SQL,type Sql} from './index.js';
+import type {Sql} from './index.js';
 import {runtimeClient,type RuntimeCall} from '../shared/runtime-client.js';
 import {runtimeStatus} from '../shared/runtime-status.js';
 import {digest} from '../shared/security.js';
@@ -73,7 +73,7 @@ export class BilibiliTools {
   }
   await this.validate(record,s);
   if(call.operation==='analyze'){
-   const [model]=await this.db.query(`SELECT r.config,CASE WHEN r.config->>'platformModel'='true' THEN ((${PLATFORM_CREDIT_AVAILABLE_SQL}) OR (s.ciphertext IS NOT NULL AND coalesce(r.config->>'baseUrl','')<>'' AND coalesce(r.config->>'model','')<>'' AND r.config->>'model'<>'platform')) ELSE s.ciphertext IS NOT NULL END AS has_key FROM bot_config_revisions r LEFT JOIN secrets s ON s.bot_id=r.bot_id AND s.tenant_id=$3 WHERE r.bot_id=$1 AND r.revision=$2`,[bot.id,bot.revision,bot.tenant_id]);
+   const [model]=await this.db.query(`SELECT r.config,(s.ciphertext IS NOT NULL) AS has_key FROM bot_config_revisions r LEFT JOIN secrets s ON s.bot_id=r.bot_id AND s.tenant_id=$3 WHERE r.bot_id=$1 AND r.revision=$2`,[bot.id,bot.revision,bot.tenant_id]);
    if(!bilibiliModelConfigured(s,model?.config,model?.has_key)&&!await this.rpc(bot,'get',{workId:call.workId,stepId:call.stepId}))throw Object.assign(toolConflict(bilibiliModelRequired),{code:'model_not_configured'});
   }
   return this.rpc(bot,'admit',{record});

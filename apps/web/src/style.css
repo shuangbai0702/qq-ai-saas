@@ -1892,15 +1892,6 @@ main {
 
 .model-setup-help{color:var(--accent,#ee6246);font-size:.9rem;line-height:1.7;margin:.75rem 0 1.25rem;}
 
-/* Activity uses the existing translucent console surfaces and button effects. */
 body.paper-app.paper-spectrum .app-header .header-inner{max-width:none;padding-inline:clamp(16px,3vw,48px)}
 .app-header .brand{margin-right:auto;flex-shrink:0}
-.activity-summary{display:flex;flex-wrap:wrap;gap:24px;margin:24px 0;padding:24px 0;border-block:1px solid #638b8d33}
-.activity-summary>div{flex:1;min-width:200px;display:grid;gap:8px}
-.activity-summary strong{font-size:clamp(24px,4vw,38px);color:var(--text,#24434c)}
-.activity-summary strong small{font-size:14px;font-weight:400}
-.activity-page>p,.activity-dialog>p{line-height:1.85}
-@media(max-width:700px){.app-header .header-inner{padding-inline:12px}.activity-page .button-row>*{max-width:100%}.activity-summary{gap:16px;padding:16px 0}.activity-summary>div{min-width:150px}}
-
-.platform-disclaimer{padding:12px 14px;border-left:2px solid #8baca9;color:#5b686b;background:#e5eeec40;font-size:12px;line-height:1.85}
-body.paper-app.paper-spectrum dialog.edit-dialog.activity-dialog:not(details){background:linear-gradient(120deg,#eef4f2fc,#f5f1f3fc)!important}
+@media(max-width:700px){.app-header .header-inner{padding-inline:12px}}

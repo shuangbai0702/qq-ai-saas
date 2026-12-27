@@ -70,13 +70,12 @@ export async function resolveModelBaseUrl(raw:string,key:string,signal?:AbortSig
  return result.ok&&'baseUrl' in result?result.baseUrl!:canonical;
 }
 
-const selectionFields=['platformModel','baseUrl','model','auxiliaryModel','delegationModel','summaryModel','favoriteModel'] as const;
+const selectionFields=['baseUrl','model','auxiliaryModel','delegationModel','summaryModel','favoriteModel'] as const;
 export function modelSelectionChanged(previous:BotConfig,next:BotConfig){return selectionFields.some(field=>previous[field]!==next[field])}
 
 /** Validate changed selections against this credential's actual models GET.
  * Unchanged saves stay local; no catalogue cache or inference probe is created. */
 export async function validateModelSelection(config:BotConfig,key:string,raw=config.baseUrl,transport=modelHttp){
- if(config.platformModel)return config.baseUrl; // Platform connection is resolved by its owner, not these personal fields.
  const models=[config.model,config.auxiliaryModel,config.delegationModel,config.summaryModel,config.favoriteModel].filter((id):id is string=>!!id);
  if(!models.length)return config.baseUrl; // An unconfigured QQ-only bot is valid.
  const fail=(message:string):never=>{throw Object.assign(new Error(message),{statusCode:400})};

@@ -178,14 +178,14 @@ test('Control API in externalAgent mode owns zero NodeAgent instances', async t 
   assert.equal(detail.statusCode, 200, detail.body);
   assert.ok(detail.json().capabilities.includes('onebot-reverse-ws'));
 
-  // Verify externalAgent logSecrets resolves platform model key for log redaction
+  // Verify externalAgent logSecrets resolves personal secret key for log redaction
   const { createExternalRuntimeControl } = await import('../apps/control-api/src/bot-runtime-reader.js');
-  const { loadKey } = await import('../packages/shared/security.js');
+  const { loadKey, encrypt } = await import('../packages/shared/security.js');
   const key = await loadKey(root, { createIfMissing: false });
-  await db.query('UPDATE bot_config_revisions SET config=$2 WHERE bot_id=$1 AND revision=1', [botId, JSON.stringify({ ...defaultConfig, platformModel: true })]);
   const [botRow] = await db.query('SELECT * FROM bots WHERE id=$1', [botId]);
+  await db.query('INSERT INTO secrets(id,tenant_id,bot_id,ciphertext) VALUES($1,$2,$3,$4)', ['00000000-0000-4000-8000-000000000077', botRow.tenant_id, botId, encrypt(key, `${botRow.tenant_id}:${botId}`, 'sk-personal-test')]);
   const secrets = await createExternalRuntimeControl(db, root, key).logSecrets(botRow);
-  assert.match(secrets.apiKey, /^fish-platform\./, 'externalAgent logSecrets must resolve platform model key for redaction');
+  assert.equal(secrets.apiKey, 'sk-personal-test', 'externalAgent logSecrets must resolve personal key for redaction');
 });
 
 test('ProtocolContext isolates QQ protocol adapters from LLM apiKey and BotConfig', async t => {
@@ -321,8 +321,8 @@ test('Bilibili configure blocks two-step model baseUrl exfiltration across provi
   assert.equal(cleared.statusCode, 200, cleared.body);
 });
 
-test('Platform model has_key/hasKey reflects real available credits and personal fallback across API endpoints', async t => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'fishbot-avail-'));
+test('Platform model service, activities, and referrals endpoints are retired and platformModel configs are rejected', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'fishbot-retired-pm-'));
   const { app, db } = await createApp({ root, agent: false });
   t.after(() => app.close());
 
@@ -332,39 +332,24 @@ test('Platform model has_key/hasKey reflects real available credits and personal
     payload: { inviteCode: await issueTestInvite(db), email: 'avail@example.com', password: 'test-password-123', name: 'avail' },
   });
   const cookie = reg.cookies[0].value;
-  const [{ tenant_id: tenantId }] = await db.query('SELECT tenant_id FROM memberships WHERE user_id=$1', [reg.json().user.id]);
 
-  // Enable a platform provider and grant expiring campaign credit
-  await db.query("INSERT INTO platform_model_providers(id,name,base_url,model,secret,priority,enabled) VALUES('p-test','P','https://x.invalid/v1','m','cipher',1,true)");
-  await db.query("INSERT INTO platform_model_credits(tenant_id,granted,campaign_granted,campaign_expires_at) VALUES($1,5000,5000,now()+interval '1 hour')", [tenantId]);
-
-  const created = await app.inject({
-    method: 'POST',
-    url: '/v1/bots',
-    cookies: { fish_session: cookie },
-    payload: { name: 'PlatformBot', protocol: 'mock', config: { ...defaultConfig, platformModel: true, model: '' } },
-  });
-  assert.equal(created.statusCode, 201, created.body);
-  const botId = created.json().id;
-
-  let list = (await app.inject({ method: 'GET', url: '/v1/bots', cookies: { fish_session: cookie } })).json();
-  let detail = (await app.inject({ method: 'GET', url: `/v1/bots/${botId}`, cookies: { fish_session: cookie } })).json();
-  assert.equal(list.items[0].has_key, true);
-  assert.equal(detail.hasKey, true);
-
-  // Expire campaign credit -> both list and detail must report false when no personal fallback exists
-  await db.query("UPDATE platform_model_credits SET campaign_expires_at=now()-interval '1 hour' WHERE tenant_id=$1", [tenantId]);
-  list = (await app.inject({ method: 'GET', url: '/v1/bots', cookies: { fish_session: cookie } })).json();
-  detail = (await app.inject({ method: 'GET', url: `/v1/bots/${botId}`, cookies: { fish_session: cookie } })).json();
-  assert.equal(list.items[0].has_key, false);
-  assert.equal(detail.hasKey, false);
-
-  // Creating a new platformModel bot with expired (0 available) credits must be rejected with 403
   const blocked = await app.inject({
     method: 'POST',
     url: '/v1/bots',
     cookies: { fish_session: cookie },
     payload: { name: 'BlockedPlatformBot', protocol: 'mock', config: { ...defaultConfig, platformModel: true } },
   });
-  assert.equal(blocked.statusCode, 403, 'Creating a new platformModel bot when available credits=0 must be rejected');
+  assert.equal(blocked.statusCode, 400, 'Creating a platformModel bot must be rejected with 400');
+
+  for (const [method, url] of [
+    ['POST', '/v1/platform-model/chat/completions'],
+    ['GET', '/v1/platform-model/balance'],
+    ['GET', '/v1/activities'],
+    ['POST', '/v1/activities/claim'],
+    ['GET', '/v1/referrals'],
+    ['GET', '/v1/admin/platform-models'],
+  ] as const) {
+    const res = await app.inject({ method, url, cookies: { fish_session: cookie } });
+    assert.equal(res.statusCode, 404, `${method} ${url} must be retired (404)`);
+  }
 });
