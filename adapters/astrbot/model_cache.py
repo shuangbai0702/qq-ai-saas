@@ -112,7 +112,7 @@ def _record_diagnostic(lease, record):
              # boundary; without these entries the fields were silently dropped
              # and "observed" coverage was overstated (E package audit).
              'layoutVersion','journalScopeKind','committedPrefixMessages','committedPrefixSha','permitKind','candidateAppendChars',
-             'logicalWorkId','activationId','userPrefixChars','userChars','referenceChars','referenceSha','userPrefixKnown','mediaStatus','imageId','endpointSha','timeoutPhase','readTimeoutSeconds','poolTimeoutSeconds','writeTimeoutSeconds','connectTimeoutSeconds')
+             'logicalWorkId','activationId','userPrefixChars','userChars','referenceChars','referenceSha','userPrefixKnown','mediaStatus','imageId','endpointSha','timeoutPhase','readTimeoutSeconds','poolTimeoutSeconds','writeTimeoutSeconds','connectTimeoutSeconds','streamWireChunks','streamWireBytes','wireDeltaEvents')
     row={key:value for key,value in record.items() if key in allowed and (value is None or type(value) in (str,int,float,bool))}
     # A long diagnostic must not erase the request's identity and outcome.
     # These fields contain only program metadata; never serialize exceptions.
@@ -596,7 +596,7 @@ def observe_stream_chunk(response):
     if not read and value['phase'] not in ('small_summary','big_merge'):return
     value.setdefault('streamContentChars',0)
     advanced=False
-    for field,key in (('completion_text','streamContentChars'),('reasoning_content','streamReasoningChars')):
+    for field,key in (('completion_text','streamContentChars'),('reasoning_content','streamReasoningChars'),('reasoning','streamReasoningChars'),('thinking','streamReasoningChars')):
         text=getattr(response,field,None)
         if isinstance(text,str):
             value[key]=value.get(key,0)+len(text)
@@ -606,6 +606,34 @@ def observe_stream_chunk(response):
         return
     owner=_auxiliary.get()
     if advanced and owner and owner.get('streamProgress') and owner['attempts'] and owner['attempts'][-1] is value:
+        owner['streamProgress']()
+
+
+def observe_summary_sse_line(wire,line):
+    """Refresh summary idle timer on non-empty SSE delta tokens (including non-standard reasoning keys).
+
+    Never fires on empty deltas, role-only frames, or keep-alive comments so a
+    genuinely stalled upstream still trips DIALOGUE_IDLE_SECONDS cleanly.
+    """
+    if not wire or wire.get('ended'):return
+    value=wire['attempt']
+    if value.get('ended') or value.get('phase') not in ('small_summary','big_merge'):return
+    stripped=line.strip()
+    if not stripped.startswith('data:'):return
+    payload=stripped[5:].strip()
+    if not payload or payload=='[DONE]':return
+    try:
+        parsed=json.loads(payload)
+    except (ValueError,TypeError):return
+    choices=parsed.get('choices') if isinstance(parsed,dict) else None
+    if not isinstance(choices,list) or not choices or not isinstance(choices[0],dict):return
+    delta=choices[0].get('delta')
+    if not isinstance(delta,dict):return
+    advanced=any(isinstance(delta.get(k),str) and bool(delta.get(k)) for k in ('content','reasoning_content','reasoning','thinking','reasoning_text','text'))
+    if not advanced:return
+    value['wireDeltaEvents']=value.get('wireDeltaEvents',0)+1
+    owner=_auxiliary.get()
+    if owner and owner.get('streamProgress') and owner['attempts'] and owner['attempts'][-1] is value:
         owner['streamProgress']()
 
 
@@ -629,10 +657,12 @@ def finish_attempt(status,response=None,reason=None):
     # submission stage: a candidate whose request may have been received must
     # never fall back to a prefix without its tail (A package).
     value['submissionStage']=detail
+    wire_stream_stats=({k:value[k] for k in ('streamWireChunks','streamWireBytes','wireDeltaEvents') if k in value} if response is None else {})
     record_diagnostic(value.get('lease'),{'kind':'request_result','attemptId':value['attemptId'],'phase':value['phase'],'workId':value['workId'],
         'status':status,'reason':reason,'durationMs':round((time.monotonic()-value['started'])*1000),'firstResponseMs':value.get('firstResponseMs'),'costStatus':'unknown',
         'diagnosticDetail':detail,'model':value.get('model'),'wireCount':value.get('wireIndex',0),
         **({'timeoutPhase':value['timeoutPhase']} if value.get('timeoutPhase') else {}),
+        **wire_stream_stats,
         **(usage_evidence(response) if response is not None else
            {'contentChars':value['streamContentChars'],'reasoningChars':value.get('streamReasoningChars'),
             'reasoningReported':'streamReasoningChars' in value,'partialOutputReported':True} if 'streamContentChars' in value else {})})

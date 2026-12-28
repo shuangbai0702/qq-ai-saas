@@ -615,8 +615,32 @@ class Reflection:
         if self.closed or self.epoch()!=epoch or not event:return
         self.db.execute('UPDATE memory_pending SET answer=? WHERE scope=? AND subject=? AND event=?',(scrub(answer),scope,subject,str(event)));self.db.commit()
 
+    def _provider_fingerprint(self,provider):
+        cfg=getattr(provider,'provider_config',None)
+        if not isinstance(cfg,dict):return None
+        base=str(cfg.get('api_base') or '').strip()
+        model=str((cfg.get('model_config') or {}).get('model') if isinstance(cfg.get('model_config'),dict) else cfg.get('model') or '').strip()
+        if not base and not model:return None
+        return hashlib.sha256(json.dumps([base,model],separators=(',',':')).encode()).hexdigest()[:16]
+
+    def _reset_retry_on_provider_change(self,provider):
+        fp=self._provider_fingerprint(provider)
+        if not fp or self.closed:return
+        rows=self.db.execute("SELECT scope,detail FROM memory_checkpoint_issues WHERE checkpoint_id=0 AND kind='failure_summary' AND status='open'").fetchall()
+        changed=False
+        for scope,raw in rows:
+            try:detail=json.loads(raw) if raw else {}
+            except (ValueError,TypeError):detail={}
+            prev=detail.get('providerFingerprint')
+            if prev and prev!=fp:
+                self.db.execute('UPDATE memory_reflection_retry SET attempts=0,next_at=0,waiting_for_dialogue=0,result=NULL WHERE scope=?',(scope,))
+                self.checkpoint_issue(scope,0,'failure_summary',{**detail,'recoveredByProviderChange':True},resolved=True)
+                changed=True
+        if changed:self.db.commit()
+
     def maybe_start(self,scope,cfg,provider,is_current,metrics,event_var):
         self.binding=(cfg,provider,is_current,metrics,event_var)
+        self._reset_retry_on_provider_change(provider)
         return self.retry()
 
     def resume_on_dialogue(self,scope):
@@ -1102,6 +1126,7 @@ class Reflection:
         if not self.binding:return False
         cfg,provider,is_current,metrics,event_var=self.binding
         if self.closed or not is_current() or not _inline and self.task and not self.task.done():return False
+        if _manual is None:self._reset_retry_on_provider_change(provider)
         admission=getattr(self,'admission',None)
         now=time.time()
         recovery_retry=self.db.execute("SELECT next_at FROM memory_reflection_retry WHERE scope='__retirement__'").fetchone()
@@ -1350,8 +1375,10 @@ class Reflection:
                     # dependencies. Collapsing those to RuntimeError incorrectly
                     # sent a concurrent edit down the lossy fallback path.
                     reason=str(error) if re.fullmatch(r'(?:semantic_|summary_)[a-z0-9_]+',str(error)) else type(error).__name__
+                    provider_fp=self._provider_fingerprint(provider)
                     detail={**failure,'scope':scope,'reason':reason,'through_round_id':rows[-1][0] if rows else None,'automatic_recovery':'next_dialogue','attempts':attempts,'administratorRequired':attempts>=3,
                         'historyRetained':not audit_committed,'lossyFallbackEnabled':LOSSY_FALLBACK_ENABLED,
+                        **({'providerFingerprint':provider_fp} if provider_fp else {}),
                         'raise_site':{'module':Path(frame.filename).name,'line':frame.lineno,'symbol':frame.name} if frame else None}
                     self.checkpoint_issue(scope,0,'failure_'+job,detail);self.db.commit()
                     stale_snapshot=reason in ('semantic_cognition_snapshot_changed','semantic_product_snapshot_changed','semantic_agreement_snapshot_changed','semantic_core_note_snapshot_changed','semantic_batch_material_changed','semantic_discard_material_changed','semantic_journal_snapshot_changed','summary_checkpoint_stale','summary_prior_products_changed')

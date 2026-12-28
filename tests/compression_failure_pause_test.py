@@ -256,8 +256,8 @@ class SummaryTransport(unittest.IsolatedAsyncioTestCase):
             result=await summary_model_output(provider,{},lambda:True,{},1500,reads=reads)
             self.assertNotIn('streamProgress',owner)
         self.assertEqual(result[2],'done')
-        self.assertEqual(DIALOGUE_IDLE_SECONDS,120)
-        self.assertTrue(all(delta>=110 for delta in deadlines[:2]))
+        self.assertEqual(DIALOGUE_IDLE_SECONDS,180)
+        self.assertTrue(all(delta>=170 for delta in deadlines[:2]))
         self.assertEqual(deadlines[2],0)
         self.assertIsNone(reads.timer)
 
@@ -279,6 +279,79 @@ class SummaryTransport(unittest.IsolatedAsyncioTestCase):
             async for block in stream:count+=len(block)
         self.assertEqual(count,SUMMARY_SSE_BYTES)
         self.assertTrue(stream.closed)
+
+    async def test_sse_wire_nonstandard_reasoning_renews_timer_but_keepalive_does_not(self):
+        import model_cache
+        from model_egress import LimitedStream
+        from summary_response import SummaryReads
+        reads=SummaryReads()
+        reads.dialogue_waiting()
+        provider=NS(provider_config={'api_base':'https://token.sensenova.cn/v1','model':'sensenova-6.9-flash'})
+        loop=asyncio.get_running_loop()
+        chunks=[
+            b': keep-alive\n\n',
+            b'data: {"choices":[{"delta":{"role":"assistant","content":""}}]}\n\n',
+            b'data: {"choices":[{"delta":{"reasoning":"step 1"}}]}\n\n',
+            b'data: {"choices":[{"delta":{"thinking":"step 2"}}]}\n\n',
+            b'data: [DONE]\n\n',
+        ]
+        class ByteStream:
+            async def __aiter__(self):
+                for c in chunks:yield c
+            async def aclose(self):pass
+        with model_cache.auxiliary_scope(provider,'small_summary') as owner:
+            token=model_cache.begin_attempt(None,provider)
+            try:
+                attempt=model_cache._attempt.get()
+                wire={'attempt':attempt,'ended':False,'index':1,'started':time.monotonic()}
+                deltas=[]
+                with model_cache.summary_stream_progress(provider,reads.progress):
+                    async with asyncio.timeout(None) as timer:
+                        reads.timer=timer
+                        stream=LimitedStream(ByteStream(),wire,200,1024*1024,sse_summary=True)
+                        it=stream.__aiter__()
+                        for _ in range(len(chunks)):
+                            early=loop.time()+10
+                            timer.reschedule(early)
+                            await it.__anext__()
+                            deltas.append(timer.when()-early)
+                        reads.timer=None
+                self.assertEqual(attempt['streamWireChunks'],len(chunks))
+                self.assertGreater(attempt['streamWireBytes'],0)
+                self.assertEqual(attempt['wireDeltaEvents'],2)
+                self.assertEqual(deltas[0],0)
+                self.assertEqual(deltas[1],0)
+                self.assertGreaterEqual(deltas[2],170)
+                self.assertGreaterEqual(deltas[3],170)
+                self.assertEqual(deltas[4],0)
+            finally:
+                model_cache.reset_attempt(token)
+
+    async def test_provider_switch_clears_stale_admin_required_retry_state(self):
+        import tempfile
+        from pathlib import Path
+        from behavior_store import BehaviorStore
+        with tempfile.TemporaryDirectory() as tmp:
+            store=BehaviorStore(str(Path(tmp)/'behavior.sqlite'))
+            try:
+                r=store.reflection
+                p_old=NS(provider_config={'api_base':'https://old.example/v1','model':'glm-5.3-flash'})
+                p_new=NS(provider_config={'api_base':'https://token.sensenova.cn/v1','model':'sensenova-6.9-flash'})
+                fp_old=r._provider_fingerprint(p_old)
+                with store.db:
+                    store.db.execute("INSERT INTO memory_reflection_retry(scope,attempts,next_at,waiting_for_dialogue) VALUES('bot_shared',3,9999999999,1)")
+                    r.checkpoint_issue('bot_shared',0,'failure_summary',{'category':'upstream','attempts':3,'administratorRequired':True,'providerFingerprint':fp_old})
+                self.assertIsNotNone(r.dialogue_failure('bot_shared'))
+                # Staying on the same model keeps the pause intact.
+                r._reset_retry_on_provider_change(p_old)
+                self.assertIsNotNone(r.dialogue_failure('bot_shared'))
+                # Switching to a different model clears the old model's pause and backoff.
+                r._reset_retry_on_provider_change(p_new)
+                self.assertIsNone(r.dialogue_failure('bot_shared'))
+                row=store.db.execute("SELECT attempts,next_at,waiting_for_dialogue FROM memory_reflection_retry WHERE scope='bot_shared'").fetchone()
+                self.assertEqual(row,(0,0,0))
+            finally:
+                store.close()
 
 
 if __name__=='__main__':unittest.main()

@@ -22,11 +22,11 @@ def dsh_user_agent():
     return f'deepseek-harness/{version} (+https://github.com/deepseek-ai/deepseek-harness)'
 
 class LimitedStream(httpx.AsyncByteStream):
-    def __init__(self,stream,wire=None,status=None,limit=MAX_RESPONSE_BYTES):
-        self.stream=stream;self.closed=False;self.wire=wire;self.status=status;self.limit=limit
+    def __init__(self,stream,wire=None,status=None,limit=MAX_RESPONSE_BYTES,sse_summary=False):
+        self.stream=stream;self.closed=False;self.wire=wire;self.status=status;self.limit=limit;self.sse_summary=sse_summary
     async def __aiter__(self):
-        from model_cache import transport_result
-        size=0
+        from model_cache import transport_result,observe_summary_sse_line
+        size=0;sse_buf=b''
         try:
             async for chunk in self.stream:
                 size+=len(chunk)
@@ -36,6 +36,18 @@ class LimitedStream(httpx.AsyncByteStream):
                 if self.wire:
                     value=self.wire['attempt']
                     value.setdefault('firstResponseMs',round((time.monotonic()-value['started'])*1000))
+                    if self.sse_summary:
+                        value['streamWireChunks']=value.get('streamWireChunks',0)+1
+                        value['streamWireBytes']=size
+                        sse_buf+=chunk
+                        if b'\n' in sse_buf:
+                            lines=sse_buf.split(b'\n')
+                            sse_buf=lines.pop()
+                            if len(sse_buf)>131072:sse_buf=b''
+                            for raw in lines:
+                                if b'data:' in raw:
+                                    observe_summary_sse_line(self.wire,raw.decode('utf-8',errors='ignore'))
+                        elif len(sse_buf)>131072:sse_buf=b''
                 yield chunk
             transport_result(self.wire,'completed' if self.status and self.status<400 else 'failed',http_status=self.status)
         except BaseException as error:
@@ -97,7 +109,9 @@ class GuardedTransport(httpx.AsyncHTTPTransport):
             await response.aclose()
             transport_result(wire,'failed','response_size_or_encoding',response.status_code)
             raise httpx.ReadError('Model response encoding or size is not supported')
-        response.stream=LimitedStream(response.stream,wire,response.status_code,limit)
+        sse_summary=bool(wire and wire['attempt']['phase'] in ('small_summary','big_merge') and response.is_success
+            and response.headers.get('content-type','').partition(';')[0].strip().lower()=='text/event-stream')
+        response.stream=LimitedStream(response.stream,wire,response.status_code,limit,sse_summary=sse_summary)
         if capture:
             capture.status=response.status_code
             response.stream=CaptureStream(response.stream,capture)
