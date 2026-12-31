@@ -1,0 +1,6 @@
+{
+  "defaultOutputTokens": 65536,
+  "fallbackOutputTokens": 32768,
+  "minOutputTokens": 1024,
+  "maxOutputTokens": 1048576
+}

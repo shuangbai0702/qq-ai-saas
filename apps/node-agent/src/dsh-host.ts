@@ -8,7 +8,7 @@ import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {videoReasoningEffort} from '../../../packages/shared/model-catalog.js';
 import {modelHttp} from '../../../packages/shared/model-http.js';
-import {DEFAULT_MODEL_OUTPUT_TOKENS} from '../../../packages/shared/model-defaults.js';
+import {FALLBACK_MODEL_OUTPUT_TOKENS,isOutputLimitRejection,rememberOutputLimitFallback,rememberedOutputLimit,resolveModelOutputTokens} from '../../../packages/shared/model-defaults.js';
 import {redact} from '../../../packages/shared/security.js';
 import {atomicJson} from '../../../packages/shared/fs-atomic.js';
 import type {Sql} from '../../../packages/database/index.js';
@@ -281,7 +281,8 @@ export class DshHost{
     if(vision&&(!Array.isArray(images)||!images.length||typeof selection.eventId!=='string'||!selection.eventId||selection.eventId.length>512||
      !Array.isArray(selection.positions)||selection.positions.length!==images.length||selection.positions.some((position:any)=>!Number.isInteger(position)||position<1||position>32)||
      new Set(selection.positions).size!==images.length))throw Error('vision_images_unavailable');
-    adapter=await nativeModel({baseURL:`http://127.0.0.1:${this.port}/model/${task}/v1`,model:ctx.config.delegationModel||ctx.config.model,keyEnv,images});
+    const dshMaxTokens=resolveModelOutputTokens(ctx.config,ctx.config.delegationModel?'delegation':'main');
+    adapter=await nativeModel({baseURL:`http://127.0.0.1:${this.port}/model/${task}/v1`,model:ctx.config.delegationModel||ctx.config.model,keyEnv,maxTokens:dshMaxTokens,images});
     kernel=await createKernel({storageRoot:path.join(ctx.root,'dsh-sessions'),adapter,toolPrompt:ctx.config.toolPrompts?.dsh||''});
     const storage=path.join(ctx.root,'dsh-sessions','_no-cwd',task!,'session.v4.jsonl');
     let resume=false;
@@ -348,7 +349,8 @@ export class DshHost{
       descriptions.push(await this.videoEvidence(this.agent.root,source,signal,async(evidence,mediaSignal)=>{
        await assertCurrent();let adapter:any,kernel:any;
        try{
-        adapter=await nativeModel({baseURL:`http://127.0.0.1:${this.port}/model/${task}/v1`,model:video.model,keyEnv,maxTokens:DEFAULT_MODEL_OUTPUT_TOKENS,images:evidence.images});
+        const videoMaxTokens=resolveModelOutputTokens(ctx.config,ctx.config.delegationModel?'delegation':'main');
+        adapter=await nativeModel({baseURL:`http://127.0.0.1:${this.port}/model/${task}/v1`,model:video.model,keyEnv,maxTokens:videoMaxTokens,images:evidence.images});
         kernel=await createKernel({storageRoot:path.join(ctx.root,'dsh-sessions'),adapter});
         const host={identity:{...identity,delegationId:identity.delegationId+':'+i},assertCurrent,reserveModel:async()=>({settle:async(v:any)=>console.info('dsh video model',JSON.stringify({botId:bot.id,state:v.state,usage:v.usage}))})};
         const text=await delegateVideo(kernel,host,evidence.text,adapter.images,mediaSignal);await assertCurrent();
@@ -383,18 +385,40 @@ export class DshHost{
   let body=Buffer.concat(chunks).toString('utf8');
   await route.assertCurrent();signal.throwIfAborted();
   const headers:Record<string,string>={Authorization:'Bearer '+route.apiKey,'Content-Type':'application/json'};
+  let payload:any;
+  try{payload=JSON.parse(body)}catch{payload=null}
   if(route.video){
-   const payload=JSON.parse(body);
-   if(payload.model!==route.video.model)throw Error('video_model_changed');
+   if(!payload||payload.model!==route.video.model)throw Error('video_model_changed');
    if(route.video.platform)headers['x-fishbot-model-purpose']='video';
    else{
     payload.reasoning_effort=await videoReasoningEffort(route.baseUrl,route.apiKey,route.video.model,signal);
     await route.assertCurrent();signal.throwIfAborted();
-    body=JSON.stringify(payload);
    }
   }
+  const limitField=payload&&typeof payload.max_completion_tokens==='number'?'max_completion_tokens':payload&&typeof payload.max_tokens==='number'?'max_tokens':null;
+  if(payload&&limitField&&typeof payload.model==='string'){
+   const cap=rememberedOutputLimit(route.baseUrl,payload.model);
+   if(cap!==undefined&&payload[limitField]>cap)payload[limitField]=cap;
+  }
+  if(payload)body=JSON.stringify(payload);
   // Preserve the existing DNS pinning, redirect rejection and private-origin policy.
-  const response=await modelHttp(route.baseUrl.replace(/\/+$/,'')+'/chat/completions',{method:'POST',headers,body,signal});
+  const endpoint=route.baseUrl.replace(/\/+$/,'')+'/chat/completions';
+  let response=await modelHttp(endpoint,{method:'POST',headers,body,signal});
+  if(!response.ok&&(response.status===400||response.status===422)&&payload&&limitField&&payload[limitField]>FALLBACK_MODEL_OUTPUT_TOKENS&&typeof payload.model==='string'){
+   const errChunks:Buffer[]=[];let errBytes=0;
+   const reader=response.body?.getReader();
+   if(reader){try{while(errBytes<16384){const c=await reader.read();if(c.done)break;errBytes+=c.value.byteLength;errChunks.push(Buffer.from(c.value))}}finally{await reader.cancel().catch(()=>{});reader.releaseLock()}}
+   const errBuf=Buffer.concat(errChunks),errText=errBuf.toString('utf8');
+   if(isOutputLimitRejection(response.status,errText)){
+    rememberOutputLimitFallback(route.baseUrl,payload.model,FALLBACK_MODEL_OUTPUT_TOKENS);
+    payload[limitField]=FALLBACK_MODEL_OUTPUT_TOKENS;
+    await route.assertCurrent();signal.throwIfAborted();
+    response=await modelHttp(endpoint,{method:'POST',headers,body:JSON.stringify(payload),signal});
+   }else{
+    res.writeHead(response.status,{'Content-Type':response.headers.get('Content-Type')||'application/json'});
+    res.end(errBuf);return;
+   }
+  }
   res.writeHead(response.status,{'Content-Type':response.headers.get('Content-Type')||'application/json'});
   if(response.body)await pipeline(Readable.fromWeb(response.body as any),res);else res.end();
  }

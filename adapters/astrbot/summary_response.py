@@ -324,7 +324,9 @@ async def summary_model_output(provider,request,live,metrics,limit,on_decode=Non
                 if reads.waiting or nonstream or validation_retries>=1:raise
                 validation_retries+=1
                 feedback=f' 上次响应校验失败：{error.path}: {error.code}。重新输出原合同要求的完整JSON对象；仅纠正格式或结构，不改变原始材料、身份、权限、版本和产品合同，不猜测补全。'
-                if error.code=='summary_output_capacity_exceeded_material_retained':
+                if error.code=='summary_output_truncated_material_retained':
+                    feedback=' 上次因内部思考过长触发输出上限截断，未能输出完整JSON。请大幅精简内部思考，跳过逐条复述未变历史，直接输出原合同要求的完整合法JSON对象。'
+                elif error.code=='summary_output_capacity_exceeded_material_retained':
                     feedback+=f' summary不超过{limit}字符，目标{max(1,limit*3//4)}字符；按语义合并重复描述，保留关键人物、条件、纠正和未完事项，不截断句子，不增加新结论。'
                     metrics['summaryCapacityRetries']=metrics.get('summaryCapacityRetries',0)+1
                 request={**request,'system_prompt':str(request.get('system_prompt') or '')+feedback}

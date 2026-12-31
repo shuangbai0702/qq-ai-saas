@@ -353,5 +353,50 @@ class SummaryTransport(unittest.IsolatedAsyncioTestCase):
             finally:
                 store.close()
 
+    async def test_sse_stream_length_truncation_is_classified_and_triggers_concise_retry(self):
+        import inspect
+        import model_cache
+        from model_egress import LimitedStream
+        from provider_wire_hooks import install_provider_hooks
+        from summary_response import summary_model_output,SummaryValidationError,summary_failure
+        prompts=[]
+        class ByteStream:
+            def __init__(self,chunks):self._chunks=chunks
+            async def __aiter__(self):
+                for c in self._chunks:yield c
+            async def aclose(self):pass
+        class Provider:
+            provider_config={'api_base':'https://api.deepseek.com/v1','model':'deepseek-flash'}
+            _prepare_chat_payload=_resolve_image_part=_apply_provider_specific_request_overrides=None
+            text_chat=None
+            async def text_chat_stream(self,**kwargs):
+                prompts.append(kwargs.get('system_prompt',''))
+                attempt=model_cache._attempt.get()
+                wire={'attempt':attempt,'ended':False,'index':1,'started':time.monotonic()}
+                if len(prompts)==1:
+                    # Simulate AstrBot swallowing LengthFinishReasonError on finish_reason=length
+                    chunks=[
+                        b'data: {"choices":[{"delta":{"reasoning_content":"very long thought"}}]}\n\n',
+                        b'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n',
+                        b'data: [DONE]\n\n',
+                    ]
+                    async for _ in LimitedStream(ByteStream(chunks),wire,200,1024*1024,sse_summary=True):pass
+                    yield NS(is_chunk=True,reasoning_content='very long thought',completion_text='')
+                    return
+                yield NS(is_chunk=False,completion_text='{"summary":"concise ok"}',
+                         raw_completion={'choices':[{'message':{'content':'{"summary":"concise ok"}'},'finish_reason':'stop'}]})
+        install_provider_hooks(Provider,contextvars.ContextVar('event',default=None),{},{},{},
+            setting=lambda e:None,current=lambda e:True,delivery_current=lambda e:True,provider_for=lambda _:None,
+            inject=lambda f,o,a,k:inspect.signature(f).bind(o,*a,**k))
+        provider=Provider();metrics={}
+        with model_cache.auxiliary_scope(provider,'small_summary'):
+            _,data,text=await summary_model_output(provider,{'prompt':'{}'},lambda:True,metrics,1500)
+        self.assertEqual(text,'concise ok')
+        self.assertEqual(len(prompts),2)
+        self.assertIn('大幅精简内部思考',prompts[1])
+        self.assertEqual(metrics['summaryValidationErrors'][0]['code'],'summary_output_truncated_material_retained')
+        err=SummaryValidationError('summary_output_truncated_material_retained','$.finish_reason','transport')
+        self.assertEqual(summary_failure(err,'request')['label'],'上游响应未完整结束')
+
 
 if __name__=='__main__':unittest.main()

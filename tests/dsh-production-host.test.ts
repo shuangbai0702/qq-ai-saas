@@ -150,3 +150,51 @@ test('bridge publication rejects delayed old configurations and joins shutdown',
  const stable=await readFile(file,'utf8');await host.publish();assert.equal(await readFile(file,'utf8'),stable);
  barrier();const pending=host.publish();await entered;const stopped=host.stop();release();await Promise.all([pending,stopped]);await assert.rejects(access(file));await host.publish();await assert.rejects(access(file));
 });
+
+test('DSH host sends 64K default max_tokens and automatically falls back to 32K on 400 rejection',async t=>{
+ const http=await import('node:http');
+ const {DshHost}=await import('../apps/node-agent/src/dsh-host.js');
+ const {clearRememberedOutputLimits}=await import('../packages/shared/model-defaults.js');
+ const {mkdtemp,readFile}=await import('node:fs/promises');const path=await import('node:path');const os=await import('node:os');
+ clearRememberedOutputLimits();t.after(()=>clearRememberedOutputLimits());
+ const root=await mkdtemp(path.join(os.tmpdir(),'dsh-output-fallback-'));
+ const sentLimits:number[]=[];
+ const upstream=http.createServer(async(req,res)=>{
+  const chunks:Buffer[]=[];for await(const c of req)chunks.push(c);
+  if(req.url==='/autonomous/tool'){res.end(JSON.stringify({valid:true}));return}
+  const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const limit=body.max_completion_tokens??body.max_tokens;
+  sentLimits.push(limit);
+  if(limit>32768){
+   res.writeHead(400,{'Content-Type':'application/json'});
+   res.end(JSON.stringify({error:{param:'max_tokens',message:'max_tokens must be <= 32768'}}));
+   return;
+  }
+  res.writeHead(200,{'Content-Type':'text/event-stream'});
+  for(const row of [{choices:[{index:0,delta:{role:'assistant',content:'dsh fallback ok'},finish_reason:null}]},{choices:[{index:0,delta:{},finish_reason:'stop'}],usage:{prompt_tokens:20,completion_tokens:10,total_tokens:30}}])res.write('data: '+JSON.stringify(row)+'\n\n');
+  res.end('data: [DONE]\n\n');
+ });
+ await new Promise<void>(resolve=>upstream.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise<void>(resolve=>upstream.close(()=>resolve())));
+ const port=(upstream.address() as import('node:net').AddressInfo).port;
+ const env={port:process.env.FISHBOT_DSH_PORT,origins:process.env.FISHBOT_MODEL_ALLOWED_PRIVATE_ORIGINS};
+ process.env.FISHBOT_DSH_PORT='0';process.env.FISHBOT_MODEL_ALLOWED_PRIVATE_ORIGINS='http://127.0.0.1:'+port;
+ t.after(()=>{for(const [k,v] of Object.entries({FISHBOT_DSH_PORT:env.port,FISHBOT_MODEL_ALLOWED_PRIVATE_ORIGINS:env.origins}))if(v===undefined)delete process.env[k];else process.env[k]=v});
+ const live={...bot,desired_state:'running',runtime_mode:'dedicated',health:{sampledAt:new Date().toISOString(),protocol:{online:true},ai:{ready:true}}};
+ const agent:any={root,key:Buffer.alloc(32,1),closed:false,
+  context:async()=>({root:path.join(root,'bots',bot.id),apiKey:'synthetic-key',config:{baseUrl:'http://127.0.0.1:'+port+'/v1',model:'fallback-model',behavior:{ownerUin:'12345'}}}),
+  db:{query:async(sql:string)=>sql.includes('SELECT ai_port')?[{ai_port:port-1,token:'ipc'}]:[live]},
+  bilibili:{repo:{settings:async()=>({revision:1,config:{enabled:false,scopes:[]}})},catalog:()=>[]}};
+ const host=new DshHost(agent,async()=>({discover:async()=>[],close:async()=>{}}));await host.start();t.after(()=>host.stop());
+ const manifest=JSON.parse(await readFile(path.join(root,'bots',bot.id,'ai/dsh-bridge.json'),'utf8'));
+ for(const delegationId of ['fb-1','fb-2']){
+  const res=await fetch(manifest.url,{method:'POST',headers:{Authorization:'Bearer '+manifest.token,'Content-Type':'application/json'},body:JSON.stringify({protocol:2,parent,delegationId,input:{goal:'check fallback'}})});
+  assert.equal(res.status,200);
+  let buffer='',finalText='';
+  for await(const chunk of res.body!){buffer+=Buffer.from(chunk).toString();let newline;while((newline=buffer.indexOf('\n'))>=0){const frame=JSON.parse(buffer.slice(0,newline));buffer=buffer.slice(newline+1);
+   if(frame.type==='tool'){const answered=await fetch(manifest.url.replace('/delegate','/tool-result'),{method:'POST',headers:{Authorization:'Bearer '+manifest.token,'Content-Type':'application/json'},body:JSON.stringify({id:frame.id,ok:true,value:[]})});assert.equal(answered.status,200)}
+   else{assert.equal(frame.type,'final');finalText=frame.text}
+  }}
+  assert(finalText.includes('dsh fallback ok'));
+ }
+ assert.deepEqual(sentLimits,[65536,32768,32768]);
+});

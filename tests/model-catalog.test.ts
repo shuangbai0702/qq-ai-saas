@@ -63,3 +63,21 @@ test('video selects only declared efforts for the resolved model and credential'
  await assert.rejects(videoReasoningEffort(base,'credential-A','deepseek-flash',AbortSignal.abort(),transport));
  assert.equal(calls,2);
 });
+
+test('model discovery extracts maximum declared output/thinking token limit and ignores context window',async()=>{
+ const key='synthetic-output-key';const server=http.createServer((_req,res)=>{res.end(JSON.stringify({data:[
+  {id:'thinking-max',max_output_tokens:65536,thinking_max_tokens:131072,context_length:262144},
+  {id:'nested-limit',limits:{max_completion_tokens:49152,max_reasoning_tokens:98304},max_context_tokens:1000000},
+  {id:'context-only',context_length:200000,max_input_tokens:128000},
+  {id:'invalid-range',max_output_tokens:500},
+ ]}))});await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));permitModelFixture(server);
+ try{
+  const result=await discoverModels(`http://127.0.0.1:${(server.address()as any).port}/v1`,key);
+  assert.deepEqual(result.models,[
+   {id:'thinking-max',maxOutputTokens:131072},
+   {id:'nested-limit',maxOutputTokens:98304},
+   {id:'context-only'},
+   {id:'invalid-range'},
+  ]);
+ }finally{await new Promise<void>(r=>server.close(()=>r()))}
+});

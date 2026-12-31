@@ -6,9 +6,8 @@ from pathlib import Path
 import autonomy
 import bot_pipeline
 from context_protocol import model_json
+from model_cache import DEFAULT_OUTPUT_TOKENS,FALLBACK_OUTPUT_TOKENS
 from output_sanitize import sanitize_new_response,suppress_separate_reasoning
-
-DEFAULT_OUTPUT_TOKENS=32768
 
 
 class CompressionAdministratorRequired(RuntimeError):pass
@@ -85,16 +84,24 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
     provider_overrides=ProviderOpenAIOfficial._apply_provider_specific_request_overrides
 
     def request_overrides(self,payload,extra_body):
-        # Main dialogue and automatic/manual compression share this default.
-        # Explicit provider/task output budgets retain their existing ownership.
-        if not any(key in payload or key in extra_body for key in ('max_tokens','max_completion_tokens')):
-            extra_body['max_tokens']=DEFAULT_OUTPUT_TOKENS
-        provider_overrides(self,payload,extra_body)
-        from model_cache import auxiliary_model,review_reasoning_effort
+        from model_cache import auxiliary_model,review_reasoning_effort,effective_output_tokens,output_limit_cap,record_output_limit
         model=auxiliary_model(current_message_event.get(),self)
         if model is not None:
             payload['model']=model
             extra_body.pop('model',None)
+        active_model=payload.get('model')
+        # Main dialogue and automatic/manual compression share upstream-max or 64K default,
+        # auto-capped to 32K if the upstream deterministically rejects >32K.
+        if not any(key in payload or key in extra_body for key in ('max_tokens','max_completion_tokens')):
+            extra_body['max_tokens']=effective_output_tokens(self,active_model)
+        else:
+            cap=output_limit_cap(self,active_model)
+            if cap is not None:
+                for container in (payload,extra_body):
+                    for key in ('max_tokens','max_completion_tokens'):
+                        if type(container.get(key)) is int and container[key]>cap:
+                            container[key]=cap
+        provider_overrides(self,payload,extra_body)
         review,effort=review_reasoning_effort(self)
         if review:
             payload.pop('reasoning_effort',None);extra_body.pop('reasoning_effort',None)
@@ -105,20 +112,63 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
             for key in ('max_tokens','max_completion_tokens'):
                 payload.pop(key,None);extra_body.pop(key,None)
             extra_body['max_completion_tokens' if completion_limit else 'max_tokens']=limit
+        applied=next((container[k] for container in (extra_body,payload) for k in ('max_completion_tokens','max_tokens') if type(container.get(k)) is int),None)
+        record_output_limit(applied)
 
     bind(ProviderOpenAIOfficial,'_apply_provider_specific_request_overrides',request_overrides)
+
+    def active_query_model(provider,payloads):
+        from model_cache import auxiliary_model
+        return auxiliary_model(current_message_event.get(),provider) or payloads.get('model')
+
+    def should_fallback_output_limit(provider,payloads,error):
+        from model_cache import output_limit_rejected,current_output_limit,effective_output_tokens
+        if not output_limit_rejected(error):return False
+        sent=current_output_limit()
+        if sent is None:
+            explicit=payloads.get('max_completion_tokens',payloads.get('max_tokens'))
+            sent=explicit if type(explicit) is int else effective_output_tokens(provider,active_query_model(provider,payloads))
+        return type(sent) is int and sent>FALLBACK_OUTPUT_TOKENS
+
     # Keep AstrBot's ordinary tool runner and response settlement. Switch the
     # HTTP read only after the one authorized journal candidate was prepared.
     if hasattr(ProviderOpenAIOfficial,'_query'):
         original_query=ProviderOpenAIOfficial._query
+        async def query_with_fallback(provider,payloads,tools,**options):
+            from model_cache import remember_output_limit_fallback
+            saved=dict(payloads)
+            try:return await original_query(provider,dict(saved),tools,**options)
+            except Exception as error:
+                if not should_fallback_output_limit(provider,saved,error):raise
+                remember_output_limit_fallback(provider,active_query_model(provider,saved))
+                return await original_query(provider,dict(saved),tools,**options)
         async def query(self,payloads,tools,**options):
             from model_cache import main_attempt
             from main_model import query as main_query
             attempt=main_attempt(self)
-            if attempt is None:return await original_query(self,payloads,tools,**options)
+            if attempt is None:return await query_with_fallback(self,payloads,tools,**options)
             event=current_message_event.get()
-            return await main_query(self,original_query,payloads,tools,options,attempt,lambda:delivery_current(event))
+            return await main_query(self,query_with_fallback,payloads,tools,options,attempt,lambda:delivery_current(event))
         bind(ProviderOpenAIOfficial,'_query',query)
+
+    if hasattr(ProviderOpenAIOfficial,'_query_stream'):
+        original_query_stream=ProviderOpenAIOfficial._query_stream
+        async def query_stream(self,payloads,tools,**options):
+            from model_cache import remember_output_limit_fallback
+            saved=dict(payloads);yielded=False
+            try:
+                async with aclosing(original_query_stream(self,dict(saved),tools,**options)) as responses:
+                    async for item in responses:
+                        yielded=True
+                        yield item
+                return
+            except Exception as error:
+                if yielded or not should_fallback_output_limit(self,saved,error):raise
+                remember_output_limit_fallback(self,active_query_model(self,saved))
+            async with aclosing(original_query_stream(self,dict(saved),tools,**options)) as responses:
+                async for item in responses:
+                    yield item
+        bind(ProviderOpenAIOfficial,'_query_stream',query_stream)
 
     chat=ProviderOpenAIOfficial.text_chat;stream=ProviderOpenAIOfficial.text_chat_stream
 
@@ -330,7 +380,14 @@ def install_provider_hooks(ProviderOpenAIOfficial,current_message_event,settings
                         completion_done=True
                         release_writer()
                     yield response
-            if last_response is None:raise RuntimeError('incomplete_model_stream')
+            if last_response is None:
+                from model_cache import stream_finish_reason,current_attempt_phase
+                if stream_finish_reason() in ('length','max_tokens'):
+                    if current_attempt_phase() in ('small_summary','big_merge'):
+                        from summary_response import SummaryValidationError
+                        raise SummaryValidationError('summary_output_truncated_material_retained','$.finish_reason','transport')
+                    raise RuntimeError('output_length_truncated')
+                raise RuntimeError('incomplete_model_stream')
             if not completion_done:
                 finish_attempt('completed',last_response)
                 settle_journal(current_message_event.get(),True)

@@ -151,7 +151,7 @@ class CompressionAdmin(unittest.IsolatedAsyncioTestCase):
                 provider.provider_config['custom_extra_body']={}
                 third={**self.data,'requestId':'33333333-3333-4333-8333-333333333333'}
                 manage(self.store,third,self.care);await self.reflection.task
-                self.assertEqual(wire[-1]['max_tokens'],32768);self.assertNotIn('max_completion_tokens',wire[-1])
+                self.assertEqual(wire[-1]['max_tokens'],65536);self.assertNotIn('max_completion_tokens',wire[-1])
                 await provider.text_chat(prompt='automatic default budget',contexts=[],func_tool=None)
                 self.assertEqual(wire[-1]['max_tokens'],wire[-2]['max_tokens']);self.assertNotIn('max_completion_tokens',wire[-1])
                 self.assertEqual(provider.provider_config['custom_extra_body'],{})

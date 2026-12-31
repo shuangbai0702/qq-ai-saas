@@ -116,6 +116,9 @@ class MainRead:
             final = await provider._parse_openai_completion(completion, tools)
         choices = getattr(getattr(final, 'raw_completion', None), 'choices', None)
         if not choices or not choices[0].finish_reason:
+            from model_cache import stream_finish_reason
+            if stream_finish_reason() in ('length', 'max_tokens'):
+                raise RuntimeError('output_length_truncated')
             raise IncompleteStream('incomplete_model_stream')
         return final
 

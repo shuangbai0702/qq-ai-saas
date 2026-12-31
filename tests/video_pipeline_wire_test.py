@@ -41,7 +41,7 @@ class VideoWire(Activity):
             self.assertEqual(request.headers['Authorization'],'Bearer video-fixture-key');video_requests.append(body)
             self.assertEqual(body.get('reasoning_effort'),'high')
             self.assertEqual(body['model'],'video-fixture');self.assertEqual(len(body['messages']),2)
-            self.assertEqual(body.get('max_completion_tokens',body.get('max_tokens')),32768)
+            self.assertEqual(body.get('max_completion_tokens',body.get('max_tokens')),65536)
             self.assertIn('视频转成供主线阅读的精炼描述',body['messages'][0]['content'])
             wire=json.dumps(body,ensure_ascii=False)
             for absent in ('UNRELATED_DSH_TOOL_PROMPT','Synthetic stable persona','QQ消息来源','private-video-token','原有历史'):

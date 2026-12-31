@@ -24,6 +24,11 @@ _auxiliary=ContextVar('fishbot_auxiliary_diagnostic',default=None)
 # Checkpoint sockets allow five minutes without incoming data. Progressing
 # streams and their model phase have no fixed total deadline.
 SUMMARY_READ_IDLE_SECONDS=300
+_MODEL_DEFAULTS=json.loads((Path(__file__).resolve().parents[2]/'packages/contracts/model-defaults.json').read_text(encoding='utf-8'))
+DEFAULT_OUTPUT_TOKENS=int(_MODEL_DEFAULTS['defaultOutputTokens'])
+FALLBACK_OUTPUT_TOKENS=int(_MODEL_DEFAULTS['fallbackOutputTokens'])
+MIN_OUTPUT_TOKENS=int(_MODEL_DEFAULTS['minOutputTokens'])
+MAX_OUTPUT_TOKENS=int(_MODEL_DEFAULTS['maxOutputTokens'])
 _diagnostic_lock=Lock()
 
 class AppendOnlyWireViolation(RuntimeError):pass
@@ -112,7 +117,7 @@ def _record_diagnostic(lease, record):
              # boundary; without these entries the fields were silently dropped
              # and "observed" coverage was overstated (E package audit).
              'layoutVersion','journalScopeKind','committedPrefixMessages','committedPrefixSha','permitKind','candidateAppendChars',
-             'logicalWorkId','activationId','userPrefixChars','userChars','referenceChars','referenceSha','userPrefixKnown','mediaStatus','imageId','endpointSha','timeoutPhase','readTimeoutSeconds','poolTimeoutSeconds','writeTimeoutSeconds','connectTimeoutSeconds','streamWireChunks','streamWireBytes','wireDeltaEvents')
+             'logicalWorkId','activationId','userPrefixChars','userChars','referenceChars','referenceSha','userPrefixKnown','mediaStatus','imageId','endpointSha','timeoutPhase','readTimeoutSeconds','poolTimeoutSeconds','writeTimeoutSeconds','connectTimeoutSeconds','streamWireChunks','streamWireBytes','wireDeltaEvents','previousOutputLimit')
     row={key:value for key,value in record.items() if key in allowed and (value is None or type(value) in (str,int,float,bool))}
     # A long diagnostic must not erase the request's identity and outcome.
     # These fields contain only program metadata; never serialize exceptions.
@@ -282,6 +287,95 @@ def review_reasoning_effort(provider):
     return True,effort
 
 
+def _valid_output_tokens(value):
+    return type(value) is int and MIN_OUTPUT_TOKENS<=value<=MAX_OUTPUT_TOKENS
+
+
+def _provider_model_key(provider,model=None):
+    cfg=getattr(provider,'provider_config',None) or {}
+    base=str(cfg.get('api_base') or '').strip().rstrip('/')
+    name=str(model or (cfg.get('model_config') or {}).get('model') if isinstance(cfg.get('model_config'),dict) else model or cfg.get('model') or '').strip()
+    return (base,name)
+
+
+def output_limit_cap(provider,model=None):
+    caps=getattr(provider,'_fishbot_output_limit_caps',None)
+    if not isinstance(caps,dict):return None
+    cap=caps.get(_provider_model_key(provider,model))
+    return cap if _valid_output_tokens(cap) else None
+
+
+def remember_output_limit_fallback(provider,model=None,limit=FALLBACK_OUTPUT_TOKENS):
+    if provider is None or not _valid_output_tokens(limit):return
+    caps=getattr(provider,'_fishbot_output_limit_caps',None)
+    if not isinstance(caps,dict):
+        caps={};provider._fishbot_output_limit_caps=caps
+    key=_provider_model_key(provider,model)
+    prev=caps.get(key)
+    if prev is not None and prev<=limit:return
+    if len(caps)>=64:caps.pop(next(iter(caps)))
+    caps[key]=limit
+    attempt=_attempt.get()
+    if attempt and attempt.get('provider') is provider:
+        record_diagnostic(attempt.get('lease'),{'kind':'output_limit_fallback','attemptId':attempt.get('attemptId'),
+            'phase':attempt.get('phase'),'workId':attempt.get('workId'),'model':key[1] or attempt.get('model'),
+            'previousOutputLimit':attempt.get('outputLimit'),'outputLimit':limit})
+
+
+def effective_output_tokens(provider,model=None):
+    """Resolve effective output token limit from upstream-declared config or 64K default, bounded by 32K fallback."""
+    attempt=_attempt.get()
+    lease=attempt.get('lease') if attempt and attempt.get('provider') is provider else None
+    if not isinstance(lease,dict):
+        binding=_system_contracts.get(id(provider))
+        if binding and binding[0] is provider and isinstance(binding[2],dict):lease=binding[2]
+    phase=attempt.get('phase') if attempt and attempt.get('provider') is provider else 'foreground'
+    config=lease.get('config') if isinstance(lease,dict) else None
+    declared=config.get('modelOutputTokens') if isinstance(config,dict) else None
+    limit=None
+    if isinstance(declared,dict):
+        role='summary' if phase in ('small_summary','big_merge') else 'favorite' if phase=='sticker_caption' else 'auxiliary' if phase in ('private_freshness','group_freshness','group_presence','owner_contact') else 'main'
+        role_model_field={'summary':'summaryModel','favorite':'favoriteModel','auxiliary':'auxiliaryModel'}.get(role)
+        role_specific=bool(role_model_field and isinstance(config.get(role_model_field),str) and config.get(role_model_field).strip())
+        candidate=declared.get(role)
+        if _valid_output_tokens(candidate):limit=candidate
+        elif (role=='main' or not role_specific) and _valid_output_tokens(declared.get('main')):limit=declared.get('main')
+    effective=limit if limit is not None else DEFAULT_OUTPUT_TOKENS
+    downgraded=output_limit_cap(provider,model)
+    return min(effective,downgraded) if downgraded is not None else effective
+
+
+def record_output_limit(limit):
+    value=_attempt.get()
+    if value and type(limit) is int:
+        value['outputLimit']=limit
+
+
+def current_attempt_phase():
+    value=_attempt.get()
+    return value.get('phase') if value else None
+
+
+def output_limit_rejected(error):
+    """True only when an upstream deterministically rejects max_tokens/max_completion_tokens with 400/422."""
+    status=getattr(error,'status_code',None)
+    if status not in (400,422):return False
+    body=getattr(error,'body',None)
+    param='';message=''
+    if isinstance(body,dict):
+        err=body.get('error') if isinstance(body.get('error'),dict) else body
+        param=str(err.get('param') or '').strip().lower().split('.')[0]
+        message=str(err.get('message') or '')
+    if not message:
+        message=str(getattr(error,'message',None) or error or '')
+    if param in ('max_tokens','max_completion_tokens'):return True
+    lower=message.lower()
+    if re.search(r'context_length_exceeded|maximum context length|context window|input tokens|prompt.*too long|content_filter|content_policy',lower):
+        return False
+    return bool(re.search(r'\b(?:max_tokens|max_completion_tokens|max_output_tokens|output_tokens|max output tokens|maximum output tokens)\b',lower)
+                and re.search(r'valid range|range|exceed|exceeds|must be|less than|at most|maximum|limit|invalid|too large|too big|out of range|<=|not allowed|supported|between|greater than',lower))
+
+
 def discarded(reason):
     value=_auxiliary.get()
     if value:value.update(adoption='not_adopted',reason=reason)
@@ -443,6 +537,8 @@ def observe_wire_request(request):
             return
         if isinstance(payload,dict):
             value['streamRequested']=payload.get('stream') is True
+            wire_limit=payload.get('max_completion_tokens',payload.get('max_tokens'))
+            if type(wire_limit) is int:value['outputLimit']=wire_limit
             model=payload.get('model')
             value['model']=model if isinstance(model,str) and re.fullmatch(r'[\w.:/-]{1,128}',model) else None
             if value['phase']=='embedding':
@@ -508,7 +604,10 @@ def observe_wire_request(request):
                 'wireBaselineKnown':previous is not None,
                 **{name.removesuffix('Sha')+'Changed':signatures[name]!=previous[name] if previous is not None else None
                    for name in signatures}},separators=(',',':'))
-            fields.update(model=value.get('model'),outputLimit=payload.get('max_completion_tokens',payload.get('max_tokens')) if type(payload.get('max_completion_tokens',payload.get('max_tokens'))) is int else None)
+            wire_limit=payload.get('max_completion_tokens',payload.get('max_tokens'))
+            wire_limit=wire_limit if type(wire_limit) is int else None
+            value['outputLimit']=wire_limit
+            fields.update(model=value.get('model'),outputLimit=wire_limit)
             if value['phase'] in ('private_freshness','group_freshness','group_presence','owner_contact','small_summary','big_merge'):
                 fields.update(decision_prefix_fields(key,payload['messages']))
             record_diagnostic(lease,{'kind':'wire_request','attemptId':value['attemptId'],'phase':value['phase'],'workId':value['workId'],**value['origin'],**fields})
@@ -610,14 +709,14 @@ def observe_stream_chunk(response):
 
 
 def observe_summary_sse_line(wire,line):
-    """Refresh summary idle timer on non-empty SSE delta tokens (including non-standard reasoning keys).
+    """Record SSE finish_reason for all observed streams and refresh summary idle timer on non-empty delta tokens.
 
-    Never fires on empty deltas, role-only frames, or keep-alive comments so a
-    genuinely stalled upstream still trips DIALOGUE_IDLE_SECONDS cleanly.
+    Never fires progress on empty deltas, role-only frames, or keep-alive
+    comments so a genuinely stalled upstream still trips DIALOGUE_IDLE_SECONDS.
     """
     if not wire or wire.get('ended'):return
     value=wire['attempt']
-    if value.get('ended') or value.get('phase') not in ('small_summary','big_merge'):return
+    if value.get('ended'):return
     stripped=line.strip()
     if not stripped.startswith('data:'):return
     payload=stripped[5:].strip()
@@ -627,6 +726,10 @@ def observe_summary_sse_line(wire,line):
     except (ValueError,TypeError):return
     choices=parsed.get('choices') if isinstance(parsed,dict) else None
     if not isinstance(choices,list) or not choices or not isinstance(choices[0],dict):return
+    finish_reason=choices[0].get('finish_reason')
+    if isinstance(finish_reason,str) and finish_reason:
+        value['streamFinishReason']=finish_reason
+    if value.get('phase') not in ('small_summary','big_merge'):return
     delta=choices[0].get('delta')
     if not isinstance(delta,dict):return
     advanced=any(isinstance(delta.get(k),str) and bool(delta.get(k)) for k in ('content','reasoning_content','reasoning','thinking','reasoning_text','text'))
@@ -635,6 +738,16 @@ def observe_summary_sse_line(wire,line):
     owner=_auxiliary.get()
     if owner and owner.get('streamProgress') and owner['attempts'] and owner['attempts'][-1] is value:
         owner['streamProgress']()
+
+
+def stream_finish_reason():
+    value=_attempt.get()
+    return value.get('streamFinishReason') if value else None
+
+
+def current_output_limit():
+    value=_attempt.get()
+    return value.get('outputLimit') if value else None
 
 
 def finish_attempt(status,response=None,reason=None):
@@ -658,6 +771,8 @@ def finish_attempt(status,response=None,reason=None):
     # never fall back to a prefix without its tail (A package).
     value['submissionStage']=detail
     wire_stream_stats=({k:value[k] for k in ('streamWireChunks','streamWireBytes','wireDeltaEvents') if k in value} if response is None else {})
+    if response is None and value.get('streamFinishReason'):
+        wire_stream_stats['finishReason']=value['streamFinishReason']
     record_diagnostic(value.get('lease'),{'kind':'request_result','attemptId':value['attemptId'],'phase':value['phase'],'workId':value['workId'],
         'status':status,'reason':reason,'durationMs':round((time.monotonic()-value['started'])*1000),'firstResponseMs':value.get('firstResponseMs'),'costStatus':'unknown',
         'diagnosticDetail':detail,'model':value.get('model'),'wireCount':value.get('wireIndex',0),

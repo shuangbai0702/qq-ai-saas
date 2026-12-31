@@ -38,6 +38,23 @@ test('review effort is selected from the actual review model catalogue with no e
  assert.equal(gets,3);assert.equal(unknown.reviewReasoningEffort,null);
 });
 
+test('validateModelSelection persists upstream max output tokens per role and clears undeclared entries',async()=>{
+ const transport=async()=>Response.json({data:[
+  {id:'main-96k',max_output_tokens:65536,max_thinking_tokens:96000},
+  {id:'sum-128k',limits:{max_completion_tokens:131072}},
+  {id:'undeclared',context_length:262144},
+ ]});
+ const config={...defaultConfig,model:'main-96k',summaryModel:'sum-128k',auxiliaryModel:'undeclared'};
+ await validateModelSelection(config,'fixture',undefined,transport);
+ assert.deepEqual(config.modelOutputTokens,{main:96000,summary:131072});
+ const plain={...defaultConfig,model:'undeclared',modelOutputTokens:{main:99999}};
+ await validateModelSelection(plain,'fixture',undefined,transport);
+ assert.equal(plain.modelOutputTokens,undefined);
+ const draft={...defaultConfig,model:'',modelOutputTokens:{main:99999}};
+ await validateModelSelection(draft,'',undefined,transport);
+ assert.equal(draft.modelOutputTokens,undefined);
+});
+
 test('API enforces discovered models, keeps unconfigured QQ usable, and leaves unrelated saves local',async t=>{
  const seen:Array<{method:string;url:string;auth:string}>=[];
  const upstream=http.createServer((req,res)=>{seen.push({method:req.method!,url:req.url!,auth:req.headers.authorization||''});res.setHeader('Content-Type','application/json');res.end(JSON.stringify({data:[{id:'real-model'},{id:'real-aux'}]}))});

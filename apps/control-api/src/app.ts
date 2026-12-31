@@ -152,7 +152,7 @@ export async function createApp(options:{root?:string;databaseUrl?:string;agent?
      let credential=v.clearKey?'':v.apiKey||'';
      if(!credential&&!v.clearKey){const connection=await runtime.personalModelConnection(existingBot);if(connection.apiKey&&modelCredentialDestination(connection.baseUrl)!==modelCredentialDestination(v.config.baseUrl))fail('模型服务地址已更改，请输入对应的 API Key');credential=connection.apiKey;}
      v.config.baseUrl=await validateModelSelection(v.config,credential,(req.body as any).config.baseUrl);
-    }
+    }else if(saved.config?.modelOutputTokens){v.config.modelOutputTokens=saved.config.modelOutputTokens;}else{delete v.config.modelOutputTokens;}
    }
    await db.transaction(async tx=>{
      const bot=await lockOwnedBot(tx,owned,req,req.params.id);
